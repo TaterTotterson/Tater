@@ -53,7 +53,7 @@ const speculativeMethods: Record<string, { label: string; tokens: number; help: 
 };
 
 const installed = computed<JsonRow[]>(() => Array.isArray(props.localModels?.models) ? props.localModels.models : []);
-const decisionModels = computed<JsonRow[]>(() => rawModelsFor("llama_cpp").filter((model) => isDecisionModel(model)));
+const decisionModels = computed<JsonRow[]>(() => rawModelsFor("llama_cpp").filter((model) => model.supports_decisions === true));
 const decisionConfidence = computed(() => Math.max(0.50, Math.min(0.99, Number(props.draft.hydra_decision_router_confidence ?? 0.90))));
 const decisionConfidencePercent = computed(() => Math.round(decisionConfidence.value * 100));
 const decisionBenchmarkRows = computed<JsonRow[]>(() => Array.isArray(decisionBenchmark.value.rows) ? decisionBenchmark.value.rows as JsonRow[] : []);
@@ -235,26 +235,11 @@ function isSpeculativeDraft(model: JsonRow): boolean {
   return /(^|-)(draft|sidecar|speculator|speculative)(-|$)/.test(identity);
 }
 function isDecisionModel(model: JsonRow): boolean {
-  return model.supports_decisions === true;
-}
-function modelFamilyTokens(model: JsonRow): string[] {
-  const noise = new Set(["gguf", "mtp", "dflash", "dspark", "draft", "sidecar", "speculator", "speculative", "nothink", "think", "imatrix", "ud", "k", "m", "s", "l", "xs", "xxs"]);
-  return modelIdentity(model)
-    .toLowerCase()
-    .replace(/\.gguf$/i, "")
-    .split(/[^a-z0-9]+/)
-    .filter((token) => token && !noise.has(token) && !/^(?:q|iq)\d/.test(token) && !/^(?:f|fp|bf)\d+$/.test(token));
+  return model.supports_decisions === true || model.decision_only === true;
 }
 function draftMatchesBase(candidate: JsonRow, base: JsonRow): boolean {
-  const candidateRepo = String(candidate.repo_id || "").trim().toLowerCase();
-  const baseRepo = String(base.repo_id || "").trim().toLowerCase();
-  const sameRepo = Boolean(candidateRepo && baseRepo && candidateRepo === baseRepo);
-  const candidateTokens = modelFamilyTokens(candidate);
-  const baseTokens = new Set(modelFamilyTokens(base));
-  if (!candidateTokens.length || !baseTokens.size) return sameRepo;
-  if (!baseTokens.has(candidateTokens[0])) return false;
-  const shared = candidateTokens.filter((token) => baseTokens.has(token));
-  return shared.length >= Math.min(3, candidateTokens.length) && shared.length / candidateTokens.length >= 0.75;
+  return !isDecisionModel(candidate) && !isDecisionModel(base) && !isSpeculativeDraft(base)
+    && Boolean(candidate.draft_family) && candidate.draft_family === base.draft_family;
 }
 function modelsFor(providerValue: unknown): JsonRow[] {
   const rows = rawModelsFor(providerValue);

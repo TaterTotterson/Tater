@@ -1341,27 +1341,23 @@ def save_speech_settings(
 
 
 def save_tts_clone_audio_path(path: Any, *, profile: Any = "direct") -> None:
-    announcement = _clean(profile).lower() == "announcement"
-    field = "announcement_tts_clone_audio" if announcement else "tts_clone_audio"
-    legacy_fields = (
-        ("announcement_qwen_tts_clone_audio", "announcement_omnivoice_tts_clone_audio")
-        if announcement
-        else ("qwen_tts_clone_audio", "omnivoice_tts_clone_audio")
-    )
-    value = _clean(path)
-    redis_client.hset(SPEECH_SETTINGS_KEY, mapping={field: value, **{key: value for key in legacy_fields}})
+    redis_client.hset(SPEECH_SETTINGS_KEY, mapping=_tts_clone_fields("audio", path, profile))
 
 
 def save_tts_clone_text(text: Any, *, profile: Any = "direct") -> None:
-    announcement = _clean(profile).lower() == "announcement"
-    field = "announcement_tts_clone_text" if announcement else "tts_clone_text"
-    legacy_fields = (
-        ("announcement_qwen_tts_clone_text", "announcement_omnivoice_tts_clone_text")
-        if announcement
-        else ("qwen_tts_clone_text", "omnivoice_tts_clone_text")
-    )
-    value = _clean(text)
-    redis_client.hset(SPEECH_SETTINGS_KEY, mapping={field: value, **{key: value for key in legacy_fields}})
+    redis_client.hset(SPEECH_SETTINGS_KEY, mapping=_tts_clone_fields("text", text, profile))
+
+
+def _tts_clone_fields(field: str, value: Any, profile: Any) -> Dict[str, str]:
+    prefix = "announcement_" if _clean(profile).lower() == "announcement" else ""
+    return {f"{prefix}{backend}tts_clone_{field}": _clean(value) for backend in ("", "qwen_", "omnivoice_")}
+
+
+def save_tts_clone_reference(path: Any, text: Any, *, profile: Any = "direct") -> None:
+    """Switch the recording and its matching transcript in one Redis write."""
+    redis_client.hset(SPEECH_SETTINGS_KEY, mapping={
+        **_tts_clone_fields("audio", path, profile), **_tts_clone_fields("text", text, profile),
+    })
 
 
 def get_speech_ui_payload(settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

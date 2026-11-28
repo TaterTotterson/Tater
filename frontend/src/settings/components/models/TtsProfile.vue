@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import ModelSelect from "./ModelSelect.vue";
-import { computed, ref } from "vue";
+import UiIcon from "../../../shared/UiIcon.vue";
+import { computed, ref, watch } from "vue";
 import { postJson, responseJson } from "../../../shared/api";
 import type { JsonRow } from "../../types";
 
@@ -19,6 +20,12 @@ const emit = defineEmits<{ dirty: []; notify: [message: string, tone?: string] }
 
 const busy = ref("");
 const error = ref("");
+const library = ref<JsonRow[]>([]);
+const libraryError = ref("");
+const loadingLibrary = ref(false);
+const playingSample = ref("");
+let knownSampleID: string | undefined;
+const libraryEndpoint = computed(() => props.endpoints.modelsCloneAudio.replace(/\/clone-audio\/?$/, "/voice-samples"));
 const discoveredVoices = ref<JsonRow[]>([]);
 const discoveredModels = ref<JsonRow[]>([]);
 
@@ -69,7 +76,6 @@ const cloneTextKey = computed(() => `${keyPrefix.value}tts_clone_text`);
 const languageKey = computed(() => `${managedBase.value}_language`);
 const instructKey = computed(() => `${managedBase.value}_instruct`);
 const cloneInfo = computed<JsonRow>(() => props.draft[cloneInfoKey.value] && typeof props.draft[cloneInfoKey.value] === "object" ? props.draft[cloneInfoKey.value] as JsonRow : {});
-const cloneAudioUrl = computed(() => String(props.draft[cloneAudioUrlKey.value] || ""));
 
 function key(suffix: string) { return `${keyPrefix.value}${suffix}`; }
 function changed() { discoveredModels.value = []; discoveredVoices.value = []; error.value = ""; emit("dirty"); }
@@ -126,6 +132,64 @@ function normalizeOptions(value: unknown): JsonRow[] {
   return (Array.isArray(value) ? value : []).map((item) => typeof item === "object" && item ? item as JsonRow : { value: String(item), label: String(item) });
 }
 
+function libraryUrl(path = "") {
+  return `${libraryEndpoint.value}${path}?scope=${props.scope}`;
+}
+
+function applyLibrary(result: JsonRow, syncActive = false) {
+  if (!Array.isArray(result.samples)) return;
+  library.value = result.samples;
+  const id = String(library.value.find(sample => sample.active)?.id || "");
+  if (syncActive && (knownSampleID === undefined
+    ? Boolean(result.sample_ready) !== Boolean(cloneInfo.value.configured) || String(result.sample_name || "") !== String(cloneInfo.value.name || "")
+    : knownSampleID !== id)) applyClone(result, false);
+  knownSampleID = id;
+}
+
+function sampleDate(sample: JsonRow) {
+  const seconds = Number(sample.created_at);
+  return seconds > 0 ? new Date(seconds * 1000).toLocaleString() : "";
+}
+
+async function loadLibrary() {
+  loadingLibrary.value = true;
+  libraryError.value = "";
+  try {
+    const result = await responseJson<JsonRow>(await fetch(libraryUrl(), { credentials: "same-origin", cache: "no-store" }));
+    applyLibrary(result, true);
+  } catch (cause) {
+    libraryError.value = cause instanceof Error ? cause.message : "Saved recordings could not be loaded.";
+  } finally { loadingLibrary.value = false; }
+}
+
+watch(inheritsDirect, (inherits) => {
+  if (!inherits) void loadLibrary();
+  else playingSample.value = "";
+}, { immediate: true });
+
+function applyClone(result: JsonRow, dirty = true) {
+  props.draft[cloneInfoKey.value] = result.audio || {};
+  props.draft[cloneTextKey.value] = result.clone_text || "";
+  const sampleUrl = String(result.url || "");
+  props.draft[cloneAudioUrlKey.value] = sampleUrl ? `${sampleUrl}${sampleUrl.includes("?") ? "&" : "?"}v=${Date.now()}` : "";
+  playingSample.value = "";
+  if (dirty) emit("dirty");
+}
+
+async function activateSample(sample: JsonRow) {
+  if (!window.confirm(`Use ${sample.name || 'this sample'} as Tater’s ${announcement.value ? 'announcement' : 'reply'} voice?`)) return;
+  busy.value = "activate";
+  error.value = "";
+  try {
+    const result = await postJson<JsonRow>(libraryUrl(`/${encodeURIComponent(String(sample.id))}/activate`), {});
+    applyClone(result);
+    applyLibrary(result);
+    emit("notify", "Active voice sample updated.", "success");
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : "The voice sample could not be selected.";
+  } finally { busy.value = ""; }
+}
+
 async function uploadClone(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -135,12 +199,10 @@ async function uploadClone(event: Event) {
   try {
     const endpoint = `${props.endpoints.modelsCloneAudio}?scope=${props.scope}`;
     const result = await responseJson<JsonRow>(await fetch(endpoint, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json", "X-Filename": file.name, "Content-Type": file.type || "application/octet-stream" }, body: file }));
-    props.draft[cloneInfoKey.value] = result.audio || { configured: true, name: file.name, size: file.size };
-    if (result.clone_text) props.draft[cloneTextKey.value] = result.clone_text;
-    const sampleUrl = String(result.url || `${props.endpoints.modelsCloneAudio}?scope=${props.scope}`);
-    props.draft[cloneAudioUrlKey.value] = `${sampleUrl}${sampleUrl.includes("?") ? "&" : "?"}v=${Date.now()}`;
-    emit("dirty");
-    emit("notify", "Reference audio uploaded and analyzed.", "success");
+    applyClone(result);
+    if (Array.isArray(result.samples)) applyLibrary(result);
+    else await loadLibrary();
+    emit("notify", "Recording saved to the library.", "success");
   } catch (uploadError) {
     error.value = uploadError instanceof Error ? uploadError.message : "Reference audio could not be uploaded.";
   } finally {
@@ -149,18 +211,21 @@ async function uploadClone(event: Event) {
   }
 }
 
-async function deleteClone() {
-  if (!cloneCapable.value || !window.confirm("Remove this shared reference voice recording?")) return;
+async function removeSample(sample: JsonRow) {
+  if (busy.value || loadingLibrary.value) return;
+  if (!window.confirm(`Permanently delete “${sample.name || "this recording"}” from Tater? If it’s in use, you’ll need to select another recording to keep using that voice.`)) return;
+  const id = String(sample.id);
   busy.value = "delete";
+  libraryError.value = "";
+  if (playingSample.value === id) playingSample.value = "";
   try {
-    const endpoint = `${props.endpoints.modelsCloneAudio}?scope=${props.scope}`;
-    const result = await responseJson<JsonRow>(await fetch(endpoint, { method: "DELETE", credentials: "same-origin", headers: { Accept: "application/json" } }));
-    props.draft[cloneInfoKey.value] = result.audio || {};
-    props.draft[cloneAudioUrlKey.value] = "";
-    props.draft[cloneTextKey.value] = "";
-    emit("dirty");
+    const result = await responseJson<JsonRow>(await fetch(libraryUrl(`/${encodeURIComponent(id)}`), {
+      method: "DELETE", credentials: "same-origin", headers: { Accept: "application/json" },
+    }));
+    applyLibrary(result, true);
+    emit("notify", "Recording deleted from Tater.", "success");
   } catch (deleteError) {
-    error.value = deleteError instanceof Error ? deleteError.message : "Reference audio could not be removed.";
+    libraryError.value = deleteError instanceof Error ? deleteError.message : "The recording could not be deleted.";
   } finally { busy.value = ""; }
 }
 </script>
@@ -211,27 +276,50 @@ async function deleteClone() {
 
     </article>
 
-    <article v-if="cloneCapable && !inheritsDirect" class="tm-form-card tm-speech-clone-card">
-      <header><div><span class="tv-eyebrow">Shared personal voice</span><h3>Voice sample</h3><p>One recording is shared automatically by Pocket TTS, Qwen3-TTS, and OmniVoice when you switch engines.</p></div><span class="tm-speech-status-chip" :class="{ ready: cloneInfo.configured }">{{ cloneInfo.configured ? "Voice ready" : "Add a sample" }}</span></header>
+    <article v-if="!inheritsDirect" class="tm-form-card tm-speech-clone-card">
+      <header>
+        <div><span class="tv-eyebrow">Shared personal voice</span><h3>Voice samples</h3><p>{{ cloneCapable ? "Use a short, clean recording as Tater’s voice reference. New uploads keep your previous clips." : "Saved recordings stay on Tater. Choose a voice-cloning engine to use one." }}</p></div>
+        <span v-if="cloneCapable" class="tm-speech-status-chip" :class="{ ready: cloneInfo.configured }">{{ cloneInfo.configured ? "Sample in use" : "No active sample" }}</span>
+      </header>
 
-      <section v-if="cloneInfo.configured" class="tm-voice-sample-player">
-        <div class="tm-voice-sample-icon" aria-hidden="true">♫</div>
-        <div class="tm-voice-sample-body">
-          <div class="tm-voice-sample-name"><span><strong>{{ cloneInfo.name || "Voice sample" }}</strong><small>{{ readableSize(cloneInfo.size) }} · Shared across all local voice cloners</small></span><i>Ready</i></div>
-          <audio v-if="cloneAudioUrl" :key="cloneAudioUrl" controls preload="metadata" :src="cloneAudioUrl">Your browser cannot play this audio sample.</audio>
-          <div class="tm-voice-sample-actions">
-            <label class="tv-button tm-voice-replace"><input type="file" accept="audio/*" :disabled="Boolean(busy)" @change="uploadClone" />{{ busy === 'upload' ? "Uploading…" : "Replace sample" }}</label>
-            <button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="deleteClone">{{ busy === 'delete' ? "Removing…" : "Remove sample" }}</button>
+      <section class="tm-voice-library" aria-label="Saved voice recordings">
+        <div class="tm-voice-library-heading">
+          <div><h4>Saved recordings</h4><p v-if="library.length">Previews play up to 30 seconds.</p></div>
+          <div class="tm-voice-library-tools">
+            <label v-if="cloneCapable" class="tv-button tm-voice-add tm-voice-replace" :class="{ 'is-disabled': Boolean(busy) || loadingLibrary }">
+              <input type="file" aria-label="Add recording" accept="audio/*" :disabled="Boolean(busy) || loadingLibrary" @change="uploadClone" />
+              <UiIcon name="plus" />{{ busy === 'upload' ? "Uploading…" : "Add recording" }}
+            </label>
+            <button class="tm-voice-icon-button" type="button" title="Refresh recordings" aria-label="Refresh recordings" :disabled="Boolean(busy) || loadingLibrary" @click="loadLibrary"><UiIcon name="refresh" /></button>
           </div>
         </div>
+        <p v-if="libraryError" class="tv-notice error" role="alert">{{ libraryError }}</p>
+        <p v-if="loadingLibrary && !library.length" role="status">Loading saved recordings…</p>
+        <p v-else-if="!library.length && !libraryError" class="tm-voice-library-empty">No recordings saved yet.</p>
+        <ul v-if="library.length" class="tm-voice-recordings" aria-label="Recordings">
+          <li v-for="sample in library" :key="sample.id" class="tm-voice-recording" :class="{ 'is-active': sample.active && cloneCapable }">
+            <div class="tm-voice-recording-row">
+              <button class="tm-voice-icon-button tm-voice-preview" type="button" :disabled="Boolean(busy)" :title="playingSample === sample.id ? 'Stop preview' : 'Play sample'" :aria-label="`${playingSample === sample.id ? 'Stop preview of' : 'Play'} ${sample.name}`" @click="playingSample = playingSample === sample.id ? '' : String(sample.id); libraryError = ''">
+                <svg viewBox="0 0 20 20" aria-hidden="true" fill="currentColor"><path v-if="playingSample === sample.id" d="M5 5h10v10H5z" /><path v-else d="M7 4v12l9-6z" /></svg>
+              </button>
+              <div class="tm-voice-recording-title">
+                <strong :title="sample.name">{{ sample.name }}</strong>
+                <small>{{ [sampleDate(sample), readableSize(sample.size)].filter(Boolean).join(' · ') }}</small>
+              </div>
+              <div class="tm-voice-library-tools">
+                <span v-if="sample.active && cloneCapable" class="tm-voice-current">In use</span>
+                <button v-else-if="cloneCapable" class="tm-voice-use" type="button" :disabled="Boolean(busy) || loadingLibrary" :aria-label="`Use ${sample.name}`" @click="activateSample(sample)">Use</button>
+                <button class="tm-voice-icon-button tm-voice-delete" type="button" title="Delete recording" :aria-label="`Delete ${sample.name}`" :disabled="Boolean(busy) || loadingLibrary" @click="removeSample(sample)">
+                  <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h12M8 5.5V3.75h4V5.5m2.75 0-.65 10.7H5.9l-.65-10.7M8.3 8v5.75M11.7 8v5.75" /></svg>
+                </button>
+              </div>
+            </div>
+            <audio v-if="playingSample === sample.id" controls autoplay :src="libraryUrl(`/${encodeURIComponent(String(sample.id))}/preview`)" :aria-label="`Preview ${sample.name}`" @error="libraryError = 'Tater could not play this recording.'" @ended="playingSample = ''" />
+          </li>
+        </ul>
       </section>
 
-      <label v-else class="tm-voice-sample-empty">
-        <input type="file" accept="audio/*" :disabled="Boolean(busy)" @change="uploadClone" />
-        <i aria-hidden="true">＋</i><span><strong>{{ busy === 'upload' ? "Uploading voice sample…" : "Choose a voice recording" }}</strong><small>Use a short, clean recording with little background noise. WAV, MP3, FLAC, M4A, OGG, Opus, and AAC are supported.</small></span>
-      </label>
-
-      <div class="tm-field-grid tm-voice-clone-tuning">
+      <div v-if="cloneCapable" class="tm-field-grid tm-voice-clone-tuning">
         <label v-if="managed" class="tm-field tm-field-wide"><span class="tm-field-label">Reference transcript</span><textarea v-model="draft[cloneTextKey]" placeholder="Enter exactly what is spoken in the reference recording." @input="emit('dirty')" /><small>Tater fills this automatically when STT is available. Correct it here if needed.</small></label>
         <label v-if="managed" class="tm-field"><span class="tm-field-label">Language</span><select v-model="draft[languageKey]" @change="emit('dirty')"><option v-if="draft[languageKey] && !hasOption(languageOptions, draft[languageKey])" :value="draft[languageKey]">Current: {{ draft[languageKey] }}</option><option v-for="option in languageOptions" :key="optionValue(option)" :value="optionValue(option)">{{ optionLabel(option) }}</option></select><small>{{ effectiveBackend === "omnivoice" ? "Auto works across OmniVoice's full language catalog. Open the list and type a language name to jump to it." : "Auto detects the language from the reply. Choose one explicitly only when detection needs help." }}</small></label>
         <label v-if="managed" class="tm-field"><span class="tm-field-label">Voice instruction</span><input v-model="draft[instructKey]" type="text" placeholder="Optional style or delivery guidance" @input="emit('dirty')" /></label>
@@ -240,3 +328,33 @@ async function deleteClone() {
     </article>
   </section>
 </template>
+
+<style scoped>
+.tm-voice-library { display: grid; gap: .65rem; margin-block: .75rem; }
+.tm-voice-library-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .45rem 1rem; }
+.tm-voice-library-heading h4, .tm-voice-library-heading p, .tm-voice-library > p { margin: 0; }
+.tm-voice-library-heading p, .tm-voice-library-empty { color: var(--tv-muted); font-size: 12px; }
+.tm-voice-library-tools { display: flex; align-items: center; gap: .35rem; white-space: nowrap; }
+.tm-voice-add { min-height: 34px; padding: 4px 9px; gap: 4px; font-size: 12px; }
+.tm-voice-add.is-disabled { opacity: .55; cursor: default; }
+.tm-voice-add:focus-within { outline: 2px solid var(--tv-accent); outline-offset: 2px; }
+.tm-voice-recordings { list-style: none; margin: 0; padding: 0; border: 1px solid var(--tv-border); border-radius: 10px; overflow: hidden; }
+.tm-voice-recording { padding: 5px 7px; background: var(--tv-surface); }
+.tm-voice-recording + .tm-voice-recording { border-top: 1px solid var(--tv-border); }
+.tm-voice-recording.is-active { background: color-mix(in srgb, var(--tv-accent) 7%, var(--tv-surface)); }
+.tm-voice-recording-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .5rem; min-height: 40px; }
+.tm-voice-recording-title { display: grid; gap: 2px; }
+.tm-voice-recording-title strong, .tm-voice-recording-title small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-voice-recording-title strong { color: var(--tv-text); font-size: 13px; }
+.tm-voice-recording-title small { color: var(--tv-muted); font-size: 11px; }
+.tm-voice-icon-button, .tm-voice-use { display: inline-grid; place-items: center; min-width: 34px; min-height: 34px; background: transparent; color: var(--tv-muted); border: 1px solid transparent; border-radius: 7px; cursor: pointer; font-size: 12px; }
+.tm-voice-icon-button :deep(svg) { width: 17px; height: 17px; }
+.tm-voice-icon-button:disabled, .tm-voice-use:disabled { opacity: .55; cursor: default; }
+.tm-voice-icon-button:focus-visible, .tm-voice-use:focus-visible { outline: 2px solid var(--tv-accent); outline-offset: -2px; }
+.tm-voice-icon-button:not(:disabled):hover, .tm-voice-use:not(:disabled):hover { background: var(--tv-surface-strong); border-color: var(--tv-border); color: var(--tv-text); }
+.tm-voice-preview, .tm-voice-use { color: var(--tv-accent); }
+.tm-voice-use { padding-inline: 7px; }
+.tm-voice-delete:not(:disabled):hover { color: var(--danger, #f76b71); }
+.tm-voice-current { padding: 3px 6px; border: 1px solid color-mix(in srgb, var(--tm-speech-good) 30%, var(--tv-border)); border-radius: 5px; color: var(--tm-speech-good); font-size: 11px; }
+.tm-voice-recording audio { display: block; width: 100%; height: 36px; margin-block: 3px 5px; }
+</style>

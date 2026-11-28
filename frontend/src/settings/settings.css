@@ -133,3 +133,4 @@ body[data-view="settings"] .bg-shape { display: none; }
 @media (pointer: coarse) {
   .tset-category-nav button, .tset-back, .tset-section-nav button { min-height: 44px; }
 }
+.tlink-node-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }

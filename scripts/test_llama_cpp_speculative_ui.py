@@ -1,8 +1,13 @@
 import ast
+import os
 import re
+import tempfile
+import time
 import unittest
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
+
+from tater.llm import model_inventory
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,12 +93,57 @@ class LlamaCppSpeculativeUiTests(unittest.TestCase):
         self.assertIn("function isSpeculativeDraft", component)
         self.assertIn("function speculativeMethodForModel", component)
         self.assertIn("function draftMatchesBase", component)
-        self.assertIn("candidateRepo === baseRepo", component)
+        self.assertIn("candidate.draft_family === base.draft_family", component)
         self.assertIn("rows.filter((model) => !isSpeculativeDraft(model) && !isDecisionModel(model))", component)
         self.assertIn("speculativeMethodForModel(model) === method", component)
         self.assertIn("No compatible {{ activeSpeculative.label }} sidecar", component)
         self.assertIn("row.is_speculative_draft === true", media)
         self.assertIn(".tm-llm-draft-match.good", styles)
+
+    def test_installed_picker_recovers_drafts_from_partial_cached_revisions(self):
+        source = ROOT / "tater/web/application.py"
+        targets = {"_local_llm_provider_cache_rows", "_local_llm_speculative_profile", "_normalize_local_llm_speculative_method",
+                   "_mobile_installed_models"}
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        module = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in targets], type_ignores=[])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            repo = root / "models--sample--Gemma"
+            main = repo / "snapshots" / "main-revision"
+            earlier = repo / "snapshots" / "alternate-revision"
+            main.mkdir(parents=True)
+            earlier.mkdir()
+            (repo / "refs").mkdir()
+            (repo / "refs" / "main").write_text(main.name, encoding="utf-8")
+            base_name = "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+            dflash_name = "gemma-4-26B-A4B-it-DFlash-Q8_0.gguf"
+            mtp_name = "gemma-4-26B-A4B-it-MTP-Q8_0.gguf"
+            for path in (main / base_name, earlier / base_name, earlier / mtp_name, main / dflash_name, earlier / "mmproj-F16.gguf"):
+                path.touch()
+            (earlier / "gemma-4-26B-A4B-it-DSpark-Q8_0.gguf").symlink_to(earlier / "missing-blob")
+            os.utime(main, (1, 1))
+            os.utime(earlier, (2, 2))
+            namespace = {
+                "Any": Any, "Dict": Dict, "List": List, "Path": Path, "re": re, "time": time,
+                "HYDRA_LLM_PROVIDER_LLAMA_CPP": "llama_cpp", "model_inventory": model_inventory,
+                "_normalize_hydra_llm_provider": str, "_hydra_llm_provider_label": str, "_local_llm_model_root": lambda _: root,
+                "_local_llm_mmproj_for_gguf": lambda _: None, "_local_llm_detect_max_context": lambda *args, **kwargs: (0, ""),
+                "_local_llm_metadata_from_gguf": lambda _: (0, False, False),
+            }
+            exec(compile(module, str(source), "exec"), namespace)
+            desktop_rows = namespace["_local_llm_provider_cache_rows"]("llama_cpp")
+            for row in desktop_rows:
+                row.update(namespace["_local_llm_speculative_profile"](row))
+            self.assertNotIn(dflash_name, {row["filename"] for row in desktop_rows})
+            namespace["_local_llm_models_payload"] = lambda **_: {"models": [
+                *desktop_rows, {"model": f"sample/Gemma::{dflash_name}", "filename": dflash_name,
+                                "model_path": str(root / "former-drive" / dflash_name)},
+            ]}
+            rows = namespace["_mobile_installed_models"]()
+            self.assertEqual({row["filename"] for row in rows}, {base_name, dflash_name, mtp_name})
+            self.assertEqual(len(rows), 3)
+            base = next(row for row in rows if row["filename"] == base_name)
+            self.assertEqual({row["filename"] for row in model_inventory.matching_drafts(base, rows)}, {dflash_name, mtp_name})
 
 
 if __name__ == "__main__":

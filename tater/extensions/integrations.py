@@ -2187,6 +2187,7 @@ def _update_cached_device_after_action(
     target_temperature: Optional[float] = None
     temperature_unit = "C" if _text(action_payload.get("temperature_unit")).upper() == "C" else "F"
     hvac_mode = ""
+    light_color_update: Dict[str, Any] = {}
     if action == "set_brightness":
         for key in ("brightness_pct", "brightness", "level", "percent"):
             try:
@@ -2205,6 +2206,17 @@ def _update_cached_device_after_action(
             break
     elif action == "set_hvac_mode":
         hvac_mode = _normalize_token(action_payload.get("mode") or action_payload.get("hvac_mode"))
+    elif action in {"set_color", "set_color_temperature"} and integration_id in {"hue", "homeassistant"}:
+        if isinstance(result, dict) and result.get("ok") is False:
+            return
+        color = action_payload.get("rgb_color")
+        kelvin = action_payload.get("color_temp_kelvin")
+        if action == "set_color" and isinstance(color, list) and len(color) == 3:
+            light_color_update = {"rgb_color": color, "color_temp_kelvin": None}
+        elif action == "set_color_temperature" and type(kelvin) is int:
+            light_color_update = {"color_temp_kelvin": kelvin, "rgb_color": None}
+        if light_color_update:
+            state = "on"
     if not state and brightness is None and target_temperature is None and not hvac_mode:
         return
     redis_obj = _cache_client(client)
@@ -2232,6 +2244,12 @@ def _update_cached_device_after_action(
             details = row.get("details") if isinstance(row.get("details"), dict) else {}
             runtime_state = row.get("runtime_state") if isinstance(row.get("runtime_state"), dict) else {}
             runtime_payload = runtime_state.get("payload") if isinstance(runtime_state.get("payload"), dict) else {}
+            if light_color_update:
+                row["details"] = {**details, **light_color_update}
+                row["runtime_state"] = {
+                    **runtime_state,
+                    "payload": {**runtime_payload, **light_color_update, "state": state},
+                }
             if brightness is not None:
                 row["brightness"] = brightness
                 row["details"] = {**details, "brightness": brightness, "brightness_pct": brightness}

@@ -87,6 +87,7 @@ const error = ref("");
 const notice = ref("");
 const pairingCode = ref("");
 const revokingNode = ref("");
+const updatingAccess = ref("");
 
 const draft = reactive({
   mode: "disabled",
@@ -142,7 +143,7 @@ const modeLabel = computed(() =>
 );
 const modeDescription = computed(() => {
   if (draft.mode === "hub")
-    return "This Tater accepts Little Spuds, Spudlets, and Tater Open WebUI and shares its configured services.";
+    return "This Tater shares its configured services with the Tater App, Spudlets, and Tater Open WebUI.";
   if (draft.mode === "spudlet")
     return "This Tater uses an upstream Spud Hub while keeping its own app and local data.";
   return "Spud Link is off. Linked clients cannot pair or make remote requests until it is enabled.";
@@ -359,7 +360,7 @@ async function pollPairing() {
             ? "Spudlet"
             : pairing.role === "tater_open_webui"
               ? "Tater Open WebUI"
-              : "Little Spud"),
+              : "Tater App"),
       );
       pairing.message = `${pairing.connectedName} is connected and ready.`;
       emit(
@@ -368,7 +369,7 @@ async function pollPairing() {
           ? "Spudlet connected."
           : pairing.role === "tater_open_webui"
             ? "Tater Open WebUI connected."
-            : "Little Spud connected.",
+            : "Tater App connected.",
         "success",
       );
       return;
@@ -404,7 +405,7 @@ async function startPairing(
   pairing.phase = "loading";
   pairing.message =
     role === "little_spud"
-      ? "Creating a private QR code for Little Spud…"
+      ? "Creating a private pairing QR code for the Tater App…"
       : role === "tater_open_webui"
         ? "Creating a secure code for Tater Open WebUI…"
         : "Creating a short code for the other Tater…";
@@ -440,7 +441,7 @@ async function startPairing(
     pairing.phase = "waiting";
     pairing.message =
       role === "little_spud"
-        ? "Open Little Spud and scan this QR code."
+        ? "Open the Tater App on your phone or tablet and scan this QR code."
         : role === "tater_open_webui"
           ? "Paste this code into Tater Open WebUI settings."
           : "Paste this code into the other Tater.";
@@ -559,9 +560,30 @@ async function revoke(node: JsonRow) {
   }
 }
 
+async function toggleSettingsAccess(node: JsonRow) {
+  const nodeId = String(node.id || "").trim();
+  const enabled = !node.settings_access;
+  const name = String(node.name || "this phone");
+  if (!nodeId || (enabled && !window.confirm(
+    `Allow ${name} to manage Tater? This phone can change shared models, voice samples, and satellite settings.`,
+  ))) return;
+  updatingAccess.value = nodeId;
+  error.value = "";
+  try {
+    await postJson<JsonRow>(`${props.endpoint.replace(/\/$/, "")}/device-access`, { node_id: nodeId, enabled });
+    await refreshStatus(true);
+    emit("notify", enabled ? "Manage Settings enabled." : "Manage Settings revoked.", "success");
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : "Could not change this phone’s access.";
+    emit("notify", error.value, "error");
+  } finally {
+    updatingAccess.value = "";
+  }
+}
+
 function roleLabel(role: unknown) {
   return String(role || "") === "little_spud"
-    ? "Little Spud"
+    ? "Tater App"
     : String(role || "") === "spudlet"
       ? "Spudlet"
       : String(role || "") === "tater_open_webui"
@@ -614,8 +636,7 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
         <span class="tv-eyebrow">One Tater, every surface connected</span>
         <h2>Spud Link</h2>
         <p>
-          Share models and tools with Spudlets, Little Spuds, and the dedicated
-          Tater Open WebUI experience.
+          Share models and tools with the Tater App, Spudlets, and Tater Open WebUI.
         </p>
       </div>
       <div class="tlink-live">
@@ -658,11 +679,11 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
       <div class="tlink-pair-grid">
         <section class="tv-panel tlink-pair-card">
           <header>
-            <span class="tv-eyebrow">Little Spud</span>
+            <span class="tv-eyebrow">Tater App</span>
             <h2>Pair by QR</h2>
             <p>
-              Create one private code containing the addresses this companion
-              should use.
+              Pair the Tater App on iPhone, iPad, or Android. The private QR
+              code includes your connection addresses for home and away.
             </p>
           </header>
           <label
@@ -672,8 +693,7 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
               placeholder="http://tater.local:8501"
               @input="markDirty"
             /><small
-              >Required. Used while the Little Spud is on your home
-              network.</small
+              >Required. The app uses this on your home network.</small
             ></label
           >
           <label
@@ -690,7 +710,7 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
             :disabled="pairingBusy"
             @click="startPairing('little_spud')"
           >
-            Show Little Spud QR
+            Show Tater App QR
           </button>
         </section>
 
@@ -786,6 +806,16 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
                 ><span v-if="node.remote_mode">{{ node.remote_mode }}</span>
               </div>
             </div>
+            <div class="tlink-node-actions">
+            <button
+              v-if="node.role === 'little_spud'"
+              class="tv-button"
+              type="button"
+              :disabled="updatingAccess === String(node.id || '')"
+              @click="toggleSettingsAccess(node)"
+            >
+              {{ node.settings_access ? "Disable Manage Settings" : "Allow Manage Settings" }}
+            </button>
             <button
               class="tv-button danger"
               type="button"
@@ -796,6 +826,7 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
                 revokingNode === String(node.id || "") ? "Revoking…" : "Revoke"
               }}
             </button>
+            </div>
           </article>
         </div>
         <div v-else class="tv-empty">
@@ -1009,8 +1040,8 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
                 type="checkbox"
                 @change="markDirty"
               /><span
-                ><strong>Allow Little Spuds</strong
-                ><small>Lightweight companions may connect.</small></span
+                ><strong>Allow the Tater App</strong
+                ><small>iOS and Android devices may pair.</small></span
               ></label
             >
             <label class="tv-toggle"
@@ -1020,7 +1051,7 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
                 type="checkbox"
                 @change="markDirty"
               /><span
-                ><strong>Little Spud tool use</strong
+                ><strong>Tater App tool use</strong
                 ><small
                   >Allow paired companions to use Hydra tools.</small
                 ></span
@@ -1102,7 +1133,7 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
                     ? "Link a Spudlet"
                     : pairing.role === "tater_open_webui"
                       ? "Link Tater Open WebUI"
-                      : "Pair a Little Spud"
+                      : "Pair the Tater App"
                 }}
               </h2>
             </div>
@@ -1134,7 +1165,7 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
               v-if="pairing.role === 'little_spud'"
               class="tlink-qr"
               :src="pairing.qr"
-              alt="Little Spud pairing QR code"
+              alt="Tater App pairing QR code"
             />
             <div v-else class="tlink-code">
               <code>{{ pairing.code }}</code

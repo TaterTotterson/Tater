@@ -366,7 +366,11 @@ onBeforeUnmount(() => {
       <nav class="nav-stack" aria-label="Primary"><button v-for="view in viewSpecs" :key="view.id" class="nav-btn" :class="{ active: activeView === view.id }" :aria-current="activeView === view.id ? 'page' : undefined" :data-view="view.id" type="button" @click="navigate(view.id)"><UiIcon :name="viewIcons[view.id]" /><span>{{ view.label }}</span></button></nav>
       <div id="terminal-task-sidebar" v-show="activeView === 'spudex'" />
       <button type="button" class="workspace-services" :class="runtimeState.tone" @click="openRuntime"><UiIcon name="check" /><span>{{ runtimeState.tone === 'offline' ? 'Backend offline' : runtimeState.tone === 'degraded' ? 'Services need attention' : runtimeState.health ? 'Services connected' : 'Checking services…' }}</span></button>
-      <div v-if="versionText" id="tater-build-version" class="sidebar-build-version" :aria-label="`Current ${branding.firstName || 'Tater'} version`" aria-live="polite">{{ versionText }}</div>
+      <footer class="sidebar-brand">
+        <img v-if="options.brandLogoUrl" class="sidebar-brand-logo" :class="{ 'sidebar-brand-logo-dark': options.brandLogoLightUrl }" :src="options.brandLogoUrl" alt="Tater" width="170" height="85" decoding="async" :draggable="false" />
+        <img v-if="options.brandLogoLightUrl" class="sidebar-brand-logo sidebar-brand-logo-light" :src="options.brandLogoLightUrl" alt="Tater" width="170" height="85" decoding="async" :draggable="false" />
+        <div v-if="versionText" id="tater-build-version" class="sidebar-build-version" :aria-label="`Current ${branding.firstName || 'Tater'} version`" aria-live="polite">{{ versionText }}</div>
+      </footer>
     </aside>
 
     <main class="main-pane">

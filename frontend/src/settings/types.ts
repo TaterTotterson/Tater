@@ -203,7 +203,7 @@ export interface SettingsMountOptions {
   };
   onTabChange?: (tab: string) => void;
   onGeneralChange?: (settings: GeneralSettings) => void;
-  onThemePreview?: (theme: string) => void;
+  onThemeChange: (theme: string) => Promise<string>;
   onMiscChange?: (settings: MiscSettings) => void;
   onAdvancedChange?: (settings: AdvancedSettings) => void;
   onHydraChange?: (settings: HydraSettings) => void;

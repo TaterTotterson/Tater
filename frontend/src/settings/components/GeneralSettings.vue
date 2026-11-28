@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { postJson } from "../../shared/api";
 import type { GeneralSettings } from "../types";
 
 const props = defineProps<{
   settings: GeneralSettings;
   endpoint: string;
-  onThemePreview?: (theme: string) => void;
+  onThemeChange: (theme: string) => Promise<string>;
   section?: "general" | "login";
 }>();
 
@@ -18,7 +18,6 @@ const emit = defineEmits<{
 const draft = reactive({
   username: "User",
   show_speed_stats: false,
-  webui_theme: "tater",
   tater_first_name: "Tater",
   tater_last_name: "Totterson",
   tater_personality: "",
@@ -34,6 +33,10 @@ const clearUserAvatar = ref(false);
 const clearTaterAvatar = ref(false);
 const saving = ref(false);
 const dirty = ref(false);
+const savedTheme = ref("tater");
+const pendingTheme = ref<string | null>(null);
+const activeTheme = computed(() => pendingTheme.value ?? savedTheme.value);
+const themeError = ref("");
 const error = ref("");
 const notice = ref("");
 const userAvatarInput = ref<HTMLInputElement | null>(null);
@@ -68,7 +71,6 @@ function syncFromSettings(settings: GeneralSettings) {
   Object.assign(draft, {
     username: text(settings.username, "User"),
     show_speed_stats: Boolean(settings.show_speed_stats),
-    webui_theme: text(settings.webui_theme, "tater").toLowerCase(),
     tater_first_name: text(settings.tater_first_name, "Tater"),
     tater_last_name: text(settings.tater_last_name, "Totterson"),
     tater_personality: String(settings.tater_personality ?? ""),
@@ -87,10 +89,17 @@ function syncFromSettings(settings: GeneralSettings) {
   dirty.value = false;
 }
 
-function selectTheme(theme: string) {
-  draft.webui_theme = theme;
-  props.onThemePreview?.(theme);
-  markDirty();
+async function selectTheme(theme: string) {
+  if (pendingTheme.value || theme === savedTheme.value) return;
+  pendingTheme.value = theme;
+  themeError.value = "";
+  try {
+    savedTheme.value = await props.onThemeChange(theme);
+  } catch (saveError) {
+    themeError.value = saveError instanceof Error ? saveError.message : "The theme could not be saved.";
+  } finally {
+    pendingTheme.value = null;
+  }
 }
 
 function markDirty() {
@@ -173,7 +182,6 @@ async function save() {
   const payload: Record<string, unknown> = {
     username: text(draft.username, "User"),
     show_speed_stats: Boolean(draft.show_speed_stats),
-    webui_theme: draft.webui_theme,
     tater_first_name: text(draft.tater_first_name, "Tater"),
     tater_last_name: text(draft.tater_last_name, "Totterson"),
     tater_personality: draft.tater_personality,
@@ -206,6 +214,7 @@ async function save() {
 watch(
   () => props.settings,
   (settings) => {
+    savedTheme.value = text(document.documentElement.dataset.taterSavedTheme || settings?.webui_theme, "tater").toLowerCase();
     if (!dirty.value) syncFromSettings(settings || {});
   },
   { immediate: true },
@@ -213,8 +222,12 @@ watch(
 
 defineExpose({ hasUnsavedChanges: () => dirty.value });
 
+function onSharedThemeSaved(event: Event) {
+  savedTheme.value = (event as CustomEvent<string>).detail;
+}
+onMounted(() => window.addEventListener("tater:theme-saved", onSharedThemeSaved));
 onBeforeUnmount(() => {
-  if (dirty.value) props.onThemePreview?.(text(props.settings.webui_theme, "tater").toLowerCase());
+  window.removeEventListener("tater:theme-saved", onSharedThemeSaved);
 });
 </script>
 
@@ -229,26 +242,29 @@ onBeforeUnmount(() => {
         <header>
           <span class="tv-eyebrow">Appearance</span>
           <h2>Color theme</h2>
-          <p>Choose a palette for the whole Tater WebUI. Changes preview immediately and are kept when you save.</p>
+          <p>Choose a theme for Tater and your paired phones. Your choice saves automatically.</p>
         </header>
         <div class="tset-theme-grid" role="radiogroup" aria-label="Tater color theme">
           <button
             v-for="theme in themes"
             :key="theme.id"
             class="tset-theme-card"
-            :class="{ active: draft.webui_theme === theme.id }"
+            :class="{ active: activeTheme === theme.id }"
             type="button"
             role="radio"
-            :aria-checked="draft.webui_theme === theme.id"
+            :aria-checked="activeTheme === theme.id"
+            :disabled="pendingTheme !== null"
             @click="selectTheme(theme.id)"
           >
             <span class="tset-theme-swatches" aria-hidden="true">
               <i v-for="color in theme.colors" :key="color" :style="{ background: color }" />
             </span>
             <span class="tset-theme-copy"><strong>{{ theme.name }}</strong><small>{{ theme.description }}</small></span>
-            <span class="tset-theme-check" aria-hidden="true">{{ draft.webui_theme === theme.id ? '✓' : '' }}</span>
+            <span class="tset-theme-check" aria-hidden="true">{{ activeTheme === theme.id ? '✓' : '' }}</span>
           </button>
         </div>
+        <div v-if="themeError" class="tv-notice error" role="alert">{{ themeError }}</div>
+        <p v-else-if="pendingTheme" role="status">Saving theme…</p>
       </section>
 
       <section v-show="section !== 'login'" class="tv-panel tset-form-card">
@@ -332,11 +348,11 @@ onBeforeUnmount(() => {
 
     <footer class="tset-save-bar">
       <div>
-        <strong>{{ dirty ? "Unsaved changes" : "General settings are synchronized" }}</strong>
-        <span>Saving updates every Vue surface from the canonical server response.</span>
+        <strong>{{ dirty ? "Unsaved changes" : "No unsaved changes" }}</strong>
+        <span>{{ section === 'login' ? 'Save changes to your WebUI login.' : 'Save changes to names, personality, chat stats, and avatars.' }}</span>
       </div>
       <button class="tv-button primary" type="button" :disabled="saving || !dirty" @click="save">
-        {{ saving ? "Saving…" : "Save general settings" }}
+        {{ saving ? "Saving…" : section === 'login' ? "Save login settings" : "Save identity and avatars" }}
       </button>
     </footer>
   </section>

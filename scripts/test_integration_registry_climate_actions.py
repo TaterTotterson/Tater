@@ -101,5 +101,32 @@ class IntegrationRegistryClimateActionTests(unittest.TestCase):
         )
 
 
+class IntegrationRegistryLightAppearanceTests(unittest.TestCase):
+    def test_light_appearance_updates_cached_mode_without_changing_brightness(self) -> None:
+        device = {
+            "integration_id": "homeassistant",
+            "id": "light.office",
+            "state": "off",
+            "details": {"brightness_pct": 40, "color_temp_kelvin": 3000},
+        }
+        with (
+            mock.patch.object(integration_registry, "_cache_client", return_value=object()),
+            mock.patch.object(integration_registry, "get_cached_integration_device_registry", return_value={"devices": [device]}),
+            mock.patch.object(integration_registry, "save_integration_device_registry_cache") as save,
+        ):
+            update = integration_registry._update_cached_device_after_action
+            update("homeassistant", "set_color", "light.office", {"ok": True}, {"rgb_color": [20, 80, 255]})
+            self.assertEqual(device["details"]["rgb_color"], [20, 80, 255])
+            self.assertIsNone(device["details"]["color_temp_kelvin"])
+            update("homeassistant", "set_color_temperature", "light.office", {"ok": True}, {"color_temp_kelvin": 4000})
+            self.assertIsNone(device["details"]["rgb_color"])
+            self.assertEqual(device["details"]["color_temp_kelvin"], 4000)
+            self.assertEqual(device["details"]["brightness_pct"], 40)
+            self.assertEqual(device["state"], "on")
+            update("homeassistant", "set_color_temperature", "light.office", {"ok": False}, {"color_temp_kelvin": 5000})
+            self.assertEqual(device["details"]["color_temp_kelvin"], 4000)
+        self.assertEqual(save.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -805,7 +806,7 @@ class LlamaCppPerformanceTests(unittest.TestCase):
                 mock.patch.object(helpers, "_llama_cpp_mtp_enabled", return_value=True),
                 mock.patch.object(helpers, "_llama_cpp_mtp_spec_type", return_value="draft-dflash"),
                 mock.patch.object(helpers, "_llama_cpp_mtp_draft_tokens", return_value=15),
-                mock.patch.object(helpers, "_llama_cpp_mtp_draft_model", return_value="org/model:dflash"),
+                mock.patch.object(helpers, "_llama_cpp_mtp_draft_model", return_value="org/model::Qwen3.6-35B-A3B-DFlash-Q8_0.gguf"),
                 mock.patch.object(helpers, "_download_llama_cpp_model", return_value="/tmp/dflash.gguf"),
                 mock.patch.object(helpers, "_llama_cpp_flash_attn_enabled", return_value=True),
                 mock.patch.object(helpers, "_llama_cpp_offload_kqv_enabled", return_value=True),
@@ -825,6 +826,12 @@ class LlamaCppPerformanceTests(unittest.TestCase):
                     mmproj_path="",
                     temp_dir=temp_dir,
                 )
+                other, other_metadata = helpers._llama_cpp_native_server_command(
+                    server_bin="/tmp/llama-server",
+                    model_path="/tmp/Qwen3.6-27B-Q4_K_M.gguf",
+                    mmproj_path="",
+                    temp_dir=temp_dir,
+                )
 
         self.assertEqual(command[command.index("--spec-type") + 1], "draft-dflash")
         self.assertEqual(command[command.index("--spec-draft-n-max") + 1], "15")
@@ -833,6 +840,23 @@ class LlamaCppPerformanceTests(unittest.TestCase):
         self.assertEqual(metadata["speculative_method"], "draft-dflash")
         self.assertEqual(metadata["speculative_draft_model_path"], "/tmp/dflash.gguf")
         self.assertFalse(metadata["mtp_single_slot_workaround"])
+        self.assertNotIn("--spec-type", other)
+        self.assertNotIn("--model-draft", other)
+        self.assertFalse(other_metadata["speculative_enabled"])
+
+    def test_selected_cached_draft_can_load_from_an_older_revision_without_a_download(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cached = root / "models--org--gemma" / "snapshots" / "earlier" / "gemma-4-26b-MTP-Q8_0.gguf"
+            cached.parent.mkdir(parents=True)
+            cached.touch()
+            with (
+                mock.patch.object(helpers, "_llama_cpp_model_root", return_value=str(root)),
+                mock.patch.object(helpers, "_hf_hub_download_with_progress_worker") as download,
+            ):
+                path = helpers._download_llama_cpp_model(f"org/gemma::{cached.name}", prefer_cached=True)
+            self.assertEqual(path, str(cached))
+            download.assert_not_called()
 
     def test_qwen_hybrid_mtp_uses_single_slot_on_apple_silicon(self):
         with tempfile.TemporaryDirectory() as temp_dir:

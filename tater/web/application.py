@@ -225,7 +225,7 @@ from speech_settings import (
     get_announcement_tts_ui_payload,
     get_speech_settings as get_shared_speech_settings,
     get_speech_ui_payload,
-    save_tts_clone_audio_path,
+    save_tts_clone_reference,
     save_tts_clone_text,
     save_speech_settings as save_shared_speech_settings,
 )
@@ -233,11 +233,14 @@ from managed_tts import (
     DEFAULT_OMNIVOICE_TTS_MODEL as MANAGED_DEFAULT_OMNIVOICE_TTS_MODEL,
     DEFAULT_QWEN_TTS_MODEL as MANAGED_DEFAULT_QWEN_TTS_MODEL,
     clone_audio_info,
+    clone_audio_library,
     clear_managed_tts_workers,
     decode_clone_audio_pcm,
+    get_clone_audio_transcript,
     managed_tts_workers_snapshot,
     normalize_managed_tts_backend,
     remove_clone_audio,
+    save_clone_audio_transcript,
     store_clone_audio,
     validate_clone_audio_path,
     warm_managed_tts_model,
@@ -282,9 +285,13 @@ from integration_registry import (
 from little_spud_home import (
     build_home_snapshot,
     home_action_payload,
+    home_color_temperature_for_device,
     resolve_home_action_targets,
     resolve_home_camera_target,
 )
+from tater.spudlink.home_brief import build_cached_home_brief
+from tater.spudlink import mobile_settings as phone_settings
+from tater.llm import model_inventory
 from integration_runtime import (
     bind_integration_runtime_loop,
     clear_integration_runtime_provider,
@@ -969,6 +976,16 @@ def _normalize_webui_theme(value: Any, default: str = DEFAULT_WEBUI_THEME) -> st
         return token
     fallback = str(default or DEFAULT_WEBUI_THEME).strip().lower()
     return fallback if fallback in WEBUI_THEME_CHOICES else DEFAULT_WEBUI_THEME
+
+
+def _save_webui_theme(value: Any, *, allow_default: bool = False) -> str:
+    theme = str(value or "").strip().lower()
+    if not theme and allow_default:
+        theme = DEFAULT_WEBUI_THEME
+    if theme not in WEBUI_THEME_CHOICES:
+        raise HTTPException(status_code=400, detail="Choose a supported Tater theme.")
+    redis_client.set(WEBUI_THEME_KEY, theme)
+    return theme
 
 
 def _speech_model_warmup_snapshot() -> Dict[str, Any]:
@@ -3369,7 +3386,7 @@ def _gguf_read_context_value(handle, value_type: int) -> int:
 
 _LOCAL_LLM_GGUF_METADATA_CACHE_LIMIT = 256
 _local_llm_gguf_metadata_cache_lock = threading.RLock()
-_local_llm_gguf_metadata_cache: Dict[Tuple[str, int, int], Tuple[int, Optional[bool]]] = {}
+_local_llm_gguf_metadata_cache: Dict[Tuple[str, int, int], Tuple[int, Optional[bool], bool]] = {}
 
 
 def _local_llm_gguf_metadata_cache_key(path: Path) -> Optional[Tuple[str, int, int]]:
@@ -3380,7 +3397,7 @@ def _local_llm_gguf_metadata_cache_key(path: Path) -> Optional[Tuple[str, int, i
         return None
 
 
-def _local_llm_metadata_from_gguf(path: Path) -> Tuple[int, Optional[bool]]:
+def _local_llm_metadata_from_gguf(path: Path) -> Tuple[int, Optional[bool], bool]:
     """Read the GGUF header once and share it across settings requests.
 
     The fingerprint makes replacements invalidate automatically. Holding the
@@ -3388,15 +3405,15 @@ def _local_llm_metadata_from_gguf(path: Path) -> Tuple[int, Optional[bool]]:
     from walking the same large tokenizer metadata arrays in parallel.
     """
     if not path.exists() or not path.is_file() or path.suffix.lower() != ".gguf":
-        return 0, None
+        return 0, None, False
     cache_key = _local_llm_gguf_metadata_cache_key(path)
     if cache_key is None:
-        return 0, None
+        return 0, None, False
     with _local_llm_gguf_metadata_cache_lock:
         cached = _local_llm_gguf_metadata_cache.get(cache_key)
         if cached is not None:
             return cached
-        result: Tuple[int, Optional[bool]] = (0, None)
+        result: Tuple[int, Optional[bool], bool] = (0, None, False)
         try:
             context_tokens = 0
             has_decision_type = False
@@ -3421,9 +3438,9 @@ def _local_llm_metadata_from_gguf(path: Path) -> Tuple[int, Optional[bool]]:
                     elif key == "tokenizer.chat_template.systemone":
                         has_systemone_template = True
                     _gguf_skip_value(handle, value_type)
-            result = (context_tokens, bool(has_decision_type and has_systemone_template))
+            result = (context_tokens, has_decision_type and has_systemone_template, has_decision_type or has_systemone_template)
         except Exception:
-            result = (0, None)
+            result = (0, None, has_decision_type or has_systemone_template)
         _local_llm_gguf_metadata_cache[cache_key] = result
         while len(_local_llm_gguf_metadata_cache) > _LOCAL_LLM_GGUF_METADATA_CACHE_LIMIT:
             _local_llm_gguf_metadata_cache.pop(next(iter(_local_llm_gguf_metadata_cache)))
@@ -3471,8 +3488,10 @@ def _local_llm_detect_max_context(provider: str, model_path: str = "", model_roo
     return 0, ""
 
 
-def _local_llm_provider_cache_rows(provider: str) -> List[Dict[str, Any]]:
+def _local_llm_provider_cache_rows(provider: str, *, drafts_only: bool = False) -> List[Dict[str, Any]]:
     provider_token = _normalize_hydra_llm_provider(provider)
+    if provider_token != HYDRA_LLM_PROVIDER_LLAMA_CPP:
+        return []
     root = _local_llm_model_root(provider_token)
     if not root.exists():
         return []
@@ -3484,27 +3503,27 @@ def _local_llm_provider_cache_rows(provider: str) -> List[Dict[str, Any]]:
         if len(repo_bits) < 3:
             continue
         repo_id = f"{repo_bits[1]}/{'/'.join(repo_bits[2:])}"
-        snapshots_dir = repo_dir / "snapshots"
-        if not snapshots_dir.exists():
-            continue
-        snapshots = [path for path in snapshots_dir.iterdir() if path.is_dir()]
-        if not snapshots:
-            continue
-        latest_snapshot = max(snapshots, key=lambda path: path.stat().st_mtime if path.exists() else 0.0)
-        if provider_token != HYDRA_LLM_PROVIDER_LLAMA_CPP:
-            continue
-        gguf_files = sorted(
-            path for path in latest_snapshot.rglob("*.gguf") if "mmproj" not in path.name.lower()
-        )
-        for gguf in gguf_files:
-            try:
-                rel = gguf.relative_to(latest_snapshot).as_posix()
-            except Exception:
-                rel = gguf.name
+        if drafts_only:
+            # Phone draft selection requires files that exist, even if the
+            # registry still points to a former drive or an incomplete revision.
+            cached_files = model_inventory.cached_gguf_files(repo_dir)
+        else:
+            snapshots = [path for path in (repo_dir / "snapshots").glob("*") if path.is_dir()]
+            if not snapshots:
+                continue
+            latest = max(snapshots, key=lambda path: path.stat().st_mtime if path.exists() else 0.0)
+            cached_files = [
+                (path.relative_to(latest).as_posix(), path, latest)
+                for path in sorted(latest.rglob("*.gguf")) if "mmproj" not in path.name.lower()
+            ]
+        for rel, gguf, snapshot in cached_files:
             model_id = f"{repo_id}::{rel}"
+            draft_profile = _local_llm_speculative_profile({"filename": rel, "model": model_id}) if drafts_only else {}
+            if drafts_only and draft_profile.get("speculative_method") not in model_inventory.DRAFT_METHODS:
+                continue
             mmproj_path = _local_llm_mmproj_for_gguf(gguf)
             try:
-                mmproj_rel = mmproj_path.relative_to(latest_snapshot).as_posix() if mmproj_path else ""
+                mmproj_rel = mmproj_path.relative_to(snapshot).as_posix() if mmproj_path else ""
             except Exception:
                 mmproj_rel = mmproj_path.name if mmproj_path else ""
             max_context, context_source = _local_llm_detect_max_context(
@@ -3513,7 +3532,7 @@ def _local_llm_provider_cache_rows(provider: str) -> List[Dict[str, Any]]:
                 model_root=str(root),
                 repo_id=repo_id,
             )
-            native_decision_support = _local_llm_decision_support_from_gguf(gguf)
+            _, native_decision_support, decision_only = _local_llm_metadata_from_gguf(gguf)
             rows.append(
                 {
                     "provider": provider_token,
@@ -3538,8 +3557,10 @@ def _local_llm_provider_cache_rows(provider: str) -> List[Dict[str, Any]]:
                         for token in ("music-flamingo", "musicflamingo", "ultravox", "voxtral", "qwen3-asr")
                     ),
                     "supports_decisions": bool(native_decision_support),
+                    "decision_only": decision_only,
                     "mmproj_filename": mmproj_rel,
                     "mmproj_path": str(mmproj_path) if mmproj_path else "",
+                    **draft_profile,
                 }
             )
     return rows
@@ -3678,6 +3699,7 @@ def _normalize_local_llm_model_row(row: Dict[str, Any]) -> Dict[str, Any]:
     supports_audio = bool(row.get("supports_audio"))
     supports_video = bool(row.get("supports_video"))
     supports_decisions = bool(row.get("supports_decisions"))
+    decision_only = model_inventory.is_decision_only(row)
     capabilities_observed = bool(row.get("capabilities_observed"))
     decision_metadata_observed = False
     mmproj_filename = str(row.get("mmproj_filename") or "").strip()
@@ -3685,7 +3707,8 @@ def _normalize_local_llm_model_row(row: Dict[str, Any]) -> Dict[str, Any]:
     if provider == HYDRA_LLM_PROVIDER_LLAMA_CPP:
         path_obj = Path(str(row.get("model_path") or "")).expanduser()
         if path_obj.exists():
-            native_decision_support = _local_llm_decision_support_from_gguf(path_obj)
+            _, native_decision_support, decision_marker = _local_llm_metadata_from_gguf(path_obj)
+            decision_only = decision_only or decision_marker
             if native_decision_support is not None:
                 decision_metadata_observed = True
                 supports_decisions = bool(native_decision_support)
@@ -3737,6 +3760,7 @@ def _normalize_local_llm_model_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "supports_audio": supports_audio,
         "supports_video": supports_video,
         "supports_decisions": supports_decisions,
+        "decision_only": decision_only,
         "capabilities_observed": capabilities_observed,
         "mmproj_filename": mmproj_filename,
         "mmproj_path": mmproj_path,
@@ -3791,6 +3815,8 @@ def _local_llm_models_payload(provider: str = "") -> Dict[str, Any]:
             and "is_speculative_draft" not in row
         ):
             row.update(_local_llm_speculative_profile(row))
+        row["decision_only"] = model_inventory.is_decision_only(row)
+        row["draft_family"] = model_inventory.speculative_family(row)
     explicit_llama_repos = {
         str(row.get("repo_id") or "").strip()
         for row in rows
@@ -7357,7 +7383,7 @@ def _spud_link_public_settings_payload() -> Dict[str, Any]:
             "spudlet": "Spudlet",
         },
         "client_roles": {
-            "little_spud": "Little Spud",
+            "little_spud": "Tater App",
             "spudlet": "Spudlet",
             "tater_open_webui": "Tater Open WebUI",
         },
@@ -8247,6 +8273,8 @@ def _spud_link_node_response(node: Dict[str, Any]) -> Dict[str, Any]:
     row = dict(node)
     row["role"] = _normalize_spud_link_mode(row.get("role"), default=SPUD_LINK_MODE_SPUDLET)
     row["token_set"] = bool(str(row.get("token_hash") or "").strip())
+    if row["role"] == SPUD_LINK_MODE_LITTLE_SPUD:
+        row["settings_access"] = _mobile_settings_granted(row)
     row.pop("token_hash", None)
     push = row.get("push") if isinstance(row.get("push"), dict) else None
     if push is not None:
@@ -8262,7 +8290,7 @@ def _spud_link_mode_label(mode: Any) -> str:
     if token == SPUD_LINK_MODE_HUB:
         return "Spud Hub"
     if token == SPUD_LINK_MODE_LITTLE_SPUD:
-        return "Little Spud"
+        return "Tater App"
     if token == SPUD_LINK_MODE_SPUDLET:
         return "Spudlet"
     if token == SPUD_LINK_MODE_TATER_OPEN_WEBUI:
@@ -10099,12 +10127,15 @@ from tater.web.schemas import (
     OpenAIChatCompletionRequest,
     SpudLinkTaterChatRequest,
     SpudLinkPairRequest,
+    SpudLinkPairingInvite,
     SpudLinkPairingCodeRequest,
     SpudLinkConnectRequest,
     SpudLinkHeartbeatRequest,
     SpudLinkPushRegistrationRequest,
     SpudLinkNotificationReconcileRequest,
     SpudLinkHomeActionRequest,
+    MobileSettingsAccessRequest,
+    MobileSettingsActionRequest,
     SpudLinkMusicActionRequest,
     SpudLinkPersonRequest,
     SpudLinkTtsRequest,
@@ -10135,6 +10166,7 @@ from tater.web.schemas import (
     LocalLlmUnloadRequest,
     AppSettingsRequest,
     GeneralSettingsRequest,
+    WebUIThemeRequest,
     MiscSettingsRequest,
     AdvancedSettingsRequest,
     HydraSettingsRequest,
@@ -14770,6 +14802,10 @@ def redis_encryption_decrypt() -> Dict[str, Any]:
 def health() -> Dict[str, Any]:
     redis_status_payload = get_redis_connection_status()
     redis_ok = bool(redis_status_payload.get("connected"))
+    appearance = {}
+    if redis_ok:
+        with contextlib.suppress(RedisError):
+            appearance["webui_theme"] = _normalize_webui_theme(redis_client.get(WEBUI_THEME_KEY))
 
     verbas_enabled = 0
     try:
@@ -14792,6 +14828,7 @@ def health() -> Dict[str, Any]:
         "ok": redis_ok,
         "redis": redis_ok,
         "redis_status": redis_status_payload,
+        **appearance,
         "verbas_enabled": int(verbas_enabled),
         "cores_running": len([k for k in core_runtime.threads if core_runtime.is_running(k)]),
         "esphome_running": bool(esphome_home_module.is_running()),
@@ -15928,7 +15965,7 @@ def create_spud_link_pairing_code(request: Request, payload: Optional[SpudLinkPa
     else:
         pairing_payload_role = SPUD_LINK_MODE_SPUDLET
     if pairing_payload_role == SPUD_LINK_MODE_LITTLE_SPUD and not bool(settings.get("allow_little_spuds")):
-        raise HTTPException(status_code=400, detail="Enable Little Spud clients before creating this QR code.")
+        raise HTTPException(status_code=400, detail="Allow the Tater App before creating this QR code.")
     if pairing_payload_role == SPUD_LINK_MODE_SPUDLET and not bool(settings.get("allow_spudlets")):
         raise HTTPException(status_code=400, detail="Enable Spudlet clients before creating this pairing code.")
     if pairing_payload_role == SPUD_LINK_MODE_TATER_OPEN_WEBUI and not bool(settings.get("allow_tater_open_webui")):
@@ -15943,7 +15980,7 @@ def create_spud_link_pairing_code(request: Request, payload: Optional[SpudLinkPa
             pairing_settings["public_url"] = str(public_url or "").strip().rstrip("/")
     if pairing_payload_role == SPUD_LINK_MODE_LITTLE_SPUD and payload is not None and payload.role:
         if not str(pairing_settings.get("home_url") or "").strip():
-            raise HTTPException(status_code=400, detail="Enter a Home / LAN URL before creating a Little Spud QR code.")
+            raise HTTPException(status_code=400, detail="Enter a Home / LAN URL before creating a Tater App QR code.")
     for key, label in (("home_url", "Home / LAN URL"), ("public_url", "Away / Tater Tunnel URL")):
         route_url = str(pairing_settings.get(key) or "").strip()
         if not route_url:
@@ -15983,16 +16020,14 @@ def create_spud_link_pairing_code(request: Request, payload: Optional[SpudLinkPa
     }
 
 
-@app.post("/api/spudlink/pair")
-def pair_spud_link_node(payload: SpudLinkPairRequest, request: Request) -> Dict[str, Any]:
-    settings = _require_spud_link_server_enabled()
+def _spud_link_validated_invite_role(settings: Dict[str, Any], pairing_code: str, requested: Any) -> str:
     if not bool(settings.get("pairing_enabled")):
         raise HTTPException(status_code=403, detail="Spud Link pairing is disabled.")
     expected_hash = str(settings.get("pairing_code_hash") or "").strip()
     expires_at = float(settings.get("pairing_expires_at") or 0)
     if not expected_hash or expires_at <= time.time():
         raise HTTPException(status_code=400, detail="Spud Link pairing code is expired or missing.")
-    supplied_hash = _spud_link_token_digest(payload.pairing_code)
+    supplied_hash = _spud_link_token_digest(pairing_code)
     if not hmac.compare_digest(expected_hash, supplied_hash):
         raise HTTPException(status_code=401, detail="Invalid Spud Link pairing code.")
 
@@ -16000,13 +16035,13 @@ def pair_spud_link_node(payload: SpudLinkPairRequest, request: Request) -> Dict[
         settings.get("pairing_role"),
         default=SPUD_LINK_MODE_DISABLED,
     )
-    requested_role = _normalize_spud_link_mode(payload.role, default=SPUD_LINK_MODE_SPUDLET)
+    requested_role = _normalize_spud_link_mode(requested, default=SPUD_LINK_MODE_SPUDLET)
     if expected_role in {
         SPUD_LINK_MODE_LITTLE_SPUD,
         SPUD_LINK_MODE_SPUDLET,
         SPUD_LINK_MODE_TATER_OPEN_WEBUI,
     }:
-        if payload.role and requested_role != expected_role:
+        if requested and requested_role != expected_role:
             raise HTTPException(status_code=403, detail=f"This pairing invite is only for {_spud_link_mode_label(expected_role)}.")
         role = expected_role
     else:
@@ -16018,10 +16053,30 @@ def pair_spud_link_node(payload: SpudLinkPairRequest, request: Request) -> Dict[
     if role == SPUD_LINK_MODE_SPUDLET and not bool(settings.get("allow_spudlets")):
         raise HTTPException(status_code=403, detail="Spudlets are not allowed by this Spud Link server.")
     if role == SPUD_LINK_MODE_LITTLE_SPUD and not bool(settings.get("allow_little_spuds")):
-        raise HTTPException(status_code=403, detail="Little Spuds are not allowed by this Spud Link server.")
+        raise HTTPException(status_code=403, detail="Tater App pairing is disabled on this Spud Link server.")
     if role == SPUD_LINK_MODE_TATER_OPEN_WEBUI and not bool(settings.get("allow_tater_open_webui")):
         raise HTTPException(status_code=403, detail="Tater Open WebUI clients are not allowed by this Spud Link server.")
+    return role
 
+
+@app.post("/api/spudlink/v1/pairing/people")
+def spud_link_pairing_people(payload: SpudLinkPairingInvite, response: Response) -> Dict[str, Any]:
+    settings = _require_spud_link_server_enabled()
+    _spud_link_validated_invite_role(settings, payload.pairing_code, SPUD_LINK_MODE_LITTLE_SPUD)
+    if settings.get("pairing_role") != SPUD_LINK_MODE_LITTLE_SPUD:
+        raise HTTPException(status_code=403, detail="Create a Tater App-specific QR code to choose a person before pairing.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"people": _little_spud_people_options()}
+
+
+@app.post("/api/spudlink/pair")
+def pair_spud_link_node(payload: SpudLinkPairRequest, request: Request) -> Dict[str, Any]:
+    settings = _require_spud_link_server_enabled()
+    role = _spud_link_validated_invite_role(settings, payload.pairing_code, payload.role)
+    person_id = str(payload.person_id or "").strip()
+    if person_id and role != SPUD_LINK_MODE_LITTLE_SPUD:
+        raise HTTPException(status_code=403, detail="Only the Tater App can link a person during pairing.")
+    person = _little_spud_person_option(person_id) if person_id else None
     node_token = f"spudlink-{secrets.token_urlsafe(32)}"
     now = time.time()
     node = {
@@ -16038,6 +16093,8 @@ def pair_spud_link_node(payload: SpudLinkPairRequest, request: Request) -> Dict[
         "activity": {},
     }
     node = _spud_link_reuse_duplicate_node_slot(node)
+    if person is not None:
+        _little_spud_attach_person(node, person)
     _spud_link_touch_node_from_request(node, request)
     stored = _spud_link_store_node(node)
     redis_client.hdel(SPUD_LINK_SETTINGS_KEY, "pairing_code_hash", "pairing_expires_at", "pairing_role")
@@ -16323,13 +16380,24 @@ def spud_link_person(request: Request) -> Dict[str, Any]:
 @app.post("/api/spudlink/v1/person")
 def spud_link_person_save(payload: SpudLinkPersonRequest, request: Request) -> Dict[str, Any]:
     node = _require_little_spud_node(request)
-    person_id = str(payload.person_id or "").strip()
+    _little_spud_attach_person(node, _little_spud_person_option(str(payload.person_id or "").strip()))
+    _spud_link_touch_node_from_request(node, request)
+    _spud_link_store_node(node)
+    return {"ok": True, **_little_spud_person_payload(node)}
+
+
+def _little_spud_person_option(person_id: str) -> Dict[str, str]:
     option = next(
         (row for row in _little_spud_people_options() if str(row.get("id") or "") == person_id),
         None,
     )
     if not option:
         raise HTTPException(status_code=404, detail="That person is no longer available in Tater People.")
+    return option
+
+
+def _little_spud_attach_person(node: Dict[str, Any], option: Dict[str, str]) -> None:
+    person_id = option["id"]
     node_id = str(node.get("id") or "").strip()
     if not node_id:
         raise HTTPException(status_code=409, detail="This Little Spud pairing has no device identity.")
@@ -16349,9 +16417,6 @@ def spud_link_person_save(payload: SpudLinkPersonRequest, request: Request) -> D
     node["linked_person_id"] = person_id
     node["linked_person_name"] = str(option.get("name") or "").strip()
     node["linked_person_at"] = time.time()
-    _spud_link_touch_node_from_request(node, request)
-    _spud_link_store_node(node)
-    return {"ok": True, **_little_spud_person_payload(node)}
 
 
 def _little_spud_sat_chat_id(node: Dict[str, Any]) -> str:
@@ -16485,6 +16550,9 @@ def spud_link_home(request: Request, refresh: bool = False) -> Dict[str, Any]:
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not load integrated devices: {exc}") from exc
+    brief = build_cached_home_brief(_dashboard_cache_rows())
+    if brief is not None:
+        snapshot["brief"] = brief
     _spud_link_touch_node_from_request(node, request)
     _spud_link_store_node(node)
     return snapshot
@@ -16593,6 +16661,7 @@ def spud_link_home_action(payload: SpudLinkHomeActionRequest, request: Request) 
             payload.value,
             mode=payload.mode,
             temperature_unit=payload.temperature_unit,
+            rgb_color=payload.rgb_color,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -16608,11 +16677,16 @@ def spud_link_home_action(payload: SpudLinkHomeActionRequest, request: Request) 
             failures.append("A device is missing its integration target.")
             continue
         try:
+            device_payload = action_payload
+            if payload.action == "set_color_temperature":
+                device_payload = {
+                    "color_temp_kelvin": home_color_temperature_for_device(action_payload["color_temp_kelvin"], device),
+                }
             result = run_registered_integration_device_action(
                 integration_id,
                 payload.action,
                 device_id,
-                action_payload,
+                device_payload,
             )
             if isinstance(result, dict) and result.get("ok") is False:
                 failures.append(str(result.get("error") or "The integration rejected the action."))
@@ -21027,6 +21101,131 @@ def _managed_tts_profile_scope(value: Any) -> str:
     return "announcement" if str(value or "").strip().lower() == "announcement" else "direct"
 
 
+_voice_sample_lock = threading.RLock()
+
+
+def _voice_sample_fields(scope: str) -> tuple[str, str]:
+    prefix = "announcement_" if scope == "announcement" else ""
+    return f"{prefix}tts_clone_audio", f"{prefix}tts_clone_text"
+
+
+def _voice_samples(token: str, scope: str) -> list[dict]:
+    field, _ = _voice_sample_fields(scope)
+    return clone_audio_library(token, scope, get_shared_speech_settings().get(field))
+
+
+def _voice_sample_snapshot(token: str, scope: str, *, web: bool = False) -> Dict[str, Any]:
+    field, text_field = _voice_sample_fields(scope)
+    current = get_shared_speech_settings()
+    rows = clone_audio_library(token, scope, current.get(field))
+    active = next((row for row in rows if row["active"]), None)
+    result = {"sample_ready": active is not None, "sample_name": active["name"] if active else "",
+              "samples": [{key: value for key, value in row.items() if key != "path"} for row in rows]}
+    if web:
+        result.update({"audio": clone_audio_info(token, active["path"] if active else ""),
+                       "clone_text": (current.get(text_field) or "") if active else "",
+                       "url": f"/api/settings/speech/clone-audio?scope={scope}" if active else ""})
+    return result
+
+
+def _find_voice_sample(token: str, scope: str, sample_id: str) -> dict:
+    if re.fullmatch(r"[0-9a-f]{32}", sample_id):
+        row = next((row for row in _voice_samples(token, scope) if row["id"] == sample_id), None)
+        if row:
+            return row
+    raise HTTPException(status_code=404, detail="That saved voice sample is no longer available.")
+
+
+def _select_voice_sample(token: str, scope: str, path: str, transcript: str) -> None:
+    field, text_field = _voice_sample_fields(scope)
+    current = get_shared_speech_settings()
+    with contextlib.suppress(ValueError):
+        previous = validate_clone_audio_path(token, current.get(field))
+        if previous and previous != path:
+            # Keep any text the user corrected in the web settings, not just the original STT.
+            save_clone_audio_transcript(previous, current.get(text_field) or "")
+    save_tts_clone_reference(path, transcript, profile=scope)
+
+
+def _activate_voice_sample(token: str, scope: str, sample_id: str) -> Dict[str, Any]:
+    with _voice_sample_lock:
+        row = _find_voice_sample(token, scope, sample_id)
+        path = row["path"]
+        _, text_field = _voice_sample_fields(scope)
+        transcript = (get_shared_speech_settings().get(text_field) or "") if row["active"] else get_clone_audio_transcript(path)
+        if not row["active"]:
+            _select_voice_sample(token, scope, path, transcript)
+            clear_managed_tts_workers()
+        return {"ok": True, **_voice_sample_snapshot(token, scope), "audio": clone_audio_info(token, path),
+                "clone_text": transcript, "url": f"/api/settings/speech/voice-samples/{sample_id}/preview?scope={scope}"}
+
+
+def _remove_voice_sample(token: str, scope: str, sample_id: str, *, web: bool = False) -> Dict[str, Any]:
+    with _voice_sample_lock:
+        row = _find_voice_sample(token, scope, sample_id)
+        current = get_shared_speech_settings()
+        other_scope = "announcement" if scope == "direct" else "direct"
+        other_field, _ = _voice_sample_fields(other_scope)
+        other_path = ""
+        with contextlib.suppress(ValueError):
+            other_path = validate_clone_audio_path(token, current.get(other_field))
+        shared = row["path"] == other_path
+        # Announcements that inherit the reply voice aren't an independent selection.
+        inherits_reply = other_scope == "announcement" and str(
+            current.get("announcement_tts_backend") or "same_as_direct"
+        ) in {"same_as_direct", "direct"}
+        if shared and not inherits_reply:
+            other_label = "announcement" if other_scope == "announcement" else "reply"
+            raise HTTPException(status_code=409, detail=f"This clip is also used by the {other_label} voice. Switch that voice to another clip first.")
+        try:
+            removed = remove_clone_audio(token, row["path"], profile=scope)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail="Tater could not delete this recording from storage.") from exc
+        if not removed:
+            raise HTTPException(status_code=409, detail="Remove this recording from the voice profile where it was saved.")
+        if row["active"]:
+            save_tts_clone_reference("", "", profile=scope)
+        if shared and inherits_reply:
+            save_tts_clone_reference("", "", profile=other_scope)
+        if row["active"] or shared:
+            clear_managed_tts_workers()
+        return {"ok": True, "removed_active": bool(row["active"]), **_voice_sample_snapshot(token, scope, web=web)}
+
+
+def _preview_voice_sample(token: str, scope: str, sample_id: str) -> Response:
+    from tater.audio.managed import normalize_phone_voice_sample
+    path = Path(_find_voice_sample(token, scope, sample_id)["path"])
+    limit = 50 * 1024 * 1024
+    try:
+        with path.open("rb") as source:
+            _, wav = normalize_phone_voice_sample(path.name, source.read(limit + 1), max_bytes=limit)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=422, detail="Tater could not play this recording.") from exc
+    return Response(content=wav, media_type="audio/wav", headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/settings/speech/voice-samples")
+def get_speech_voice_samples(scope: str = "direct") -> Dict[str, Any]:
+    return _voice_sample_snapshot("pocket_tts", _managed_tts_profile_scope(scope), web=True)
+
+
+@app.get("/api/settings/speech/voice-samples/{sample_id}/preview")
+def preview_speech_voice_sample(sample_id: str, scope: str = "direct") -> Response:
+    return _preview_voice_sample("pocket_tts", _managed_tts_profile_scope(scope), sample_id)
+
+
+@app.post("/api/settings/speech/voice-samples/{sample_id}/activate")
+def activate_speech_voice_sample(sample_id: str, scope: str = "direct") -> Dict[str, Any]:
+    return _activate_voice_sample("pocket_tts", _managed_tts_profile_scope(scope), sample_id)
+
+
+@app.delete("/api/settings/speech/voice-samples/{sample_id}")
+def remove_speech_voice_sample(sample_id: str, scope: str = "direct") -> Dict[str, Any]:
+    if scope not in {"direct", "announcement"}:
+        raise HTTPException(status_code=400, detail="Choose the reply or announcement voice profile.")
+    return _remove_voice_sample("pocket_tts", scope, sample_id, web=True)
+
+
 @app.get("/api/settings/speech/clone-audio")
 @app.get("/api/settings/speech/clone-audio/{backend}")
 def get_speech_clone_audio(backend: str = "pocket_tts", scope: str = "direct") -> Response:
@@ -21060,12 +21259,15 @@ async def upload_speech_clone_audio(request: Request, backend: str = "pocket_tts
         content_length = 0
     if content_length > 50 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Clone audio must be 50 MB or smaller.")
-    payload = await request.body()
+    return await _save_uploaded_voice_sample(token, profile_scope, filename, await request.body())
+
+
+async def _save_uploaded_voice_sample(token: str, profile_scope: str, filename: str, payload: bytes) -> Dict[str, Any]:
     try:
-        path = store_clone_audio(token, filename=filename, data=payload, profile=profile_scope)
-        save_tts_clone_audio_path(path, profile=profile_scope)
-        save_tts_clone_text("", profile=profile_scope)
-        info = clone_audio_info(token, path)
+        with _voice_sample_lock:
+            path = store_clone_audio(token, filename=filename, data=payload, profile=profile_scope)
+            _select_voice_sample(token, profile_scope, path, "")
+            clear_managed_tts_workers()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     transcript = ""
@@ -21090,20 +21292,25 @@ async def upload_speech_clone_audio(request: Request, backend: str = "pocket_tts
             }
         )
         if transcript:
-            save_tts_clone_text(transcript, profile=profile_scope)
+            with _voice_sample_lock:
+                field, text_field = _voice_sample_fields(profile_scope)
+                current = get_shared_speech_settings()
+                if validate_clone_audio_path(token, path):
+                    if current.get(field) != path or not current.get(text_field):
+                        save_clone_audio_transcript(path, get_clone_audio_transcript(path) or transcript)
+                    if current.get(field) == path and not current.get(text_field):
+                        save_tts_clone_text(get_clone_audio_transcript(path), profile=profile_scope)
     except Exception as exc:
         transcription["error"] = str(exc) or "Automatic transcription was unavailable."
         logger.warning("[managed-tts] clone transcript unavailable backend=%s error=%s", token, exc)
-    clear_managed_tts_workers()
-    return {
-        "ok": True,
-        "backend": token,
-        "scope": profile_scope,
-        "audio": info,
-        "clone_text": transcript,
-        "transcription": transcription,
-        "url": f"/api/settings/speech/clone-audio?scope={profile_scope}",
-    }
+    with _voice_sample_lock:
+        field, text_field = _voice_sample_fields(profile_scope)
+        current = get_shared_speech_settings()
+        clear_managed_tts_workers()
+        return {"ok": True, "backend": token, "scope": profile_scope,
+                "audio": clone_audio_info(token, current.get(field)), "clone_text": current.get(text_field) or "",
+                **_voice_sample_snapshot(token, profile_scope), "transcription": transcription,
+                "url": f"/api/settings/speech/clone-audio?scope={profile_scope}"}
 
 
 @app.delete("/api/settings/speech/clone-audio")
@@ -21111,14 +21318,16 @@ async def upload_speech_clone_audio(request: Request, backend: str = "pocket_tts
 def delete_speech_clone_audio(backend: str = "pocket_tts", scope: str = "direct") -> Dict[str, Any]:
     token = normalize_managed_tts_backend(backend or "pocket_tts")
     profile_scope = _managed_tts_profile_scope(scope)
-    current = get_shared_speech_settings()
     if token not in {"pocket_tts", "qwen3_tts", "omnivoice"}:
         raise HTTPException(status_code=404, detail="Unknown clone-audio backend.")
-    field = "announcement_tts_clone_audio" if profile_scope == "announcement" else "tts_clone_audio"
-    remove_clone_audio(token, current.get(field), profile=profile_scope)
-    save_tts_clone_audio_path("", profile=profile_scope)
-    save_tts_clone_text("", profile=profile_scope)
-    clear_managed_tts_workers()
+    with _voice_sample_lock:
+        current = get_shared_speech_settings()
+        field, _ = _voice_sample_fields(profile_scope)
+        other_field, _ = _voice_sample_fields("direct" if profile_scope == "announcement" else "announcement")
+        if current.get(field) != current.get(other_field):
+            remove_clone_audio(token, current.get(field), profile=profile_scope)
+        save_tts_clone_reference("", "", profile=profile_scope)
+        clear_managed_tts_workers()
     return {
         "ok": True,
         "backend": token,
@@ -21933,6 +22142,440 @@ def start_huggingface_model_download(request: HfModelDownloadRequest) -> Dict[st
     if len(requested) == 1:
         result.update(requested[0])
     return result
+
+
+def _mobile_settings_granted(node: Dict[str, Any]) -> bool:
+    if node.get("role") != SPUD_LINK_MODE_LITTLE_SPUD:
+        return False
+    try:
+        return _webui_password_is_set() and phone_settings.is_allowed(
+            node, redis_client.hget(phone_settings.ACCESS_KEY, node.get("id")),
+        )
+    except Exception:
+        return False
+
+
+@app.post("/api/settings/spud-link/device-access")
+def set_mobile_settings_access(payload: MobileSettingsAccessRequest, request: Request) -> Dict[str, Any]:
+    # Unlike ordinary LAN-only WebUI setup, granting remote configuration
+    # authority always requires an authenticated administrator session.
+    if not _webui_password_is_set() or not _webui_session_is_valid(request.cookies.get(WEBUI_AUTH_COOKIE_NAME)):
+        raise HTTPException(status_code=403, detail="Set a Tater WebUI password and sign in to manage a phone’s settings access.")
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(status_code=403, detail="Change device access from Tater’s own settings page.")
+    row = _spud_link_parse_node_row(payload.node_id, redis_client.hget(SPUD_LINK_NODES_KEY, payload.node_id))
+    if not row or row.get("role") != SPUD_LINK_MODE_LITTLE_SPUD or not row.get("token_hash"):
+        raise HTTPException(status_code=404, detail="This paired phone is no longer available.")
+    if payload.enabled:
+        redis_client.hset(phone_settings.ACCESS_KEY, payload.node_id, row["token_hash"])
+    else:
+        redis_client.hdel(phone_settings.ACCESS_KEY, payload.node_id)
+    return {"ok": True, "enabled": payload.enabled}
+
+
+def _mobile_settings_node(request: Request, *, manage: bool = True) -> Dict[str, Any]:
+    _, node = _require_spud_link_node_request(request)
+    if node.get("role") != SPUD_LINK_MODE_LITTLE_SPUD:
+        raise HTTPException(status_code=403, detail="Tater phone settings require a paired iOS or Android app.")
+    if manage and not _mobile_settings_granted(node):
+        raise HTTPException(status_code=403, detail="Allow Manage Settings for this phone in Tater’s web settings under Connections → Spud Link.")
+    return node
+
+
+@app.get("/api/spudlink/v1/settings")
+def get_mobile_settings(request: Request) -> Dict[str, Any]:
+    node = _mobile_settings_node(request, manage=False)
+    return {"can_manage": _mobile_settings_granted(node), "name": _tater_assistant_first_name(),
+            "webui_theme": _normalize_webui_theme(redis_client.get(WEBUI_THEME_KEY))}
+
+
+def _mobile_installed_models() -> List[Dict[str, Any]]:
+    installed = [
+        row for row in _local_llm_models_payload(provider="llama_cpp").get("models", [])
+        if isinstance(row, dict) and row.get("model") and not str(row["model"]).startswith("/")
+        and Path(str(row.get("model_path") or "")).is_file()
+    ]
+    seen = {row["model"] for row in installed}
+    installed.extend(
+        row for row in _local_llm_provider_cache_rows("llama_cpp", drafts_only=True)
+        if row["model"] not in seen
+    )
+    return installed
+
+
+def _mobile_base_model_row(primary: dict, installed: list[dict[str, Any]]) -> dict[str, Any]:
+    if primary.get("provider") != HYDRA_LLM_PROVIDER_LLAMA_CPP or not primary.get("model"):
+        return {}
+    model_id = primary["model"]
+    exact = next((row for row in installed if row["model"] == model_id), None)
+    if exact is not None:
+        return exact if "chat" in phone_settings.model_roles(exact) else {}
+    # Older settings may have a repo alias. A repo with several different
+    # base builds is ambiguous and must not advertise drafts for just one.
+    choices = [row for row in installed if row.get("repo_id") == model_id and "chat" in phone_settings.model_roles(row)]
+    return choices[0] if len(choices) == 1 else {}
+
+
+def _mobile_speculative_config() -> tuple[bool, str, str]:
+    enabled = _read_bool_setting(HYDRA_LLAMA_CPP_MTP_ENABLED_KEY, ("TATER_LLAMA_CPP_MTP_ENABLED",), DEFAULT_LLAMA_CPP_MTP_ENABLED)
+    method = _read_text_choice_setting(
+        HYDRA_LLAMA_CPP_SPECULATIVE_METHOD_KEY, ("TATER_LLAMA_CPP_SPECULATIVE_METHOD", "TATER_LLAMA_CPP_MTP_SPEC_TYPE"),
+        DEFAULT_LLAMA_CPP_SPECULATIVE_METHOD, allowed=LLAMA_CPP_SPECULATIVE_METHODS,
+    )
+    draft = _read_text_setting(HYDRA_LLAMA_CPP_MTP_DRAFT_MODEL_KEY, ("TATER_LLAMA_CPP_MTP_DRAFT_MODEL",), DEFAULT_LLAMA_CPP_MTP_DRAFT_MODEL)
+    return enabled, method, draft
+
+
+def _mobile_base_drafts(primary: dict, installed: list[dict[str, Any]]) -> dict[str, Any]:
+    base = _mobile_base_model_row(primary, installed)
+    if not base:
+        return {}
+    enabled, method, current = _mobile_speculative_config()
+    drafts = model_inventory.matching_drafts(base, installed)
+    selected = next((row["model"] for row in drafts if row["model"] == current and row["speculative_method"] == method), "")
+    return {
+        "base_model": primary["model"],
+        "enabled": enabled,
+        "method": model_inventory.DRAFT_METHODS.get(method, ("", 0))[0],
+        "selected": selected,
+        "embedded": enabled and not current and method == "draft-mtp",
+        "options": [
+            {"id": row["model"], "title": phone_settings.string(row.get("filename") or row["model"], 300),
+             "detail": model_inventory.DRAFT_METHODS[row["speculative_method"]][0]}
+            for row in drafts
+        ],
+    }
+
+
+def _mobile_model_jobs() -> Dict[str, Any]:
+    status = _hf_llm_warmup_snapshot()
+    return {
+        "running": bool(status.get("running")),
+        "jobs": [
+            {"id": str(row.get("key") or ""), "title": str(row.get("model") or "").split("/")[-1],
+             "status": phone_settings.string(row.get("status")), "progress": row.get("progress") or 0}
+            for row in status.get("items", [])[:20] if isinstance(row, dict) and row.get("key")
+        ],
+    }
+
+
+def _mobile_shared_voice_fields() -> List[Dict[str, Any]]:
+    from tater_voice import native_live_settings
+
+    result: List[Dict[str, Any]] = []
+    for section in native_live_settings.global_voice_runtime_settings_sections():
+        result.extend(phone_settings.fields(
+            [{"type": "section", "label": section.get("label") or "Shared satellite settings"}, *section.get("fields", [])],
+            phone_settings.SHARED_FIELDS,
+        ))
+    return result
+
+
+def _mobile_satellites() -> List[Dict[str, Any]]:
+    return phone_settings.satellite_rows(get_voice_runtime_payload("satellites").get("payload") or {})
+
+
+@app.get("/api/spudlink/v1/settings/panel/{panel}")
+def get_mobile_settings_panel(panel: str, request: Request) -> Dict[str, Any]:
+    node = _mobile_settings_node(request)
+    if panel == "assistant":
+        return {
+            "name": _tater_assistant_first_name(),
+            "personality": phone_settings.string(redis_client.get("tater:personality"), 1000),
+        }
+    if panel == "models":
+        base = resolve_hydra_base_servers(redis_conn=redis_client, include_legacy=True)
+        installed = _mobile_installed_models()
+        vision = get_shared_vision_settings()
+        base_model = phone_settings.string((base[0] if base else {}).get("model"), 400)
+        roles = [{"id": "chat", "title": "Base", "detail": "Chat and everyday requests", "model": base_model}]
+        for role, title, detail, settings in (
+            ("vision", "Vision", "Images and camera snapshots", vision),
+            ("audio", "Audio", "Understand audio clips", get_media_understanding_settings("audio")),
+            ("video", "Video", "Understand video clips", get_media_understanding_settings("video")),
+        ):
+            roles.append({"id": role, "title": title, "detail": detail, "mode": settings.get("mode"),
+                          "model": phone_settings.string(settings.get("model"), 400), "automatic": True})
+        roles.insert(2, {"id": "decision", "title": "Decision", "detail": "System One decision router",
+                         "mode": _mobile_decision_mode(), "model": phone_settings.string(redis_client.get(HYDRA_DECISION_ROUTER_MODEL_KEY), 400)})
+        return {
+            "chat_model": base_model,
+            "vision_model": phone_settings.string(vision.get("model"), 400),
+            "base_drafts": _mobile_base_drafts(base[0] if base else {}, installed),
+            "roles": roles,
+            "models": [
+                {"id": str(row["model"]), "title": phone_settings.string(row.get("repo_id") or row["model"]),
+                 "detail": phone_settings.string(row.get("filename")), "roles": eligible,
+                 "vision": "vision" in eligible, "chat": "chat" in eligible}
+                for row in installed if (eligible := phone_settings.model_roles(row))
+            ],
+            **_mobile_model_jobs(),
+        }
+    if panel == "model-jobs":
+        return _mobile_model_jobs()
+    if panel == "voice":
+        voice = get_shared_speech_settings()
+        try:
+            info = clone_audio_info("pocket_tts", voice.get("tts_clone_audio"))
+        except ValueError:
+            info = {}
+        return {
+            "sample_ready": bool(info.get("configured")), "sample_name": phone_settings.string(info.get("name")),
+            "fields": _mobile_shared_voice_fields(),
+            "satellites": [{key: row[key] for key in ("id", "title", "detail", "online")} for row in _mobile_satellites()],
+        }
+    if panel == "connections":
+        return {
+            "this_phone": phone_settings.string(node.get("name") or "This phone"),
+            "devices": [
+                {"id": row["id"], "title": phone_settings.string(row.get("name") or "Paired device"),
+                 "detail": _spud_link_mode_label(row.get("role"))}
+                for row in _spud_link_load_nodes() if row.get("id")
+            ],
+        }
+    if panel == "system":
+        with contextlib.suppress(OSError):
+            model_root = _local_llm_model_root("llama_cpp")
+            storage = next((path for path in (model_root, *model_root.parents) if path.exists()), APP_ROOT)
+            return {"free_bytes": shutil.disk_usage(storage).free, "online": True}
+        return {"online": True}
+    raise HTTPException(status_code=404, detail="That settings section is not available.")
+
+
+@app.get("/api/spudlink/v1/settings/satellite")
+def get_mobile_satellite_settings(request: Request, selector: str = "") -> Dict[str, Any]:
+    _mobile_settings_node(request)
+    row = next((item for item in _mobile_satellites() if item["id"] == selector), None)
+    if row is None:
+        raise HTTPException(status_code=404, detail="That satellite is no longer available.")
+    return {key: value for key, value in row.items() if key != "volume_action"}
+
+
+@app.get("/api/spudlink/v1/settings/catalog")
+def get_mobile_model_catalog(request: Request, query: str = "", view: str = "picks",
+                             task: str = "text-generation", cursor: str = "") -> Dict[str, Any]:
+    _mobile_settings_node(request)
+    if view not in phone_settings.MODEL_VIEWS or task not in phone_settings.MODEL_TASKS or len(query) > 120 or len(cursor) > 1800:
+        raise HTTPException(status_code=400, detail="Choose an available model category.")
+    result = get_huggingface_models(view=view, query=query, task=task, cursor=cursor)
+    return {
+        "models": [
+            {"id": str(row["id"]), "title": str(row["id"]), "detail": phone_settings.string(row.get("model_size")),
+             "vision": bool(row.get("supports_vision"))}
+            for row in result.get("models", []) if row.get("id")
+        ],
+        "next_cursor": result.get("next_cursor") or "",
+    }
+
+
+def _mobile_download_files(repo: str) -> Dict[str, Any]:
+    if not phone_settings.REPO_ID.fullmatch(repo):
+        raise HTTPException(status_code=400, detail="Choose a repository from the model catalog.")
+    result = get_huggingface_model_detail(repo_id=repo)
+    return {
+        "files": [
+            {"id": str(row["path"]), "title": str(row["path"]), "detail": phone_settings.string(row.get("quant")),
+             "bytes": row.get("size") or 0}
+            for row in result.get("files", []) if row.get("is_gguf") and not row.get("is_mmproj") and row.get("path")
+        ],
+        "preferred": result.get("preferred_gguf") or "",
+    }
+
+
+@app.get("/api/spudlink/v1/settings/model-files")
+def get_mobile_model_files(request: Request, repo: str = "") -> Dict[str, Any]:
+    _mobile_settings_node(request)
+    return _mobile_download_files(repo)
+
+
+def _mobile_decision_mode() -> str:
+    mode = phone_settings.string(redis_client.get(HYDRA_DECISION_ROUTER_MODE_KEY) or DEFAULT_HYDRA_DECISION_ROUTER_MODE).lower()
+    return mode if mode in {"off", "observe", "active"} else "off"
+
+
+@app.post("/api/spudlink/v1/settings/action")
+def update_mobile_settings(payload: MobileSettingsActionRequest, request: Request) -> Dict[str, Any]:
+    _mobile_settings_node(request)
+    action = payload.action
+    if action == "theme":
+        return {"ok": True, "webui_theme": _save_webui_theme(payload.target)}
+    if action == "assistant":
+        supported = {"name", "personality"}
+        if not payload.values or set(payload.values) - supported:
+            raise HTTPException(status_code=400, detail="Choose an assistant setting.")
+        updates = {}
+        if "name" in payload.values:
+            name = payload.values["name"].strip()
+            if not 1 <= len(name) <= 40:
+                raise HTTPException(status_code=400, detail="Assistant name must be 1–40 characters.")
+            updates["tater_first_name"] = name
+        if "personality" in payload.values:
+            updates["tater_personality"] = phone_settings.string(payload.values["personality"], 1000)
+        update_settings(AppSettingsRequest(**updates), Response())
+    elif action == "download":
+        if payload.task not in phone_settings.MODEL_TASKS:
+            raise HTTPException(status_code=400, detail="Choose an available model category.")
+        files = _mobile_download_files(payload.target)
+        if payload.filename not in {row["id"] for row in files["files"]}:
+            raise HTTPException(status_code=400, detail="Choose a GGUF model file from this repository.")
+        result = start_huggingface_model_download(HfModelDownloadRequest(
+            provider="llama_cpp", repo_id=payload.target, filename=payload.filename, task=payload.task,
+        ))
+        if result.get("already_running"):
+            raise HTTPException(status_code=409, detail="Wait for the current model job before downloading another model.")
+        return _mobile_model_jobs()
+    elif action == "use":
+        if _hf_llm_warmup_snapshot().get("running"):
+            raise HTTPException(status_code=409, detail="Wait for the current model job before switching models.")
+        role = payload.role
+        if role in phone_settings.MEDIA_MODEL_ROLES and payload.target == "auto":
+            prefix = role if role == "vision" else f"{role}_understanding"
+            update_settings(AppSettingsRequest(**{f"{prefix}_mode": "auto"}), Response())
+            return _mobile_model_jobs()
+        installed = _mobile_installed_models()
+        model = next((row for row in installed if row["model"] == payload.target), None)
+        if not model or role not in phone_settings.model_roles(model):
+            raise HTTPException(status_code=400, detail="Choose a downloaded model that supports this role.")
+        target = {"provider": "llama_cpp", "model": payload.target}
+        if role in phone_settings.MEDIA_MODEL_ROLES:
+            prefix = role if role == "vision" else f"{role}_understanding"
+            updates = AppSettingsRequest(**{
+                f"{prefix}_mode": "dedicated", f"{prefix}_provider": "llama_cpp", f"{prefix}_model": payload.target,
+                "hydra_local_model_load_targets": [{**target, "media_kinds": [role]}],
+            })
+        elif role == "decision":
+            mode = _mobile_decision_mode()
+            updates = AppSettingsRequest(
+                hydra_decision_router_mode="observe" if mode == "off" else mode,
+                hydra_decision_router_model=payload.target,
+                hydra_local_model_load_targets=[{**target, "roles": ["Decision Router"]}],
+            )
+        else:
+            existing = resolve_hydra_base_servers(redis_conn=redis_client, include_legacy=True)
+            base_row = existing[0] if existing else {}
+            slot = base_row.get("llama_cpp_slot") if base_row.get("provider") == "llama_cpp" else ""
+            base_updates: Dict[str, Any] = {
+                "hydra_base_servers": [{**target, "llama_cpp_slot": slot or ""}, *existing[1:]],
+                "hydra_local_model_load_targets": [target],
+            }
+            if _mobile_base_model_row(base_row, installed).get("model") != payload.target:
+                enabled, method, current = _mobile_speculative_config()
+                if enabled and not any(row["model"] == current and row["speculative_method"] == method
+                                       for row in model_inventory.matching_drafts(model, installed)):
+                    base_updates.update(hydra_llama_cpp_mtp_enabled=False, hydra_llama_cpp_mtp_draft_model="")
+            updates = AppSettingsRequest(**base_updates)
+        update_settings(updates, Response())
+        return _mobile_model_jobs()
+    elif action == "base-draft":
+        if _hf_llm_warmup_snapshot().get("running"):
+            raise HTTPException(status_code=409, detail="Wait for the current model job before switching drafts.")
+        servers = resolve_hydra_base_servers(redis_conn=redis_client, include_legacy=True)
+        primary = servers[0] if servers else {}
+        if not primary.get("model") or payload.values.get("base_model") != primary["model"]:
+            raise HTTPException(status_code=409, detail="The Base model changed. Refresh the Models screen and try again.")
+        installed = _mobile_installed_models()
+        base = _mobile_base_model_row(primary, installed)
+        if not base:
+            raise HTTPException(status_code=400, detail="Choose an installed llama.cpp Base model first.")
+        changes: Dict[str, Any] = {
+            "hydra_llama_cpp_mtp_enabled": bool(payload.target),
+            "hydra_llama_cpp_mtp_draft_model": payload.target,
+            "hydra_local_model_load_targets": [{"provider": "llama_cpp", "model": base["model"]}],
+        }
+        if payload.target:
+            draft = next((row for row in model_inventory.matching_drafts(base, installed) if row["model"] == payload.target), None)
+            if draft is None:
+                raise HTTPException(status_code=400, detail="Choose an installed draft that matches the current Base model.")
+            method = draft["speculative_method"]
+            changes["hydra_llama_cpp_speculative_method"] = method
+            if _mobile_speculative_config()[1] != method:
+                changes["hydra_llama_cpp_mtp_draft_tokens"] = model_inventory.DRAFT_METHODS[method][1]
+        update_settings(AppSettingsRequest(**changes), Response())
+        return _mobile_model_jobs()
+    elif action in {"shared-voice", "satellite", "satellite-room"}:
+        try:
+            if action == "shared-voice":
+                changes = phone_settings.parse_changes(_mobile_shared_voice_fields(), payload.values)
+                run_voice_runtime_action(CoreTabActionRequest(
+                    action="voice_global_satellite_settings_save", payload={"values": changes},
+                ))
+            else:
+                row = next((item for item in _mobile_satellites() if item["id"] == payload.target), None)
+                if row is None or not row["online"]:
+                    raise HTTPException(status_code=409, detail="Connect this satellite before saving changes.")
+                key = "room_fields" if action == "satellite-room" else "fields"
+                changes = phone_settings.parse_changes(row[key], payload.values)
+                if action == "satellite-room":
+                    volume = changes.pop("volume_percent", None)
+                    if changes:
+                        run_voice_runtime_action(CoreTabActionRequest(action="voice_satellite_save", payload={
+                            "selector": row["id"], "values": changes,
+                        }))
+                    if volume is not None and row["volume_action"] == "voice_native_satellite_settings_save":
+                        run_voice_runtime_action(CoreTabActionRequest(action="voice_native_satellite_settings_save", payload={
+                            "selector": row["id"], "values": {"volume_percent": volume},
+                        }))
+                else:
+                    if not row["id"].startswith("native:"):
+                        raise HTTPException(status_code=400, detail="This satellite does not support these device settings.")
+                    run_voice_runtime_action(CoreTabActionRequest(action="voice_native_satellite_settings_save", payload={
+                        "selector": row["id"], "values": changes,
+                    }))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        raise HTTPException(status_code=400, detail="That mobile settings action is not available.")
+    return {"ok": True}
+
+
+@app.post("/api/spudlink/v1/settings/voice-sample")
+async def upload_mobile_voice_sample(request: Request) -> Dict[str, Any]:
+    _mobile_settings_node(request)
+    if request.headers.get("x-tater-voice-consent") != "confirmed":
+        raise HTTPException(status_code=400, detail="Confirm that you have permission to use this voice before uploading.")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Use a voice sample smaller than 10 MB.")
+        data.extend(chunk)
+    if not data:
+        raise HTTPException(status_code=400, detail="Choose an audio sample.")
+    filename = Path(request.headers.get("x-filename") or "reference.wav").name
+    from tater.audio.managed import normalize_phone_voice_sample
+    try:
+        normalized_name, normalized = await asyncio.to_thread(normalize_phone_voice_sample, filename, bytes(data))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # Check again before replacing the reference if access was revoked during decoding.
+    _mobile_settings_node(request)
+    result = await _save_uploaded_voice_sample("pocket_tts", "direct", normalized_name, normalized)
+    info = result.get("audio") or {}
+    return {"ok": True, "sample_ready": bool(info.get("configured")), "sample_name": phone_settings.string(info.get("name"))}
+
+
+@app.get("/api/spudlink/v1/settings/voice-samples")
+def get_mobile_voice_samples(request: Request) -> Dict[str, Any]:
+    _mobile_settings_node(request)
+    return _voice_sample_snapshot("pocket_tts", "direct")
+
+
+@app.get("/api/spudlink/v1/settings/voice-samples/{sample_id}/preview")
+def preview_mobile_voice_sample(request: Request, sample_id: str) -> Response:
+    _mobile_settings_node(request)
+    return _preview_voice_sample("pocket_tts", "direct", sample_id)
+
+
+@app.post("/api/spudlink/v1/settings/voice-samples/{sample_id}/activate")
+def activate_mobile_voice_sample(request: Request, sample_id: str) -> Dict[str, Any]:
+    _mobile_settings_node(request)
+    result = _activate_voice_sample("pocket_tts", "direct", sample_id)
+    return {key: result[key] for key in ("ok", "sample_ready", "sample_name", "samples")}
+
+
+@app.post("/api/spudlink/v1/settings/voice-samples/{sample_id}/remove")
+def remove_mobile_voice_sample(request: Request, sample_id: str) -> Dict[str, Any]:
+    _mobile_settings_node(request)
+    return _remove_voice_sample("pocket_tts", "direct", sample_id)
 
 
 @app.get("/api/settings/integrations")
@@ -22870,11 +23513,7 @@ def update_settings(payload: AppSettingsRequest, response: Response) -> Dict[str
         redis_client.set("tater:show_speed_stats", "true" if updates["show_speed_stats"] else "false")
 
     if "webui_theme" in updates:
-        raw_theme = str(updates.get("webui_theme") or "").strip().lower()
-        if raw_theme and raw_theme not in WEBUI_THEME_CHOICES:
-            allowed = ", ".join(sorted(WEBUI_THEME_CHOICES))
-            raise HTTPException(status_code=400, detail=f"webui_theme must be one of: {allowed}")
-        redis_client.set(WEBUI_THEME_KEY, _normalize_webui_theme(raw_theme))
+        _save_webui_theme(updates.get("webui_theme"), allow_default=True)
 
     if "tater_first_name" in updates:
         redis_client.set("tater:first_name", str(updates["tater_first_name"]).strip() or "Tater")
@@ -23851,6 +24490,11 @@ def update_general_settings(payload: GeneralSettingsRequest, response: Response)
     updates = payload.model_dump(exclude_none=True)
     update_settings(AppSettingsRequest(**updates), response)
     return _general_settings_payload()
+
+
+@app.post("/api/settings/appearance/theme")
+def update_appearance_theme(payload: WebUIThemeRequest) -> Dict[str, Any]:
+    return {"ok": True, "webui_theme": _save_webui_theme(payload.webui_theme)}
 
 
 @app.post("/api/settings/misc")

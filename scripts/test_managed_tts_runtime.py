@@ -48,7 +48,7 @@ class ManagedTtsTests(unittest.TestCase):
             filename="My Voice.WAV",
             data=b"RIFF-reference-data",
         )
-        self.assertEqual(Path(path).name, "reference--My-Voice.wav")
+        self.assertTrue(Path(path).name.endswith("--My-Voice.wav"))
         self.assertEqual(managed_tts.validate_clone_audio_path("qwen3_tts", path), path)
         self.assertEqual(managed_tts.validate_clone_audio_path("pocket_tts", path), path)
         self.assertEqual(managed_tts.validate_clone_audio_path("omnivoice", path), path)
@@ -72,8 +72,8 @@ class ManagedTtsTests(unittest.TestCase):
             profile="announcement",
         )
 
-        self.assertEqual(Path(direct_path).name, "reference--direct.wav")
-        self.assertEqual(Path(announcement_path).name, "announcement-reference--announcement.wav")
+        self.assertEqual(Path(direct_path).parent.name, "direct")
+        self.assertEqual(Path(announcement_path).parent.name, "announcement")
         self.assertEqual(Path(direct_path).read_bytes(), b"RIFF-direct")
         self.assertEqual(Path(announcement_path).read_bytes(), b"RIFF-announcement")
 
@@ -86,6 +86,25 @@ class ManagedTtsTests(unittest.TestCase):
         )
         self.assertTrue(Path(direct_path).is_file())
         self.assertFalse(Path(announcement_path).exists())
+
+    def test_clone_library_keeps_same_named_uploads_and_legacy_recordings(self) -> None:
+        root = managed_tts.managed_tts_clone_dir("pocket_tts")
+        legacy = root / "reference--original.wav"
+        legacy.write_bytes(b"RIFF-original")
+        first = managed_tts.store_clone_audio("pocket_tts", filename="clip.wav", data=b"RIFF-first")
+        second = managed_tts.store_clone_audio("qwen3_tts", filename="clip.wav", data=b"RIFF-second")
+        self.assertNotEqual(first, second)
+        managed_tts.save_clone_audio_transcript(first, "first transcript")
+        rows = managed_tts.clone_audio_library("omnivoice", "direct", second)
+        self.assertEqual([row["active"] for row in rows], [True, False, False])
+        self.assertEqual({row["path"] for row in rows}, {first, second, str(legacy.resolve())})
+        self.assertEqual(len({row["id"] for row in rows}), 3)
+        self.assertEqual(managed_tts.get_clone_audio_transcript(first), "first transcript")
+        self.assertEqual(managed_tts.clone_audio_library("pocket_tts", "announcement"), [])
+        self.assertFalse(managed_tts.remove_clone_audio("pocket_tts", first, profile="announcement"))
+        self.assertTrue(managed_tts.remove_clone_audio("pocket_tts", second))
+        self.assertEqual(Path(first).read_bytes(), b"RIFF-first")
+        self.assertTrue(legacy.is_file())
 
     def test_qwen_clone_requires_audio_but_transcript_is_optional(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "reference audio"):

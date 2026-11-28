@@ -40,7 +40,7 @@ def _as_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
 
 
 def is_wake_verifier_packet(data: bytes) -> bool:
-    return len(data or b"") >= PACKET_HEADER.size and bytes(data[:4]) == PACKET_MAGIC
+    return len(data or b"") >= PACKET_HEADER.size and bytes(data[:4]) in {PACKET_MAGIC, b"TWA1", b"TWA2", b"TWA3"}
 
 
 def parse_packet(data: bytes) -> Dict[str, Any]:

@@ -7,6 +7,8 @@ from tater_paths import APP_ROOT
 
 import atexit
 import contextlib
+import hashlib
+import io
 import json
 import logging
 import os
@@ -153,13 +155,21 @@ def store_clone_audio(backend: Any, *, filename: Any, data: bytes, profile: Any 
     suffix = Path(str(filename or "").strip()).suffix.lower()
     if suffix not in _CLONE_AUDIO_SUFFIXES:
         raise ValueError("Clone audio must be WAV, MP3, FLAC, M4A, OGG, Opus, or AAC.")
-    root = managed_tts_clone_dir(backend)
-    stem = _managed_tts_clone_stem(profile)
+    managed_root = managed_tts_clone_dir(backend).resolve()
+    root = managed_root / "library" / normalize_managed_tts_profile(profile)
+    if not _is_relative_to(root.resolve(), managed_root):
+        raise ValueError("The voice sample library must be inside Tater’s managed voice directory.")
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     original_name = Path(str(filename or f"voice-sample{suffix}")).name
     safe_stem = "".join(ch if ch.isalnum() or ch in {"-", "_", " ", "."} else "-" for ch in Path(original_name).stem)
     safe_stem = "-".join(safe_stem.split()).strip("-._") or "voice-sample"
-    target = root / f"{stem}--{safe_stem[:80]}{suffix}"
-    fd, temp_name = tempfile.mkstemp(prefix=f".{stem}-", suffix=suffix, dir=str(root))
+    target = root / f"{uuid.uuid4().hex}--{safe_stem[:80]}{suffix}"
+    _write_clone_file(target, payload)
+    return str(target.resolve())
+
+
+def _write_clone_file(target: Path, payload: bytes) -> None:
+    fd, temp_name = tempfile.mkstemp(prefix=".voice-", dir=target.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(payload)
@@ -172,31 +182,59 @@ def store_clone_audio(backend: Any, *, filename: Any, data: bytes, profile: Any 
         with contextlib.suppress(OSError):
             os.unlink(temp_name)
         raise
-    for sibling in list(root.glob(f"{stem}.*")) + list(root.glob(f"{stem}--*")):
-        if sibling != target and sibling.is_file():
-            with contextlib.suppress(OSError):
-                sibling.unlink()
-    return str(target.resolve())
+
+
+def clone_audio_library(backend: Any, profile: Any, active: Any = "") -> list[dict[str, Any]]:
+    """List preserved uploads and pre-library samples without moving configured files."""
+    roots = _clone_audio_roots(backend)
+    library = roots[0] / "library" / normalize_managed_tts_profile(profile)
+    stem = _managed_tts_clone_stem(profile)
+    candidates = set(library.glob("*"))
+    for root in roots:
+        candidates.update(root.glob(f"{stem}.*"))
+        candidates.update(root.glob(f"{stem}--*"))
+    active_path = ""
+    with contextlib.suppress(ValueError):
+        active_path = validate_clone_audio_path(backend, active)
+    if active_path:
+        candidates.add(Path(active_path))
+    rows = []
+    for candidate in candidates:
+        if candidate.is_symlink():
+            continue
+        with contextlib.suppress(ValueError, OSError):
+            path = validate_clone_audio_path(backend, candidate)
+            if not path:
+                continue
+            stat = candidate.stat()
+            rows.append({"id": hashlib.sha256(os.fsencode(path)).hexdigest()[:32], "path": path,
+                         "name": _clone_audio_display_name(candidate), "size": stat.st_size,
+                         "created_at": int(stat.st_mtime), "active": path == active_path})
+    return sorted(rows, key=lambda row: (row["active"], row["created_at"], row["id"]), reverse=True)
+
+
+def _clone_transcript_path(value: str) -> Path:
+    return Path(value + ".transcript.json")
+
+
+def save_clone_audio_transcript(path: str, text: str) -> None:
+    _write_clone_file(_clone_transcript_path(path), json.dumps(str(text or "")).encode("utf-8"))
+
+
+def get_clone_audio_transcript(path: str) -> str:
+    with contextlib.suppress(OSError, ValueError):
+        return str(json.loads(_clone_transcript_path(path).read_text(encoding="utf-8")) or "")
+    return ""
 
 
 def remove_clone_audio(backend: Any, value: Any = "", *, profile: Any = "direct") -> bool:
-    root = managed_tts_clone_dir(backend).resolve()
-    removed = False
     path = validate_clone_audio_path(backend, value)
-    stem = _managed_tts_clone_stem(profile)
-    explicit_path = Path(path) if path and Path(path).name.startswith((f"{stem}.", f"{stem}--")) else None
-    candidates = (
-        [explicit_path]
-        if explicit_path is not None
-        else list(root.glob(f"{stem}.*")) + list(root.glob(f"{stem}--*"))
-    )
-    for candidate in candidates:
-        if candidate is not None and any(_is_relative_to(candidate.resolve(), allowed) for allowed in _clone_audio_roots(backend)):
-            with contextlib.suppress(OSError):
-                if candidate.is_file():
-                    candidate.unlink()
-                    removed = True
-    return removed
+    # Never delete a sample owned by a different profile (e.g. a legacy inherited voice).
+    if not path or not any(row["path"] == path for row in clone_audio_library(backend, profile)):
+        return False
+    Path(path).unlink(missing_ok=True)
+    _clone_transcript_path(path).unlink(missing_ok=True)
+    return True
 
 
 def decode_clone_audio_pcm(backend: Any, value: Any) -> Tuple[bytes, Dict[str, int]]:
@@ -256,6 +294,42 @@ def decode_clone_audio_pcm(backend: Any, value: Any) -> Tuple[bytes, Dict[str, i
         detail = completed.stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(detail or "Could not decode clone audio for transcription.")
     return bytes(completed.stdout), {"rate": 16000, "width": 2, "channels": 1}
+
+
+def normalize_phone_voice_sample(filename: str, data: bytes, *, max_bytes: int = 10 * 1024 * 1024) -> Tuple[str, bytes]:
+    """Decode a short, portable WAV for phone uploads and library previews."""
+    suffix = Path(filename).suffix.lower()
+    demuxer = {
+        ".wav": "wav", ".mp3": "mp3", ".flac": "flac", ".m4a": "mov",
+        ".ogg": "ogg", ".opus": "ogg", ".aac": "aac",
+    }.get(suffix)
+    if not demuxer or not data or len(data) > max_bytes:
+        raise ValueError(f"Choose a WAV, MP3, FLAC, M4A, OGG, Opus, or AAC sample under {max_bytes // (1024 * 1024)} MB.")
+    configured = str(os.getenv("TATER_FFMPEG_PATH") or os.getenv("FFMPEG_PATH") or "ffmpeg").strip()
+    ffmpeg = shutil.which(str(Path(configured).expanduser())) or shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise ValueError("Tater needs FFmpeg to prepare a phone voice sample.")
+    try:
+        with tempfile.TemporaryDirectory(prefix="tater-voice-sample-") as folder:
+            source = Path(folder) / ("input" + suffix)
+            source.write_bytes(data)
+            decoded = subprocess.run([
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-protocol_whitelist", "file,pipe", "-f", demuxer, "-i", str(source),
+                "-map", "0:a:0", "-vn", "-t", "30", "-ar", "24000", "-ac", "1",
+                "-acodec", "pcm_s16le", "-f", "s16le", "pipe:1",
+            ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError("Tater could not read that audio file.") from exc
+    if decoded.returncode != 0 or len(decoded.stdout) < 4800:
+        raise ValueError("Choose a playable recording with at least a short spoken phrase.")
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(24000)
+        wav_file.writeframes(decoded.stdout)
+    return Path(filename).stem + ".wav", output.getvalue()
 
 
 def _apple_silicon() -> bool:

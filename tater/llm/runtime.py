@@ -1,6 +1,7 @@
 from tater._compat import expose_legacy as _expose_legacy
 _expose_legacy(__name__)
 from tater_paths import APP_ROOT
+from tater.llm.model_inventory import cached_gguf_files, speculative_family
 
 import os
 import asyncio
@@ -4692,6 +4693,7 @@ def _download_llama_cpp_model(
     model_id: str,
     *,
     progress_callback: Optional[HFProgressCallback] = None,
+    prefer_cached: bool = False,
 ) -> str:
     ref = _parse_llama_cpp_model_ref(model_id)
     if ref.get("kind") == "local":
@@ -4713,6 +4715,17 @@ def _download_llama_cpp_model(
     filename = str(ref.get("filename") or "").strip()
     if not repo_id or "/" not in repo_id:
         raise RuntimeError("llama.cpp provider needs a Hugging Face repo id, like owner/repo or owner/repo::model.gguf.")
+    if prefer_cached and filename and re.fullmatch(r"[\w.-]+/[\w.-]+", repo_id):
+        # Use the same inventory as the picker. A draft might be present only
+        # in an older snapshot, even when the model itself is in refs/main.
+        repo_dir = Path(_llama_cpp_model_root()) / f"models--{repo_id.replace('/', '--')}"
+        for name, cached, _ in cached_gguf_files(repo_dir):
+            if name == filename:
+                _emit_hf_llm_progress(
+                    progress_callback,
+                    {"event": "complete", "stage": "download", "description": "Using installed draft GGUF"},
+                )
+                return str(cached)
     if not filename:
         _emit_hf_llm_progress(
             progress_callback,
@@ -6040,6 +6053,17 @@ def _llama_cpp_native_server_command(
     draft_n_gpu_layers = _llama_cpp_draft_n_gpu_layers()
     configured_slot_count = _llama_cpp_slot_count()
     mtp_requested = _llama_cpp_mtp_enabled()
+    mtp_draft_model = _llama_cpp_mtp_draft_model() if mtp_requested else ""
+    draft_family = speculative_family({"model": mtp_draft_model})
+    # The worker also starts separate Vision/Hydra models. An explicitly named
+    # draft is only safe for its matching family, never every local server.
+    if draft_family:
+        base_family = speculative_family({"filename": model_path}) or speculative_family(
+            {"model": os.getenv("TATER_LLAMA_CPP_ACTIVE_MODEL")}
+        )
+        if draft_family != base_family:
+            mtp_requested = False
+            mtp_draft_model = ""
     thinking_enabled = hydra_llm_thinking_enabled()
     speculative_method = _llama_cpp_mtp_spec_type()
     model_identity = " ".join(
@@ -6073,10 +6097,9 @@ def _llama_cpp_native_server_command(
     if vision_slot >= slot_count:
         vision_slot = DEFAULT_LLAMA_CPP_SLOT_ID
     ctx_checkpoints = _llama_cpp_context_checkpoints(mtp_enabled=mtp_requested)
-    mtp_draft_model = _llama_cpp_mtp_draft_model()
     mtp_draft_model_path = ""
     if mtp_requested and mtp_draft_model:
-        mtp_draft_model_path = _download_llama_cpp_model(mtp_draft_model)
+        mtp_draft_model_path = _download_llama_cpp_model(mtp_draft_model, prefer_cached=True)
     if mtp_requested and speculative_method in {"draft-dflash", "draft-dspark"} and not mtp_draft_model_path:
         method_label = "DFlash" if speculative_method == "draft-dflash" else "DSpark"
         raise RuntimeError(f"{method_label} speculative decoding requires a matching draft-model GGUF.")

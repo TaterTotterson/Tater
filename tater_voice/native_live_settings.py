@@ -36,6 +36,7 @@ EQ_PRESETS = {
 }
 
 DEFAULTS: Dict[str, Any] = {
+    "activation_mode": "both",
     "wake_engine": "micro_wake_word",
     "wake_mww_enabled": True,
     "wake_oww_enabled": True,
@@ -142,6 +143,7 @@ DEFAULTS: Dict[str, Any] = {
     "ssh_enabled": False,
 }
 FIRMWARE_SETTING_KEYS = (
+    "activation_mode",
     "wake_engine",
     "wake_mww_enabled",
     "wake_oww_enabled",
@@ -207,6 +209,17 @@ FIRMWARE_SETTING_KEYS = (
 )
 
 WAKE_ENGINES = {"off", "button", "micro_wake_word", "server"}
+ACTIVATION_MODES = {"wake_word", "push_to_talk", "both"}
+DEVICE_ACTIVATION_KEYS = {"activation_mode"}
+
+
+def _supports_activation_controls(board: Any = "", capabilities: Dict[str, Any] | None = None) -> bool:
+    token = str(board or "").strip().lower().replace("_", "-")
+    return (capabilities or {}).get("activation_mode_selection") is True or token in {
+        "atom-echo", "m5stack-atom-echo", "atomecho",
+    }
+
+
 WAKE_DETECTOR_MODES = {"mww", "oww", "nww", "mww_oww", "mww_nww"}
 WAKE_FAMILIES = {"mww", "echo"}
 WAKE_VERIFIER_MODES = {"off", "observe", "enforce"}
@@ -2187,6 +2200,8 @@ def normalize_settings(values: Dict[str, Any], *, base: Dict[str, Any] | None = 
         wake_sound_url = ""
     return {
         "wake_engine": wake_engine,
+        "activation_mode": _lower(source.get("activation_mode"))
+        if _lower(source.get("activation_mode")) in ACTIVATION_MODES else DEFAULTS["activation_mode"],
         "wake_mww_enabled": wake_mww_enabled,
         "wake_oww_enabled": wake_oww_enabled,
         "wake_nww_enabled": wake_nww_enabled,
@@ -2571,6 +2586,19 @@ def firmware_settings_snapshot(
     # Some firmware fields (notably the projected NWW model source) are
     # derived below rather than persisted in the shared settings document.
     output = {key: current[key] for key in FIRMWARE_SETTING_KEYS if key in current}
+    if (capabilities or {}).get("wake_audio_streaming_version") == 1:
+        output["wake_audio_streaming"] = True
+        # Atom needs its full bounded history tail for reliable phrase STT.
+        output["wake_verifier_window_ms"] = 1500
+    elif (capabilities or {}).get("wake_audio_streaming_version") in {2, 3}:
+        output["wake_audio_streaming"] = True
+        output["wake_audio_streaming_version"] = capabilities["wake_audio_streaming_version"]
+    # Until the device reports its setup choices or the user saves them here,
+    # leave firmware-owned NVS values alone on the first handshake.
+    device_raw = _raw_settings(selector) if _selector_token(selector) else {}
+    for key in DEVICE_ACTIVATION_KEYS:
+        if not _supports_activation_controls(board, capabilities) or key not in device_raw:
+            output.pop(key, None)
     local_offset = datetime.now().astimezone().utcoffset()
     output["utc_offset_seconds"] = int(local_offset.total_seconds()) if local_offset is not None else 0
     if family == "mww":
@@ -3817,6 +3845,21 @@ def settings_fields(
         },
     ]
     if _selector_token(selector):
+        if _supports_activation_controls(board, capabilities):
+            fields = [
+                {"key": "activation_section", "label": "Voice Activation", "type": "section",
+                 "description": "A matching boundary model is used automatically when the wake bundle includes one."},
+                {
+                    "key": "activation_mode", "label": "Activation mode", "type": "select",
+                    "value": current["activation_mode"], "default": DEFAULTS["activation_mode"],
+                    "options": [
+                        {"value": "wake_word", "label": "Wake word"},
+                        {"value": "push_to_talk", "label": "Push-to-talk"},
+                        {"value": "both", "label": "Wake word and push-to-talk"},
+                    ],
+                    "description": "For button activation, hold to speak and release to send. Changes apply live.",
+                },
+            ] + fields
         fields = [
             field
             for field in fields
@@ -4268,6 +4311,8 @@ def save_settings(values: Dict[str, Any], *, selector: Any = "", board: Any = ""
     incoming = dict(values or {})
     if not token:
         incoming.pop("screen_text_style", None)
+        for key in DEVICE_ACTIVATION_KEYS:
+            incoming.pop(key, None)
     ssh_password_changed = False
     if token and _as_bool(incoming.get("ssh_enabled"), False):
         password = _text(incoming.get("ssh_password"))
@@ -4347,6 +4392,9 @@ def save_settings(values: Dict[str, Any], *, selector: Any = "", board: Any = ""
             incoming["eq_preset"] = current["eq_preset"]
     normalized = normalize_settings(incoming, base={**current_base, **profile, **oww_profile})
     changed = [key for key, value in normalized.items() if current.get(key) != value]
+    if token:
+        changed.extend(sorted(key for key in DEVICE_ACTIVATION_KEYS
+                              if key in incoming and key not in device_raw and key not in changed))
     if ssh_password_changed:
         changed.append("ssh_password")
     persisted = {key: value for key, value in normalized.items() if key != "screen_text_style"}
@@ -4360,6 +4408,9 @@ def save_settings(values: Dict[str, Any], *, selector: Any = "", board: Any = ""
             redis_client.hdel(settings_hash_key(token), *sorted(GLOBAL_SATELLITE_PERSISTED_KEYS))
         except Exception:
             pass
+    for key in DEVICE_ACTIVATION_KEYS:
+        if not token or (key not in incoming and key not in device_raw):
+            persisted.pop(key, None)
     if changed:
         redis_client.hset(settings_hash_key(token), mapping={key: str(value) for key, value in persisted.items()})
     return {
@@ -4370,6 +4421,27 @@ def save_settings(values: Dict[str, Any], *, selector: Any = "", board: Any = ""
         "changed_keys": changed,
         "updated": len(changed),
     }
+
+
+def adopt_reported_device_activation(
+    values: Dict[str, Any], *, selector: Any = "", board: Any = "",
+    capabilities: Dict[str, Any] | None = None,
+) -> bool:
+    """Seed controller settings from setup without overwriting explicit edits."""
+    if not _selector_token(selector) or not _supports_activation_controls(board, capabilities):
+        return False
+    raw = _raw_settings(selector)
+    reported = {key: value for key, value in values.items() if key in DEVICE_ACTIVATION_KEYS and key not in raw}
+    if "activation_mode" in reported and _lower(reported["activation_mode"]) not in ACTIVATION_MODES:
+        reported.pop("activation_mode")
+    if not reported:
+        return False
+    normalized = normalize_settings(reported)
+    changed = False
+    for key in reported:
+        # A UI save can race the heartbeat thread after the initial read.
+        changed = bool(redis_client.hsetnx(settings_hash_key(selector), key, str(normalized[key]))) or changed
+    return changed
 
 
 def adopt_reported_device_volume(

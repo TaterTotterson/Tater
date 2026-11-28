@@ -13,7 +13,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 
 
 CONTROL_ACTIONS: Dict[str, Tuple[str, ...]] = {
-    "light": ("turn_on", "turn_off", "set_brightness"),
+    "light": ("turn_on", "turn_off", "set_brightness", "set_color", "set_color_temperature"),
     "fan": ("turn_on", "turn_off"),
     "switch": ("turn_on", "turn_off"),
     "plug": ("turn_on", "turn_off"),
@@ -52,7 +52,35 @@ def _list(value: Any) -> List[Any]:
 
 
 def _actions(device: Dict[str, Any]) -> set[str]:
-    return {_token(item) for item in _list(device.get("actions")) if _token(item)}
+    actions = {_token(item) for item in _list(device.get("actions")) if _token(item)}
+    # Older Hue integrations advertise set_color on every light, including white-only bulbs.
+    if "set_color" in actions and _token(device.get("integration_id")) == "hue":
+        capabilities = {_token(item) for item in _list(device.get("capabilities"))}
+        if "color" not in capabilities:
+            actions.remove("set_color")
+    return actions
+
+
+def _rgb_color(value: Any) -> List[int] | None:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        return None
+    if not all(type(channel) is int and 0 <= channel <= 255 for channel in value) or not any(value):
+        return None
+    return list(value)
+
+
+def _white_light_range(device: Dict[str, Any]) -> Tuple[int, int]:
+    minimum = _number(_lookup(device, "min_color_temp_kelvin"))
+    maximum = _number(_lookup(device, "max_color_temp_kelvin"))
+    if minimum is not None and maximum is not None and 1000 <= minimum < maximum <= 12000:
+        return round(minimum), round(maximum)
+    # Conservative defaults for a provider that advertises tunable white but no limits.
+    return (2700, 6500)
+
+
+def home_color_temperature_for_device(value: int, device: Dict[str, Any]) -> int:
+    minimum, maximum = _white_light_range(device)
+    return max(minimum, min(maximum, value))
 
 
 def _category_ids(device: Dict[str, Any]) -> List[str]:
@@ -468,9 +496,9 @@ def _sensor_summary(category_id: str, devices: List[Dict[str, Any]]) -> str:
     return " · ".join(unique[:2])
 
 
-def _control_type(category_id: str, supports_brightness: bool) -> str:
+def _control_type(category_id: str, supports_brightness: bool, supports_color: bool) -> str:
     if category_id == "light":
-        return "light" if supports_brightness else "power"
+        return "light" if supports_brightness or supports_color else "power"
     if category_id in {"fan", "switch", "plug"}:
         return "power"
     if category_id in {"garage_door", "cover"}:
@@ -532,6 +560,8 @@ def _category_payload(
         if any(action in actions for actions in action_sets)
     ]
     supports_brightness = category_id == "light" and "set_brightness" in available_actions
+    supports_color = category_id == "light" and "set_color" in available_actions
+    supports_white = category_id == "light" and "set_color_temperature" in available_actions
     controllable = bool(available_actions)
     count = len(devices)
     state = "unknown"
@@ -608,12 +638,40 @@ def _category_payload(
         "open_count": open_count,
         "controllable": controllable,
         "read_only": not controllable,
-        "control_type": _control_type(category_id, supports_brightness),
+        "control_type": _control_type(category_id, supports_brightness, supports_color or supports_white),
         "available_actions": available_actions,
         "supports_brightness": supports_brightness,
         "brightness": round(brightness, 1) if brightness is not None else None,
         "reading": summary if not controllable else "",
     }
+    if supports_color:
+        color_devices = [
+            device for device, actions in zip(devices, action_sets) if "set_color" in actions
+        ]
+        colors = [_rgb_color(_lookup_list(device, "rgb_color")) for device in color_devices]
+        payload["color_light_count"] = len(color_devices)
+        if colors[0] is not None and all(color == colors[0] for color in colors):
+            payload["rgb_color"] = colors[0]
+    if supports_white:
+        white_devices = [
+            device for device, actions in zip(devices, action_sets) if "set_color_temperature" in actions
+        ]
+        ranges = [_white_light_range(device) for device in white_devices]
+        minimum = max(low for low, _ in ranges)
+        maximum = min(high for _, high in ranges)
+        if minimum >= maximum:
+            # No common range: offer the span and clamp each bulb independently.
+            minimum = min(low for low, _ in ranges)
+            maximum = max(high for _, high in ranges)
+        values = [_number(_lookup(device, "color_temp_kelvin")) for device in white_devices]
+        payload.update(
+            white_light_count=len(white_devices),
+            min_color_temp_kelvin=minimum,
+            max_color_temp_kelvin=maximum,
+        )
+        if values[0] is not None and all(value == values[0] for value in values):
+            if minimum <= values[0] <= maximum:
+                payload["color_temp_kelvin"] = round(values[0])
     if category_id in {"climate", "temperature"}:
         primary = devices[0]
         unit = _temperature_unit(primary)
@@ -966,8 +1024,19 @@ def home_action_payload(
     *,
     mode: Any = None,
     temperature_unit: Any = "F",
+    rgb_color: Any = None,
 ) -> Dict[str, Any]:
     clean_action = _token(action)
+    if clean_action == "set_color":
+        color = _rgb_color(rgb_color)
+        if color is None:
+            raise ValueError("Choose a non-black RGB color with three whole numbers from 0 to 255.")
+        return {"rgb_color": color}
+    if clean_action == "set_color_temperature":
+        kelvin = _number(value)
+        if kelvin is None or not 1000 <= kelvin <= 12000:
+            raise ValueError("White tone must be a color temperature from 1000 to 12000 K.")
+        return {"color_temp_kelvin": round(kelvin)}
     if clean_action == "set_brightness":
         brightness = _number(value)
         if brightness is None:

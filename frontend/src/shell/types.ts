@@ -36,6 +36,8 @@ export interface AppShellMountOptions {
   initialView?: AppView;
   initialSidebarCollapsed?: boolean;
   initialBranding?: Partial<AppShellBranding>;
+  brandLogoUrl?: string;
+  brandLogoLightUrl?: string;
   initialRuntimeState?: Partial<RuntimeStatusState>;
   initialAuthState: AppShellAuthState;
   authenticate: (request: AppShellAuthRequest) => Promise<AppShellAuthState>;

@@ -148,13 +148,45 @@ function normalizeWebuiTheme(value) {
   return WEBUI_THEME_CHOICES.includes(normalized) ? normalized : "tater";
 }
 
-function applyWebuiTheme(value) {
-  const normalized = normalizeWebuiTheme(value);
-  state.webuiTheme = normalized;
-  safeStorageSet("tater_tateros_theme", normalized);
-  document.documentElement.setAttribute("data-theme", normalized);
-  if (document.body) document.body.setAttribute("data-theme", normalized);
-  return normalized;
+let webuiThemePreview = null;
+let webuiThemeRevision = 0;
+
+function applyWebuiTheme(value, { preview = false } = {}) {
+  if (preview) {
+    webuiThemePreview = value == null ? null : normalizeWebuiTheme(value);
+  } else {
+    const normalized = normalizeWebuiTheme(value);
+    const changed = document.documentElement.dataset.taterSavedTheme !== normalized;
+    state.webuiTheme = normalized;
+    if (changed) {
+      webuiThemeRevision += 1;
+      safeStorageSet("tater_tateros_theme", normalized);
+      document.documentElement.dataset.taterSavedTheme = normalized;
+      window.dispatchEvent(new CustomEvent("tater:theme-saved", { detail: normalized }));
+    }
+  }
+  const displayTheme = webuiThemePreview || state.webuiTheme;
+  document.documentElement.setAttribute("data-theme", displayTheme);
+  if (document.body) document.body.setAttribute("data-theme", displayTheme);
+  return displayTheme;
+}
+
+async function saveWebuiTheme(theme) {
+  if (webuiThemePreview !== null) throw new Error("Wait for the current theme to finish saving.");
+  applyWebuiTheme(theme, { preview: true });
+  try {
+    const result = await api("/api/settings/appearance/theme", {
+      method: "POST",
+      body: JSON.stringify({ webui_theme: theme }),
+    });
+    if (!WEBUI_THEME_CHOICES.includes(result?.webui_theme)) {
+      throw new Error("Tater did not confirm the theme change.");
+    }
+    applyWebuiTheme(result.webui_theme);
+    return result.webui_theme;
+  } finally {
+    applyWebuiTheme(null, { preview: true });
+  }
 }
 
 function normalizePopupEffectStyle(value) {
@@ -202,9 +234,9 @@ function _renderTaterBuildVersion(version, versionLabel) {
   state.appShellController?.updateBranding?.({ version, versionLabel });
 }
 
-function _setWebuiAuthStatus(raw) {
+function _setWebuiAuthStatus(raw, themeRevision = webuiThemeRevision) {
   const next = raw && typeof raw === "object" ? raw : {};
-  if (Object.prototype.hasOwnProperty.call(next, "webui_theme")) applyWebuiTheme(next.webui_theme);
+  if (themeRevision === webuiThemeRevision && Object.prototype.hasOwnProperty.call(next, "webui_theme")) applyWebuiTheme(next.webui_theme);
   const passwordSet = Boolean(next.password_set);
   const authenticated = Boolean(next.authenticated);
   const modeToken = String(next.mode || "").trim().toLowerCase();
@@ -240,12 +272,13 @@ function appShellAuthState(auth = state.auth, message = "") {
 }
 
 async function fetchWebuiAuthStatus() {
+  const themeRevision = webuiThemeRevision;
   const raw = await api("/api/auth/status", {
     _skipRedisRecovery: true,
     _skipAuthRecovery: true,
     _timeoutMs: 2500,
   });
-  return _setWebuiAuthStatus(raw);
+  return _setWebuiAuthStatus(raw, themeRevision);
 }
 
 function _isWebuiAuthApiPath(path) {
@@ -503,10 +536,13 @@ function applyBranding(firstNameRaw) {
 }
 
 async function refreshBranding() {
+  const themeRevision = webuiThemeRevision;
   try {
     const profile = await api("/api/chat/profile");
     applyVueChatProfile(profile || {});
-    if (Object.prototype.hasOwnProperty.call(profile || {}, "webui_theme")) applyWebuiTheme(profile.webui_theme);
+    if (themeRevision === webuiThemeRevision && Object.prototype.hasOwnProperty.call(profile || {}, "webui_theme")) {
+      applyWebuiTheme(profile.webui_theme);
+    }
     if (Object.prototype.hasOwnProperty.call(profile || {}, "popup_effect_style")) applyPopupEffectStyle(profile.popup_effect_style);
   } catch {
     applyBranding(getTaterFirstName());
@@ -535,6 +571,7 @@ async function refreshHealth() {
   healthRefreshPromise = (async () => {
     let redisConnected = false;
     try {
+      const themeRevision = webuiThemeRevision;
       const health = await api("/api/health", { _timeoutMs: HEALTH_REQUEST_TIMEOUT_MS });
       if (health?.redis_status && typeof health.redis_status === "object") {
         _setRedisStatus(health.redis_status);
@@ -544,6 +581,7 @@ async function refreshHealth() {
         setRuntimeSummaryText("Starting internal Redis", "offline");
         return health;
       }
+      if (themeRevision === webuiThemeRevision && typeof health.webui_theme === "string") applyWebuiTheme(health.webui_theme);
       setRuntimeSummaryHealth(health, "normal");
       return health;
     } catch {
@@ -957,7 +995,7 @@ function createSettingsVueDescriptor(settings, redisStatus, redisEncryptionStatu
       setPreferredSettingsTab(normalized);
     },
     onGeneralChange: (nextSettings) => hooks.onGeneralChange?.(nextSettings || {}),
-    onThemePreview: (theme) => applyWebuiTheme(theme),
+    onThemeChange: saveWebuiTheme,
     onHydraChange: (nextSettings) => hooks.onHydraChange?.(nextSettings || {}),
     onMiscChange: (nextSettings) => hooks.onMiscChange?.(nextSettings || {}),
     onAdvancedChange: (nextSettings) => hooks.onAdvancedChange?.(nextSettings || {}),
@@ -1034,7 +1072,6 @@ function createSettingsShellHooks(settings) {
     },
     onGeneralChange: async (nextSettings) => {
       Object.assign(settings, nextSettings || {});
-      applyWebuiTheme(nextSettings?.webui_theme || "tater");
       await Promise.all([
         refreshBranding(),
         fetchWebuiAuthStatus().catch(() => null),
@@ -1126,6 +1163,8 @@ async function mountVueAppShell() {
       version: state.auth.appVersion,
       versionLabel: state.auth.appVersionLabel,
     },
+    brandLogoUrl: withBasePath("/static/device-images/tater-logo-primary.png"),
+    brandLogoLightUrl: withBasePath("/static/device-images/tater-logo-light.png"),
     initialRuntimeState: {
       text: state.auth.passwordSet && !state.auth.authenticated ? "Login required" : "Checking system…",
       tone: state.auth.passwordSet && !state.auth.authenticated ? "offline" : "normal",

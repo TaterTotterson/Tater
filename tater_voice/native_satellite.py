@@ -1554,6 +1554,80 @@ def _firmware_settings_payload(
     return settings
 
 
+async def _handle_streamed_wake_audio(selector: str, data: bytes, queue: asyncio.Queue, websocket: WebSocket) -> None:
+    from . import native_live_settings, wake_audio_stream
+    try:
+        if bytes(data[:4]) in {b"TWA2", b"TWA3"}:
+            async with _clients_lock:
+                row = _clients.get(selector)
+                if not isinstance(row, dict) or row.get("websocket") is not websocket:
+                    return
+                hello = _message_payload(row.get("hello") or {})
+                if _capabilities(hello).get("wake_audio_streaming_version") != (3 if data[:4] == b"TWA3" else 2):
+                    raise ValueError("Chunked wake audio was not negotiated")
+                assembler = row.get("wake_audio_assembler")
+                if assembler is None:
+                    assembler = row["wake_audio_assembler"] = wake_audio_stream.ChunkAssembler()
+                events = assembler.feed(data)
+            if events.get("verify"):
+                await _handle_wake_verifier_packet(selector, events["verify"], queue, websocket)
+            packet = events.get("capture")
+            if packet is None:
+                return
+        else:
+            packet = wake_audio_stream.parse_packet(data)
+    except ValueError as exc:
+        request_id = int.from_bytes(data[8:12], "little") if len(data) >= 12 else 0
+        if getattr(exc, "verification_failed", True):
+            _queue_command(queue, _envelope("wake.verify.result", {"request_id": request_id,
+                "accepted": True, "available": False, "reason": "invalid_stream_fail_open"}))
+        _queue_command(queue, _envelope("wake.capture.result", {"request_id": request_id,
+            "ok": False, "reason": str(exc)}))
+        return
+
+    async def upload() -> None:
+        async with _clients_lock:
+            row = _clients.get(selector)
+            hello = _message_payload((row or {}).get("hello") or {})
+            supported = _capabilities(hello).get("wake_audio_streaming_version") == packet.get("streaming_version", 1)
+            claimed = bool(isinstance(row, dict) and row.get("websocket") is websocket
+                           and supported and not row.get("wake_capture_relay_running"))
+            if claimed:
+                row["wake_capture_relay_running"] = True
+            source = _text(hello.get("device_name")) or selector
+        result = {"request_id": packet["request_id"], "ok": False, "reason": "capture relay unavailable or busy"}
+        if claimed:
+            try:
+                import httpx
+                settings = await asyncio.to_thread(native_live_settings.settings_snapshot, selector)
+                target, headers, pcm = wake_audio_stream.capture_request(packet, settings.get("trainer_app_url", ""), source_device=source)
+                async with httpx.AsyncClient(timeout=httpx.Timeout(10, connect=2)) as client:
+                    async with client.stream("POST", target, content=pcm, headers=headers) as response:
+                        response.raise_for_status()
+                result.update(ok=True, reason="uploaded")
+            except Exception as exc:
+                result["reason"] = f"trainer upload failed: {type(exc).__name__}"
+            finally:
+                async with _clients_lock:
+                    current = _clients.get(selector)
+                    if isinstance(current, dict) and current.get("websocket") is websocket:
+                        current["wake_capture_relay_running"] = False
+        async with _clients_lock:
+            current = _clients.get(selector)
+            connected = isinstance(current, dict) and current.get("websocket") is websocket
+        if connected:
+            _queue_command(queue, _envelope("wake.capture.result", result))
+        _vp().logger.info("[wake-capture] selector=%s event=%s samples=%s ok=%s reason=%s",
+            selector, packet["capture_event"], packet["sample_count"], result["ok"], result["reason"])
+
+    tasks = []
+    if packet["verify"]:
+        tasks.append(_handle_wake_verifier_packet(selector, wake_audio_stream.verifier_packet(packet), queue, websocket))
+    if packet["capture_event"]:
+        tasks.append(upload())
+    await asyncio.gather(*tasks)
+
+
 async def _handle_wake_verifier_packet(
     selector: str,
     data: bytes,
@@ -1562,6 +1636,9 @@ async def _handle_wake_verifier_packet(
 ) -> None:
     from . import wake_verifier
 
+    if bytes(data[:4]) in {b"TWA1", b"TWA2", b"TWA3"}:
+        await _handle_streamed_wake_audio(selector, data, queue, websocket)
+        return
     result = await wake_verifier.verify_packet(data, selector=selector)
     async with _clients_lock:
         row = _clients.get(selector)
@@ -5207,6 +5284,7 @@ async def _mark_disconnected(selector: str, reason: str, *, websocket: Optional[
             if websocket is not None and row.get("websocket") is not websocket:
                 return False
             connection_changed = bool(row.get("connected"))
+            row.pop("wake_audio_assembler", None)
             row["connected"] = False
             row["last_disconnect_ts"] = _now()
             row["last_error"] = reason
@@ -5269,6 +5347,9 @@ async def _record_client_activity(
         row = _clients.get(selector)
         if not isinstance(row, dict) or row.get("websocket") is not websocket:
             return False
+        assembler = row.get("wake_audio_assembler")
+        if assembler is not None:
+            assembler.expire()
         row["last_seen_ts"] = _now()
         if recover and not row.get("connected") and row.get("last_error") == "stale heartbeat":
             row["connected"] = True
@@ -5309,6 +5390,9 @@ async def _handle_text_message(
     reported_text_style_board = ""
     reported_equalizer: Dict[str, Any] | None = None
     reported_equalizer_board = ""
+    reported_activation: Dict[str, Any] = {}
+    reported_activation_board = ""
+    reported_activation_caps: Dict[str, Any] = {}
     settings_result_changed = False
     identity_payload: Optional[Dict[str, Any]] = None
     ble_metadata: Optional[Dict[str, Any]] = None
@@ -5343,6 +5427,14 @@ async def _handle_text_message(
                 if isinstance(payload.get("settings"), dict)
                 else payload
             )
+            if not payload.get("error") and payload.get("ok") is not False:
+                hello_values = _message_payload(row.get("hello") or {})
+                reported_activation = {
+                    key: reported_settings[key]
+                    for key in ("activation_mode",) if key in reported_settings
+                }
+                reported_activation_board = _text(hello_values.get("board"))
+                reported_activation_caps = hello_values.get("capabilities") or {}
             if msg_type == "settings.changed":
                 settings_error = _text(payload.get("error"))
                 settings_ok = _as_bool(payload.get("ok"), not bool(settings_error))
@@ -5519,6 +5611,15 @@ async def _handle_text_message(
             _notify_state_change("settings", selector)
     if settings_result_changed:
         _notify_state_change("settings_result", selector)
+    if reported_activation:
+        from . import native_live_settings
+
+        if await asyncio.to_thread(
+            native_live_settings.adopt_reported_device_activation,
+            reported_activation, selector=selector, board=reported_activation_board,
+            capabilities=reported_activation_caps,
+        ):
+            _notify_state_change("settings", selector)
     if reported_text_style is not None:
         from . import native_live_settings
 

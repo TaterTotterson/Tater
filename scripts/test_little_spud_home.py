@@ -14,6 +14,7 @@ from little_spud_home import (  # noqa: E402
     build_home_snapshot,
     build_satellite_climate_snapshot,
     home_action_payload,
+    home_color_temperature_for_device,
     resolve_home_action_targets,
     resolve_home_camera_target,
 )
@@ -359,6 +360,60 @@ class LittleSpudHomeTests(unittest.TestCase):
                 camera_id=preview["id"],
                 camera_ref_secret="another-client-secret",
             )
+
+    def test_color_targets_only_compatible_lights(self):
+        registry = sample_registry()
+        white_only = registry["devices"][0]
+        white_only["actions"].append("set_color")  # Older Hue integration advertises this on all lights.
+        rgb = {
+            **white_only,
+            "id": "light:accent",
+            "capabilities": ["light", "color"],
+            "details": {"rgb_color": [20, 80, 255]},
+        }
+        registry["devices"].append(rgb)
+        snapshot = build_home_snapshot(registry)
+        lights = next(category for room in snapshot["rooms"] if room["id"] == "office"
+                      for category in room["categories"] if category["id"] == "light")
+        self.assertEqual(lights["count"], 2)
+        self.assertEqual(lights["color_light_count"], 1)
+        self.assertEqual(lights["rgb_color"], [20, 80, 255])
+        self.assertEqual(
+            resolve_home_action_targets(registry, room_id="office", category_id="light", action="set_color"),
+            [rgb],
+        )
+        self.assertEqual(home_action_payload("set_color", rgb_color=(20, 80, 255)), {"rgb_color": [20, 80, 255]})
+        for invalid in (None, [0, 0, 0], [True, 1, 0], [256, 1, 2], [12.1, 0, 0], [1, 2]):
+            with self.subTest(color=invalid), self.assertRaises(ValueError):
+                home_action_payload("set_color", rgb_color=invalid)
+
+    def test_white_only_lights_use_separate_kelvin_action_and_common_range(self):
+        registry = sample_registry()
+        first = registry["devices"][0]
+        first["actions"].append("set_color_temperature")
+        first["details"].update(min_color_temp_kelvin=2200, max_color_temp_kelvin=6500, color_temp_kelvin=3500)
+        second = {
+            **first,
+            "id": "light:white",
+            "details": {"min_color_temp_kelvin": 2700, "max_color_temp_kelvin": 5000, "color_temp_kelvin": 3500},
+        }
+        registry["devices"].append(second)
+        snapshot = build_home_snapshot(registry)
+        lights = next(category for room in snapshot["rooms"] if room["id"] == "office"
+                      for category in room["categories"] if category["id"] == "light")
+        self.assertNotIn("set_color", lights["available_actions"])
+        self.assertEqual(lights["white_light_count"], 2)
+        self.assertEqual(lights["min_color_temp_kelvin"], 2700)
+        self.assertEqual(lights["max_color_temp_kelvin"], 5000)
+        self.assertEqual(lights["color_temp_kelvin"], 3500)
+        self.assertEqual(
+            resolve_home_action_targets(registry, room_id="office", category_id="light", action="set_color_temperature"),
+            [first, second],
+        )
+        self.assertEqual(home_color_temperature_for_device(6000, second), 5000)
+        self.assertEqual(home_action_payload("set_color_temperature", 3500), {"color_temp_kelvin": 3500})
+        with self.assertRaises(ValueError):
+            home_action_payload("set_color_temperature", 40000)
 
 
 if __name__ == "__main__":

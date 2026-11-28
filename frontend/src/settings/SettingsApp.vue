@@ -195,7 +195,7 @@ defineExpose({ select: (tab: string, childTab = "") => select(tab, false, childT
               :settings="state.general"
               :section="activePage.id === 'login' ? 'login' : 'general'"
               :endpoint="options.endpoints.general"
-              :on-theme-preview="options.onThemePreview"
+              :on-theme-change="options.onThemeChange"
               @saved="applyGeneral"
               @notify="notify"
             />

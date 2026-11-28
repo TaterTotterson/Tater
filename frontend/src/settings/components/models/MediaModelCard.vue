@@ -23,7 +23,7 @@ const provider = computed(() => String(props.draft[providerKey.value] || (props.
 const allInstalled = computed<JsonRow[]>(() => Array.isArray(props.localModels?.models) ? props.localModels.models : []);
 const installed = computed<JsonRow[]>(() => allInstalled.value.filter((row: JsonRow) => {
   if (String(row.provider || "") !== provider.value) return false;
-  if (row.is_speculative_draft === true) return false;
+  if (row.is_speculative_draft === true || row.decision_only === true || row.supports_decisions === true) return false;
   const capability = props.kind === "vision" ? "supports_vision" : props.kind === "audio" ? "supports_audio" : "supports_video";
   const hasObservedCapabilities = ["supports_vision", "supports_audio", "supports_video"].some((key) => Boolean(row[key]));
   return !hasObservedCapabilities || Boolean(row[capability]);

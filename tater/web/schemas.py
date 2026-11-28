@@ -1,7 +1,7 @@
 """Validated request models shared by Tater HTTP endpoints."""
 
-from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field, field_validator
+from typing import Any, Dict, List, Optional, Tuple
+from pydantic import BaseModel, Field, StrictInt, field_validator
 
 
 class PluginToggleRequest(BaseModel):
@@ -53,12 +53,16 @@ class SpudLinkTaterChatRequest(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class SpudLinkPairRequest(BaseModel):
+class SpudLinkPairingInvite(BaseModel):
     pairing_code: str = Field(min_length=1)
+
+
+class SpudLinkPairRequest(SpudLinkPairingInvite):
     role: Optional[str] = None
     node_name: Optional[str] = None
     public_url: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    person_id: Optional[str] = Field(default=None, max_length=200)
 
 
 class SpudLinkPairingCodeRequest(BaseModel):
@@ -111,6 +115,21 @@ class SpudLinkHomeActionRequest(BaseModel):
     value: Optional[float] = None
     mode: Optional[str] = Field(default=None, max_length=40)
     temperature_unit: Optional[str] = Field(default=None, max_length=4)
+    rgb_color: Optional[Tuple[StrictInt, StrictInt, StrictInt]] = None
+
+
+class MobileSettingsAccessRequest(BaseModel):
+    node_id: str = Field(min_length=1, max_length=160)
+    enabled: bool
+
+
+class MobileSettingsActionRequest(BaseModel):
+    action: str = Field(min_length=1, max_length=30)
+    target: str = Field(default="", max_length=400)
+    role: str = Field(default="", max_length=24)
+    filename: str = Field(default="", max_length=260)
+    task: str = Field(default="text-generation", max_length=32)
+    values: Dict[str, str] = Field(default_factory=dict, max_length=64)
 
 
 class SpudLinkMusicActionRequest(BaseModel):
@@ -500,6 +519,10 @@ class GeneralSettingsRequest(BaseModel):
     webui_password: Optional[str] = None
     webui_password_confirm: Optional[str] = None
     clear_webui_password: Optional[bool] = None
+
+
+class WebUIThemeRequest(BaseModel):
+    webui_theme: str = Field(min_length=1, max_length=32)
 
 
 class MiscSettingsRequest(BaseModel):

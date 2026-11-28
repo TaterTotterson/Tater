@@ -43,10 +43,18 @@ limits and management authentication.
 | Your hardware | Firmware or runtime |
 | --- | --- |
 | Voice PE, Satellite1, ReSpeaker XVF3800 or ESP32-S3-BOX-3 | [Tater Native Firmware](https://github.com/TaterTotterson/Tater-Native-Firmware) |
+| Original M5Stack Atom Echo (experimental) | [Tater Native Firmware](https://github.com/TaterTotterson/Tater-Native-Firmware) |
 | Satellite1 HAT + Raspberry Pi | [Tater SAT1 RPi](https://github.com/TaterTotterson/Tater-SAT1-RPi) — ready-to-flash satellite-only or Tater Embedded images |
 | Supported, unlocked Amazon Echo, Dot, Show or Spot | [Tater Echo Firmware](https://github.com/TaterTotterson/Tater-Echo-Firmware) |
 | Linux computer or Raspberry Pi with a microphone and speaker | [Tater Linux Satellite](https://github.com/TaterTotterson/Tater-Linux-Satellite) |
 | ThirdReality Voice & Music Assistant (S420) | [Tater ThirdReality Voice Firmware](https://github.com/TaterTotterson/Tater-ThirdReality-Voice-Firmware) |
+
+For the original Atom Echo, open its satellite settings to select **Wake word**,
+**Push-to-talk**, or **Wake word and push-to-talk**. Button activation means hold
+to speak, then release to send. These are per-device settings and apply live.
+Wake bundles automatically use their matching boundary model when one is
+included. Bundles without a boundary model use wake detection alone; there is
+no separate boundary switch.
 
 ### Ethernet and PoE adapters
 
@@ -313,6 +321,25 @@ Hydra model settings are saved by TaterOS and used at runtime. Base, Terminal, B
 - If Base is already loaded and vision-capable, Tater reuses it instead of loading the same model twice.
 - Dedicated vision models are managed separately from Base.
 
+### Atom Echo Wake Collection
+
+Original Atom Echo satellites also support wake/close-miss collection and STT
+wake verification with updated native firmware. The Atom streams up to 1.5 seconds
+from its existing audio history; Tater forwards captures to the configured trainer
+and runs the STT check through the selected STT engine. The normal wake training
+and verification controls apply. Atom verification uses a fixed 1.5-second
+audio window; the shared wait setting still applies. Older Atom firmware leaves
+these features off.
+
+### Shared Satellite Wake Recordings
+
+Updated Voice PE, Satellite1, ReSpeaker XVF3800 and S3 Box firmware can share one
+recording between STT verification and trainer collection. Verification audio
+arrives first; the rest of the full-length trainer clip follows over the existing
+connection while the satellite is idle. Existing capture controls and verification
+windows are preserved. Atom Echo continues using its bounded 1.5-second transport;
+older firmware continues using the existing verification and trainer-upload paths.
+
 ### Satellite Displays
 
 Updated Echo GPU screens expose **Conversation Text** under each satellite's
@@ -340,3 +367,11 @@ compatibility rules, and validation commands.
 This project is licensed under the [GNU Affero General Public License v3.0](LICENSE).
 
 The Tater name and logo are governed by the [Tater Trademark Policy](TRADEMARKS.md).
+
+Echo and Linux satellites can negotiate wake audio streaming version 3 (`TWA3`).
+Its explicit verification and trainer offsets preserve the original wake clip
+inside a longer recording, including delayed model agreement. The controller
+runs STT when that selected range arrives, then relays the trainer interval
+only after the idle-only END. Atom/TWA1, native ESP32-S3/TWA2, and legacy TWV1
+remain supported. Existing AEC, Sendspin and command boundary behavior stays
+on the satellite; no new setup toggle is needed for timestamp anchoring.
