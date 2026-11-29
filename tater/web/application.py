@@ -4407,7 +4407,7 @@ def _run_speech_model_warmup(settings: Dict[str, Any], *, reason: str) -> None:
                         row["wake_verifier"] = verifier
                         row["message"] = f"{row['message']} and warmed its wake-verifier session"
                     except Exception as exc:
-                        # A wake request reconnects this session automatically,
+                        # A wake request schedules a background replacement,
                         # so a transient warmup failure should not make the STT
                         # backend itself appear unavailable.
                         logger.warning(

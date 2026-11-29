@@ -169,6 +169,7 @@ async def _verify_pcm(
 async def verify_packet(data: bytes, *, selector: str = "") -> Dict[str, Any]:
     from . import native_live_settings
     from . import voice_pipeline as vp
+    from .voice_pipeline.backends import WakeVerifierWarmingError
 
     started = time.perf_counter()
     packet = parse_packet(data)
@@ -210,6 +211,15 @@ async def verify_packet(data: bytes, *, selector: str = "") -> Dict[str, Any]:
         )
         result.setdefault("available", True)
         result.setdefault("reason", "matched" if result.get("accepted") else "transcript_mismatch")
+    except WakeVerifierWarmingError:
+        result = {
+            "accepted": True,
+            "available": False,
+            "transcript": "",
+            "score": 0.0,
+            "stt_ms": 0.0,
+            "reason": "stt_warming_fail_open",
+        }
     except asyncio.TimeoutError:
         result = {
             "accepted": True,

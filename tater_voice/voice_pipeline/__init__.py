@@ -424,6 +424,9 @@ DEFAULT_IDENTITY_ACCELERATION = "auto"
 DEFAULT_STARTUP_GATE_S = 0.0
 DEFAULT_WAKE_VAD_STARTUP_IGNORE_S = 0.30
 DEFAULT_WAKE_PREROLL_BOUNDARY_TIMEOUT_S = 2.0
+# Native boundary version 1 retains 80 ms before the acoustic endpoint for STT.
+# Keep that safety margin out of command VAD without delaying or trimming STT.
+DEFAULT_NATIVE_WAKE_VAD_GUARD_S = 0.08
 DEFAULT_TTS_URL_TTL_S = 180
 DEFAULT_TTS_ANNOUNCEMENT_TIMEOUT_MAX_S = 170.0
 DEFAULT_TTS_DEVICE_FETCH_BYTES_PER_S = 25000.0
@@ -6035,6 +6038,32 @@ def _native_discard_wake_preroll(
     session.wake_preroll_bytes += len(audio_bytes or b"")
 
 
+def _native_begin_command_audio(session: VoiceSessionRuntime, now_ts: float) -> None:
+    """Arm command listening once, at the ordered wake boundary."""
+    if float(session.command_listen_started_ts or 0.0) > 0.0:
+        return
+    session.command_listen_started_ts = float(now_ts)
+    session.wake_vad_guard_remaining_bytes = _audio_bytes_for_seconds(
+        session.audio_format, DEFAULT_NATIVE_WAKE_VAD_GUARD_S
+    )
+
+
+def _native_command_vad_audio(session: VoiceSessionRuntime, audio_bytes: bytes) -> bytes:
+    """Exclude the boundary safety margin from VAD; leave the STT PCM intact.
+
+    Consume audio frames, not wall time: buffered microphone frames can arrive
+    in a burst, and connection/verification latency must not exhaust the guard.
+    """
+    remaining = int(session.wake_vad_guard_remaining_bytes or 0)
+    if remaining <= 0:
+        return audio_bytes
+    frame_bytes = max(1, int(session.audio_format.get("width") or 2)
+                      * int(session.audio_format.get("channels") or 1))
+    skipped = min(remaining, len(audio_bytes) // frame_bytes * frame_bytes)
+    session.wake_vad_guard_remaining_bytes = remaining - skipped
+    return audio_bytes[skipped:]
+
+
 async def _native_mark_wake_preroll_complete(selector: str) -> bool:
     """Open command VAD after the native satellite's ordered wake pre-roll."""
     token = _text(selector)
@@ -6052,15 +6081,17 @@ async def _native_mark_wake_preroll_complete(selector: str) -> bool:
             return True
         session.wake_preroll_boundary_received = True
         session.vad_startup_ignore_until_ts = 0.0
+        _native_begin_command_audio(session, _now())
         excluded_chunks = int(session.wake_preroll_chunks or 0)
         excluded_bytes = int(session.wake_preroll_bytes or 0)
         session_id = _text(session.session_id)
     logger.info(
-        "[native-voice] wake pre-roll complete selector=%s session_id=%s excluded_stt_chunks=%s excluded_stt_bytes=%s — command STT/VAD live",
+        "[native-voice] wake pre-roll complete selector=%s session_id=%s excluded_stt_chunks=%s excluded_stt_bytes=%s vad_guard_ms=%s — command STT live",
         token,
         session_id,
         excluded_chunks,
         excluded_bytes,
+        int(round(DEFAULT_NATIVE_WAKE_VAD_GUARD_S * 1000)),
     )
     return True
 
@@ -7099,8 +7130,8 @@ async def _esphome_subscribe_voice_assistant(selector: str, client: Any, module:
         if wake_preroll_boundary_expected:
             # New native firmware sends its saved wake audio first and then an
             # ordered boundary marker. Those frames stay out of STT and VAD;
-            # both begin with the first buffered post-wake command frame
-            # instead of relying on a fixed wall-clock delay.
+            # STT begins with the first buffered post-wake frame. VAD skips
+            # only the firmware's sample-counted boundary safety margin.
             startup_gate_s = 0.0
             vad_startup_ignore_s = 0.0
         max_audio_bytes = int(limits_cfg.get("max_audio_bytes") or DEFAULT_MAX_AUDIO_BYTES)
@@ -7449,6 +7480,7 @@ async def _esphome_subscribe_voice_assistant(selector: str, client: Any, module:
                 ):
                     active_session.wake_preroll_boundary_received = True
                     active_session.vad_startup_ignore_until_ts = 0.0
+                    _native_begin_command_audio(active_session, now_ts)
                     wake_boundary_pending = False
                     logger.warning(
                         "[native-voice] wake pre-roll boundary timeout selector=%s session_id=%s — command VAD fail-open",
@@ -7500,9 +7532,18 @@ async def _esphome_subscribe_voice_assistant(selector: str, client: Any, module:
 
         metrics: Dict[str, Any] = {}
         should_finalize = False
+        vad_audio_bytes = audio_bytes
+        async with lock:
+            active_session = runtime.get("session")
+            if (
+                isinstance(active_session, VoiceSessionRuntime)
+                and active_session.session_id == sid
+                and not active_session.spud_link_endpointing_active
+            ):
+                vad_audio_bytes = _native_command_vad_audio(active_session, audio_bytes)
         vad_startup_ignored = wake_boundary_pending or (
             vad_ignore_ts > 0.0 and now_ts < vad_ignore_ts
-        )
+        ) or not vad_audio_bytes
         spud_stream = None
         spud_stream_active = False
         spud_speech_seen = False
@@ -7628,7 +7669,7 @@ async def _esphome_subscribe_voice_assistant(selector: str, client: Any, module:
                     "vad_startup_ignored": True,
                 }
             else:
-                metrics = eou_engine.process(audio_bytes, audio_format, now_ts)
+                metrics = eou_engine.process(vad_audio_bytes, audio_format, now_ts)
                 should_finalize = bool(metrics.get("should_finalize"))
 
         if spud_stream_active:

@@ -285,6 +285,8 @@ def _schedule_audio_stall_watch(
                         return
 
                     now_ts = vp._now()
+                    if vp._native_wake_preroll_pending(session, now_ts):
+                        continue
                     wake_started = bool(vp._text(session.wake_word))
                     active_listen_started = wake_started or bool(getattr(session, "continued_chat_reopen", False))
                     after_speech_timeout_s = vp._as_float(
@@ -310,8 +312,12 @@ def _schedule_audio_stall_watch(
 
                     chunks = int(session.audio_chunks)
                     last_ts = float(session.last_audio_ts or 0.0)
+                    listen_started_ts = max(
+                        float(session.started_ts or now_ts),
+                        float(session.command_listen_started_ts or 0.0),
+                    )
                     if last_ts <= 0.0:
-                        elapsed = now_ts - float(session.started_ts or now_ts)
+                        elapsed = now_ts - listen_started_ts
                         timeout_s = float(no_speech_timeout_s if active_listen_started else blank_timeout_s)
                         if elapsed >= timeout_s:
                             should_finalize = True
@@ -319,7 +325,7 @@ def _schedule_audio_stall_watch(
                         else:
                             continue
 
-                    gap_s = max(0.0, now_ts - last_ts)
+                    gap_s = max(0.0, now_ts - max(last_ts, listen_started_ts))
 
                     seg = None
                     if isinstance(session.eou_engine, vp.EouEngine):

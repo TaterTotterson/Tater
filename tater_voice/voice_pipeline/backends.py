@@ -1617,12 +1617,17 @@ def _realtime_transcription_delta(event: Dict[str, Any]) -> str:
     return _vp()._text(value)
 
 
+class WakeVerifierWarmingError(RuntimeError):
+    """The verifier has no primed session available for this wake check."""
+
+
 class _RealtimeWakeVerifierClient:
     """Keep one configured realtime session warm for short wake checks.
 
     llama.cpp closes a realtime connection after a commit marked ``final``.
-    Wake checks instead commit independent clips with ``final: false`` so the
-    configured session and its logical slot can be reused. The normal command
+    Wake checks commit separate items with ``final: false`` so the configured
+    session and its logical slot can be reused. Prime actual inference with
+    silence before declaring it ready. The normal command
     stream still owns a separate connection and commits with ``final: true``.
     """
 
@@ -1649,6 +1654,12 @@ class _RealtimeWakeVerifierClient:
         self.language = ""
         self.ready_ts = 0.0
         self.requests = 0
+        self.primed = False
+        self.warming = False
+        self.warmup_ms = 0.0
+        self.recovery_task: Optional[asyncio.Task] = None
+        self.cleanup_tasks: set[asyncio.Task] = set()
+        self.shutting_down = False
 
     def _current_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -1664,9 +1675,15 @@ class _RealtimeWakeVerifierClient:
             self.api_key = ""
             self.language = ""
             self.ready_ts = 0.0
+            self.primed = False
+            self.warming = False
+            self.recovery_task = None
+            self.cleanup_tasks = set()
+            self.shutting_down = False
         return self.lock
 
-    async def _close_locked(self) -> None:
+    def _detach_connection(self) -> Tuple[Any, Any]:
+        """Invalidate synchronously so no later check can read an old result."""
         connection_context = self.connection_context
         websocket = self.websocket
         self.connection_context = None
@@ -1675,16 +1692,70 @@ class _RealtimeWakeVerifierClient:
         self.api_key = ""
         self.language = ""
         self.ready_ts = 0.0
+        self.primed = False
+        return connection_context, websocket
+
+    @staticmethod
+    async def _close_connection(connection_context: Any, websocket: Any) -> None:
         if connection_context is not None:
-            with contextlib.suppress(BaseException):
+            with contextlib.suppress(Exception):
                 await connection_context.__aexit__(None, None, None)
             return
         close = getattr(websocket, "close", None)
         if callable(close):
-            with contextlib.suppress(BaseException):
+            with contextlib.suppress(Exception):
                 result = close()
                 if hasattr(result, "__await__"):
                     await result
+
+    def _discard_connection(self) -> Optional[asyncio.Task]:
+        """Close in the background, outside the wake decision's deadline."""
+        connection_context, websocket = self._detach_connection()
+        if connection_context is None and websocket is None:
+            return None
+        task = asyncio.create_task(
+            self._close_connection(connection_context, websocket),
+            name=f"wake-verifier-close-{self.model_alias}",
+        )
+        self.cleanup_tasks.add(task)
+        task.add_done_callback(self.cleanup_tasks.discard)
+        return task
+
+    async def _close_locked(self) -> None:
+        cleanup = self._discard_connection()
+        if cleanup is not None:
+            await asyncio.shield(cleanup)
+
+    def _schedule_recovery(self, language: Optional[str]) -> None:
+        if self.shutting_down or (
+            self.recovery_task is not None and not self.recovery_task.done()
+        ):
+            return
+        self._discard_connection()
+
+        async def recover() -> None:
+            try:
+                async with self._current_lock():
+                    if not self.shutting_down:
+                        await self._warm_locked(language)
+                        _vp().logger.info(
+                            "[wake-verifier] recovered primed %s session warmup_ms=%.1f",
+                            self.model_alias, self.warmup_ms,
+                        )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                _vp().logger.warning(
+                    "[wake-verifier] %s background warmup failed: %s",
+                    self.model_alias, type(exc).__name__,
+                )
+            finally:
+                if self.recovery_task is asyncio.current_task():
+                    self.recovery_task = None
+
+        self.recovery_task = asyncio.create_task(
+            recover(), name=f"wake-verifier-warm-{self.model_alias}"
+        )
 
     def _connection_usable(self, *, base_url: str, api_key: str, language: str) -> bool:
         websocket = self.websocket
@@ -1733,7 +1804,7 @@ class _RealtimeWakeVerifierClient:
             websocket_url,
             additional_headers={"Authorization": f"Bearer {api_key}"},
             open_timeout=min(30.0, timeout_s),
-            close_timeout=5.0,
+            close_timeout=1.0,
             max_size=None,
             ping_interval=20.0,
             ping_timeout=20.0,
@@ -1787,13 +1858,69 @@ class _RealtimeWakeVerifierClient:
         self.base_url = base_url
         self.api_key = api_key
         self.language = language_token
-        self.ready_ts = time.time()
         return websocket
+
+    async def _transcribe_locked(self, websocket: Any, pcm16: bytes) -> str:
+        vp = _vp()
+        await websocket.send(json.dumps({
+            "type": "input_audio_buffer.append",
+            "audio": base64.b64encode(pcm16).decode("ascii"),
+        }))
+        await websocket.send(json.dumps({
+            "type": "input_audio_buffer.commit", "final": False,
+        }))
+        delta_parts: List[str] = []
+        timeout_s = vp._get_float_setting(
+            "VOICE_NATIVE_LOCAL_STT_TIMEOUT_S",
+            vp.DEFAULT_LOCAL_STT_TIMEOUT_SECONDS,
+            minimum=5.0,
+            maximum=180.0,
+        )
+        while True:
+            raw_event = await asyncio.wait_for(websocket.recv(), timeout=timeout_s)
+            event = json.loads(raw_event)
+            event_type = vp._text(event.get("type"))
+            if event_type == "conversation.item.input_audio_transcription.delta":
+                delta = _realtime_transcription_delta(event)
+                if delta:
+                    delta_parts.append(delta)
+            elif event_type == "conversation.item.input_audio_transcription.completed":
+                transcript = vp._text(event.get("transcript")) or "".join(delta_parts)
+                return vp._sanitize_stt_transcript(transcript)
+            elif event_type == "error":
+                raise RuntimeError(_realtime_llama_cpp_error_message(event, self.backend_label))
+
+    async def _warm_locked(self, language: Optional[str]) -> None:
+        self.warming = True
+        started = time.perf_counter()
+        try:
+            # Release previous llama.cpp slots before reserving another. This
+            # includes cleanup left by an earlier failed startup warmup.
+            # Shield it so shutdown can drain cleanup if this warmup is canceled.
+            if self.cleanup_tasks:
+                await asyncio.gather(*(asyncio.shield(task) for task in self.cleanup_tasks))
+            websocket = await self._ensure_connected_locked(language)
+            if not self.primed:
+                # Opening a socket does not initialize the audio encoder or
+                # decoder. Drain one full second of silence before real checks;
+                # its transcript must never become a verification decision.
+                await self._transcribe_locked(websocket, bytes(16000 * 2))
+                self.primed = True
+                self.ready_ts = time.time()
+                self.warmup_ms = (time.perf_counter() - started) * 1000.0
+        except BaseException:
+            self._discard_connection()
+            raise
+        finally:
+            self.warming = False
 
     async def warm(self, *, language: Optional[str] = "en") -> Dict[str, Any]:
         lock = self._current_lock()
+        self.shutting_down = False
+        if self.recovery_task is not None:
+            await asyncio.shield(self.recovery_task)
         async with lock:
-            await self._ensure_connected_locked(language)
+            await self._warm_locked(language)
             return self.snapshot()
 
     async def transcribe(
@@ -1810,73 +1937,49 @@ class _RealtimeWakeVerifierClient:
         if not pcm16:
             return ""
 
-        last_error: Optional[BaseException] = None
-        for attempt in range(2):
-            lock = self._current_lock()
-            async with lock:
-                try:
-                    websocket = await self._ensure_connected_locked(language)
-                    await websocket.send(
-                        json.dumps(
-                            {
-                                "type": "input_audio_buffer.append",
-                                "audio": base64.b64encode(pcm16).decode("ascii"),
-                            }
-                        )
-                    )
-                    # ``final: false`` asks llama.cpp to transcribe and clear
-                    # this utterance while leaving the configured session open.
-                    await websocket.send(
-                        json.dumps({"type": "input_audio_buffer.commit", "final": False})
-                    )
-                    delta_parts: List[str] = []
-                    timeout_s = vp._get_float_setting(
-                        "VOICE_NATIVE_LOCAL_STT_TIMEOUT_S",
-                        vp.DEFAULT_LOCAL_STT_TIMEOUT_SECONDS,
-                        minimum=5.0,
-                        maximum=180.0,
-                    )
-                    while True:
-                        raw_event = await asyncio.wait_for(websocket.recv(), timeout=timeout_s)
-                        event = json.loads(raw_event)
-                        event_type = vp._text(event.get("type"))
-                        if event_type == "conversation.item.input_audio_transcription.delta":
-                            delta = _realtime_transcription_delta(event)
-                            if delta:
-                                delta_parts.append(delta)
-                            continue
-                        if event_type == "conversation.item.input_audio_transcription.completed":
-                            transcript = vp._text(event.get("transcript")) or "".join(delta_parts)
-                            self.requests += 1
-                            return vp._sanitize_stt_transcript(transcript)
-                        if event_type == "error":
-                            raise RuntimeError(
-                                _realtime_llama_cpp_error_message(event, self.backend_label)
-                            )
-                except asyncio.CancelledError:
-                    # A verifier timeout can leave an in-flight result on this
-                    # socket. Close it so the next request never consumes stale
-                    # transcription events.
-                    await self._close_locked()
-                    raise
-                except BaseException as exc:
-                    last_error = exc
-                    await self._close_locked()
-            if attempt == 0:
-                continue
-        if last_error is not None:
-            raise last_error
-        return ""
+        lock = self._current_lock()
+        if self.warming or self.recovery_task is not None or self.shutting_down:
+            raise WakeVerifierWarmingError("STT wake-verifier session is warming")
+        async with lock:
+            with self.process_lock:
+                base_url = vp._text(self.state.get("base_url")) or self.base_url
+                api_key = vp._text(self.state.get("api_key"))
+            if not self.primed or not self._connection_usable(
+                base_url=base_url, api_key=api_key, language=vp._text(language),
+            ):
+                self._schedule_recovery(language)
+                raise WakeVerifierWarmingError("STT wake-verifier session is warming")
+            try:
+                transcript = await self._transcribe_locked(self.websocket, pcm16)
+                self.requests += 1
+                return transcript
+            except (asyncio.CancelledError, Exception):
+                # Invalidate before releasing the lock. Returning from a timed
+                # out check must not await socket close or consume a stale item
+                # on the next check. Recovery runs without its decision budget.
+                self._schedule_recovery(language)
+                raise
 
     async def close(self) -> None:
         lock = self._current_lock()
+        self.shutting_down = True
+        recovery = self.recovery_task
+        if recovery is not None:
+            recovery.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await recovery
         async with lock:
             await self._close_locked()
+        if self.cleanup_tasks:
+            await asyncio.gather(*self.cleanup_tasks, return_exceptions=True)
 
     def snapshot(self) -> Dict[str, Any]:
         return {
             "backend": self.model_alias,
             "connected": bool(self.websocket is not None and self.ready_ts > 0.0),
+            "ready": bool(self.primed and not self.warming),
+            "warming": bool(self.warming or self.recovery_task is not None),
+            "warmup_ms": round(self.warmup_ms, 1),
             "ready_ts": float(self.ready_ts or 0.0),
             "requests": int(self.requests or 0),
         }
@@ -1917,8 +2020,9 @@ async def _warm_realtime_wake_verifier_backend(backend: str) -> Dict[str, Any]:
     client = _realtime_wake_verifier_client(backend)
     snapshot = await client.warm(language="en")
     _vp().logger.info(
-        "[wake-verifier] warmed persistent %s session requests=%s",
+        "[wake-verifier] primed persistent %s session warmup_ms=%.1f requests=%s",
         snapshot.get("backend"),
+        snapshot.get("warmup_ms", 0.0),
         snapshot.get("requests"),
     )
     return snapshot

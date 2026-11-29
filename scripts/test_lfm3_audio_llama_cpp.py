@@ -269,11 +269,13 @@ class Lfm3AudioStreamingTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertTrue(warmed["connected"])
-        self.assertEqual(first, "wake phrase 1")
-        self.assertEqual(second, "wake phrase 2")
+        self.assertTrue(warmed["ready"])
+        self.assertEqual(warmed["requests"], 0)
+        self.assertEqual(first, "wake phrase 2")
+        self.assertEqual(second, "wake phrase 3")
         self.assertEqual(connect.call_count, 1)
         commits = [item for item in socket.sent if item.get("type") == "input_audio_buffer.commit"]
-        self.assertEqual(len(commits), 2)
+        self.assertEqual(len(commits), 3)
         self.assertTrue(all(item.get("final") is False for item in commits))
 
 
