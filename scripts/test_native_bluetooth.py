@@ -18,13 +18,27 @@ class BluetoothTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.temp.cleanup)
         self.env=patch.dict(os.environ,{"TATER_BLUETOOTH_STATE_PATH":str(Path(self.temp.name)/"bonds.json")})
         self.env.start();self.addCleanup(self.env.stop)
-        bt._observations.clear();bt._scan_until.clear();bt._status.clear();bt._bonds=None
+        bt._observations.clear();bt._scan_until.clear();bt._status.clear();bt._continuous.clear();bt._bonds=None
         self.clients={"native:one":{"connected":True,"name":"Kitchen","capabilities":{"ble_gatt":True,"ble_on_demand":True}},"native:old":{"connected":True,"capabilities":{"ble_gatt":True}}}
         self.status=patch.object(native_satellite,"status_snapshot_sync",return_value={"clients":self.clients});self.status.start();self.addCleanup(self.status.stop)
         self.sender=AsyncMock(return_value={"ok":True})
         self.send=patch.object(native_satellite,"send_request",self.sender);self.send.start();self.addCleanup(self.send.stop)
     def advert(self):
         return {"adverts":[{"address":"AA:BB:CC:DD:EE:FF","rssi":-40,"address_type":1,"data":"0201061107fdea73e2ca5da89f1f46a81518b2a16b","name":"Meshtastic radio"}]}
+
+    async def test_continuous_opt_in_accepts_packets_without_restoring_room_history(self):
+        bt.configure("native:one", True)
+        bt.ingest_advertisements("native:one", self.advert())
+        snapshot = bt.snapshot()
+        self.assertEqual(len(snapshot["devices"]), 1)
+        self.assertTrue(snapshot["scanners"][0]["continuous"])
+        self.assertNotIn("history", snapshot)
+        self.assertNotIn("location_room", snapshot["devices"][0])
+        bt.configure("native:one", False)
+        self.assertEqual(bt.ingest_advertisements("native:one", self.advert())["observations"], 0)
+        bt.configure("native:one", True)
+        bt.disconnected("native:one")
+        self.assertEqual(bt.ingest_advertisements("native:one", self.advert())["observations"], 0)
     async def test_reading_workspace_never_starts_bluetooth(self):
         for _ in range(3): self.assertFalse(bt.snapshot()["scanning"])
         self.sender.assert_not_awaited()

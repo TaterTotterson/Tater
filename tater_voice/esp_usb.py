@@ -24,6 +24,7 @@ _FALLBACK_PORT_PATTERNS = (
 )
 APP_PARTITION_SIZE = 0x300000
 _APP_PARTITION_OFFSETS_BY_FLASH_SIZE = {
+    "4mb": ("0x10000", "0x1d0000"),
     "8mb": ("0x20000", "0x320000"),
     "16mb": ("0x20000", "0x320000", "0x620000"),
 }
@@ -148,6 +149,11 @@ def app_partition_offsets(flash_size: str) -> List[str]:
     return list(offsets)
 
 
+def app_partition_size(flash_size: str) -> int:
+    app_partition_offsets(flash_size)  # require a known partition layout
+    return 0x1C0000 if _text(flash_size).lower() == "4mb" else APP_PARTITION_SIZE
+
+
 def flash_command(
     port: str,
     image_path: Path,
@@ -155,6 +161,7 @@ def flash_command(
     flash_size: str = "16MB",
     flash_mode: str = "dio",
     flash_freq: str = "40m",
+    chip_family: str = "",
     baud: int = 921600,
     python_executable: Optional[str] = None,
     flash_kind: str = "factory",
@@ -174,17 +181,22 @@ def flash_command(
         raise FileNotFoundError(f"ESP {kind} image not found: {image}")
     if not python_path.is_file():
         raise FileNotFoundError(f"Tater Python runtime not found: {python_path}")
-    if kind == "ota" and image.stat().st_size > APP_PARTITION_SIZE:
+    slot_size = app_partition_size(flash_size) if kind == "ota" else APP_PARTITION_SIZE
+    if kind == "ota" and image.stat().st_size > slot_size:
         raise ValueError(
-            f"ESP OTA image is too large for the app partition: {image.stat().st_size} > {APP_PARTITION_SIZE}."
+            f"ESP OTA image is too large for the app partition: {image.stat().st_size} > {slot_size}."
         )
+    family = _text(chip_family).upper() or ("ESP32" if _text(flash_size).lower() == "4mb" else "ESP32-S3")
+    chips = {"ESP32": "esp32", "ESP32-S3": "esp32s3"}
+    if family not in chips:
+        raise ValueError(f"Unsupported ESP chip family: {chip_family!r}")
     command = [
         str(python_path),
         "-u",
         "-m",
         "esptool",
         "--chip",
-        "esp32s3",
+        chips[family],
         "--port",
         port_token,
         "--baud",

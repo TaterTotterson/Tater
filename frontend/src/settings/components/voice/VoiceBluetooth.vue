@@ -14,6 +14,7 @@ let disposed = false;
 const scanners = computed<JsonRow[]>(() => data.value.scanners || []);
 const devices = computed<JsonRow[]>(() => data.value.devices || []);
 const paired = computed<JsonRow[]>(() => data.value.paired || []);
+const listening = computed(() => scanners.value.some(row => row.continuous));
 const available = computed(() => scanners.value.some(row => row.on_demand));
 async function refresh() {
   try { const next = await getJson<JsonRow>(props.endpoint); if (!disposed) data.value = next; }
@@ -35,8 +36,8 @@ onBeforeUnmount(() => { disposed = true; window.clearInterval(timer); });
 <template>
   <section class="tm-stack bluetooth-workspace">
     <section class="tm-form-card bluetooth-intro">
-      <div><span class="tv-eyebrow">Satellite Bluetooth proxy</span><h2>Connect a device through your satellite</h2><p>Bluetooth sleeps when unused. Discovery stops automatically; devices such as Meshtastic stay connected while an app needs them.</p></div>
-      <span class="bluetooth-state">{{ data.scanning ? "Discovering devices" : "Ready when needed" }}</span>
+      <div><span class="tv-eyebrow">Satellite Bluetooth proxy</span><h2>Connect a device through your satellite</h2><p>Bluetooth sleeps when unused unless continuous scanning is enabled in satellite settings. Devices such as Meshtastic stay connected while an app needs them.</p></div>
+      <span class="bluetooth-state">{{ data.scanning ? "Discovering devices" : listening ? "Continuous listening enabled" : "Ready when needed" }}</span>
     </section>
     <div v-if="error" class="tv-notice error" role="alert">{{ error }}</div>
     <section class="tm-form-card">
@@ -47,7 +48,7 @@ onBeforeUnmount(() => { disposed = true; window.clearInterval(timer); });
         <button v-if="data.scanning" class="tv-button" :disabled="busy" @click="action('stop', { selector: selected })">Stop scan</button>
       </div>
       <p v-if="!available" class="tv-notice">Connect a satellite with updated Bluetooth proxy firmware to discover and pair devices.</p>
-      <div class="bluetooth-proxies"><span v-for="scanner in scanners" :key="scanner.selector" class="bluetooth-chip"><b>{{ scanner.name }}</b> · {{ scanner.scanning ? `Scanning · ${scanner.remaining_s}s` : scanner.addrs?.length ? `${scanner.addrs.length} connected` : scanner.on_demand ? "Bluetooth idle" : "Update firmware" }}</span></div>
+      <div class="bluetooth-proxies"><span v-for="scanner in scanners" :key="scanner.selector" class="bluetooth-chip"><b>{{ scanner.name }}</b> · {{ scanner.scanning ? `Scanning · ${scanner.remaining_s}s` : scanner.continuous ? "Continuous listening enabled" : scanner.addrs?.length ? `${scanner.addrs.length} connected` : scanner.on_demand ? "Bluetooth idle" : "Update firmware" }}</span></div>
       <div v-if="devices.length" class="bluetooth-grid">
         <article v-for="device in devices" :key="device.address" class="bluetooth-device">
           <div><h3>{{ device.advertised_name || "Bluetooth device" }}</h3><small>{{ device.address }} · {{ device.rssi }} dBm</small><p>Via {{ device.device_name }}</p></div>

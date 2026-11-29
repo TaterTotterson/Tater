@@ -1,4 +1,4 @@
-"""Bounded Bluetooth discovery and saved proxy bonds; no room presence tracking."""
+"""Bluetooth discovery and opt-in advertisements; no room presence tracking."""
 from __future__ import annotations
 
 import asyncio
@@ -18,8 +18,18 @@ _lock = threading.RLock()
 _observations: dict[tuple[str, str], dict[str, Any]] = {}
 _scan_until: dict[str, float] = {}
 _status: dict[str, dict[str, Any]] = {}
+_continuous: set[str] = set()
 _bonds: dict[str, dict[str, Any]] | None = None
 MAX_OBSERVATIONS = 500
+
+
+def configure(selector: str, enabled: bool) -> None:
+    """Cache the capability-gated setting sent by the controller, off by default."""
+    with _lock:
+        if enabled:
+            _continuous.add(selector)
+        else:
+            _continuous.discard(selector)
 
 
 def address(value: Any) -> str:
@@ -89,8 +99,7 @@ def ingest_advertisements(selector: str, payload: dict[str, Any], *, metadata: d
     now = time.time()
     metadata = metadata or {}
     with _lock:
-        # Old firmware must not silently keep the removed presence service alive.
-        if _scan_until.get(selector, 0) <= now:
+        if selector not in _continuous and _scan_until.get(selector, 0) <= now:
             return {"scanning": False, "observations": 0}
         adverts = payload.get("adverts")
         if not isinstance(adverts, list):
@@ -140,6 +149,7 @@ def disconnected(selector: str) -> None:
     with _lock:
         _scan_until.pop(selector, None)
         _status.pop(selector, None)
+        _continuous.discard(selector)
 
 
 def snapshot(*, selector: str = "", max_age_s: float = 60, include_observations: bool = True, limit: int = 500, **_unused: Any) -> dict[str, Any]:
@@ -159,6 +169,7 @@ def snapshot(*, selector: str = "", max_age_s: float = 60, include_observations:
             if caps.get("ble_gatt") and client.get("connected") and (not selector or key == selector):
                 scanners.append({"selector": key, "name": client.get("name") or client.get("device_name") or key,
                                  "on_demand": bool(caps.get("ble_on_demand")),
+                                 "continuous": key in _continuous,
                                  **_status.get(key, {}), "scanning": _scan_until.get(key, 0) > now,
                                  "remaining_s": max(0, int(_scan_until.get(key, 0) - now))})
         return {"scanners": scanners, "devices": list(devices.values())[:limit],

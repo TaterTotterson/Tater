@@ -13,6 +13,14 @@
 
 ---
 
+Continuous Bluetooth scanning is **off by default**. In Tater's global satellite
+settings or the Home Assistant bridge's Voice Defaults, enable **Continuous
+Bluetooth scanning** to receive ongoing BLE sensor broadcasts. Each capable
+satellite can choose **Use global setting**, **On**, or **Off**. Scanning pauses
+during voice activity. Turning it off preserves active GATT connections and
+manual discovery. This does not restore Tater room presence or movement tracking;
+HA integrations can consume the forwarded advertisements independently.
+
 ## Little Spud Companion App
 
 Little Spud connects to your Tater Spud Hub for chat, TTS, STT, and notifications from your iOS or Android device.
@@ -375,3 +383,8 @@ runs STT when that selected range arrives, then relays the trainer interval
 only after the idle-only END. Atom/TWA1, native ESP32-S3/TWA2, and legacy TWV1
 remain supported. Existing AEC, Sendspin and command boundary behavior stays
 on the satellite; no new setup toggle is needed for timestamp anchoring.
+
+The firmware catalog also recognizes the original M5Stack Atom Echo
+(`atom_echo` / `atom-echo`) for native OTA, using its board-specific release
+image. Atom USB recovery selects ESP32 and the two smaller 4 MB-layout app
+slots; Atom EchoS3R does not match this firmware family.

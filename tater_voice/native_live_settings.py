@@ -36,6 +36,8 @@ EQ_PRESETS = {
 }
 
 DEFAULTS: Dict[str, Any] = {
+    "ble_continuous_scan": False,
+    "ble_continuous_scan_mode": "inherit",
     "activation_mode": "both",
     "wake_engine": "micro_wake_word",
     "wake_mww_enabled": True,
@@ -144,6 +146,7 @@ DEFAULTS: Dict[str, Any] = {
 }
 FIRMWARE_SETTING_KEYS = (
     "activation_mode",
+    "ble_continuous_scan",
     "wake_engine",
     "wake_mww_enabled",
     "wake_oww_enabled",
@@ -271,6 +274,7 @@ DISPLAY_WALLPAPER_INTERVAL_VALUES = {
     for row in DISPLAY_WALLPAPER_INTERVALS
 }
 GLOBAL_SATELLITE_CONTROL_KEYS = (
+    "ble_continuous_scan",
     "wake_engine",
     "wake_mww_enabled",
     "wake_oww_enabled",
@@ -345,6 +349,9 @@ GLOBAL_SATELLITE_PERSISTED_KEYS = (
     | GLOBAL_WAKE_TUNING_KEYS
     | LEGACY_DEVICE_WAKE_OVERRIDE_KEYS
 )
+# Bluetooth has a global default and an explicit per-satellite mode, so device
+# saves must not erase that mode with the globally owned voice controls.
+GLOBAL_SATELLITE_PERSISTED_KEYS.discard("ble_continuous_scan")
 WAKE_FAMILY_PERSISTED_KEYS = {
     "wake_engine",
     "wake_detector_mode",
@@ -2299,6 +2306,9 @@ def normalize_settings(values: Dict[str, Any], *, base: Dict[str, Any] | None = 
             minimum=100,
             maximum=2000,
         ),
+        "ble_continuous_scan": _as_bool(source.get("ble_continuous_scan"), False),
+        "ble_continuous_scan_mode": _lower(source.get("ble_continuous_scan_mode"))
+        if _lower(source.get("ble_continuous_scan_mode")) in {"inherit", "on", "off"} else "inherit",
         "wake_sound_enabled": _as_bool(source.get("wake_sound_enabled"), bool(DEFAULTS["wake_sound_enabled"])),
         "wake_sound": wake_sound,
         "wake_sound_url": wake_sound_url,
@@ -2428,6 +2438,10 @@ def settings_snapshot(selector: Any = "", *, board: Any = "") -> Dict[str, Any]:
             if key not in GLOBAL_SATELLITE_PERSISTED_KEYS
         }
         current = normalize_settings(device_raw, base=global_settings)
+        mode = current["ble_continuous_scan_mode"]
+        current["ble_continuous_scan"] = (
+            global_settings["ble_continuous_scan"] if mode == "inherit" else mode == "on"
+        )
         if _board_is_echo_screen(board):
             for key, value in _ECHO_SCREEN_DEFAULTS.items():
                 if key not in device_raw:
@@ -2586,6 +2600,8 @@ def firmware_settings_snapshot(
     # Some firmware fields (notably the projected NWW model source) are
     # derived below rather than persisted in the shared settings document.
     output = {key: current[key] for key in FIRMWARE_SETTING_KEYS if key in current}
+    if (capabilities or {}).get("ble_continuous_scan") is not True:
+        output.pop("ble_continuous_scan", None)
     if (capabilities or {}).get("wake_audio_streaming_version") == 1:
         output["wake_audio_streaming"] = True
         # Atom needs its full bounded history tail for reliable phrase STT.
@@ -3957,6 +3973,25 @@ def settings_fields(
             for field in fields
             if _text(field.get("key")) not in {"ssh_section", "ssh_enabled", "ssh_login", "ssh_password"}
         ]
+    description = (
+        "Continuously listen for Bluetooth devices and sensor updates. "
+        "Pauses during voice activity and may affect voice response performance."
+    )
+    if not token:
+        fields.append({
+            "key": "ble_continuous_scan", "label": "Continuous Bluetooth scanning", "type": "checkbox",
+            "value": current["ble_continuous_scan"], "default": False, "description": description,
+        })
+    elif (capabilities or {}).get("ble_continuous_scan") is True:
+        fields.extend([
+            {"key": "bluetooth_section", "label": "Bluetooth", "type": "section"},
+            {"key": "ble_continuous_scan_mode", "label": "Continuous Bluetooth scanning", "type": "select",
+             "value": current["ble_continuous_scan_mode"], "default": "inherit", "description": description,
+             "options": [
+                 {"value": "inherit", "label": "Use global setting"},
+                 {"value": "on", "label": "On"}, {"value": "off", "label": "Off"},
+             ]},
+        ])
     return fields
 
 
@@ -4080,6 +4115,10 @@ def global_voice_runtime_settings_sections() -> List[Dict[str, Any]]:
                 "",
                 ("wake_sound_enabled", "wake_sound", "wake_sound_url", "continued_chat", "barge_in_enabled"),
             ),
+            (
+                "Bluetooth", "Off by default. Satellites can override this setting individually.",
+                ("ble_continuous_scan",),
+            ),
         ]
     )
 
@@ -4107,6 +4146,10 @@ def global_settings_sections() -> List[Dict[str, Any]]:
                 "Wake Sound & Conversation",
                 "",
                 ("wake_sound_enabled", "wake_sound", "wake_sound_url", "continued_chat", "barge_in_enabled"),
+            ),
+            (
+                "Bluetooth", "Off by default. Satellites can override this setting individually.",
+                ("ble_continuous_scan",),
             ),
         ]
     )
@@ -4309,7 +4352,10 @@ def save_wake_verifier_timings(values: Dict[str, Any]) -> Dict[str, Any]:
 def save_settings(values: Dict[str, Any], *, selector: Any = "", board: Any = "") -> Dict[str, Any]:
     token = _selector_token(selector)
     incoming = dict(values or {})
+    if token and "ble_continuous_scan" in incoming and "ble_continuous_scan_mode" not in incoming:
+        incoming["ble_continuous_scan_mode"] = "on" if _as_bool(incoming["ble_continuous_scan"], False) else "off"
     if not token:
+        incoming.pop("ble_continuous_scan_mode", None)
         incoming.pop("screen_text_style", None)
         for key in DEVICE_ACTIVATION_KEYS:
             incoming.pop(key, None)
@@ -4391,6 +4437,11 @@ def save_settings(values: Dict[str, Any], *, selector: Any = "", board: Any = ""
         if same_bands and same_boost:
             incoming["eq_preset"] = current["eq_preset"]
     normalized = normalize_settings(incoming, base={**current_base, **profile, **oww_profile})
+    if token:
+        mode = normalized["ble_continuous_scan_mode"]
+        normalized["ble_continuous_scan"] = (
+            _as_bool(global_raw.get("ble_continuous_scan"), False) if mode == "inherit" else mode == "on"
+        )
     changed = [key for key, value in normalized.items() if current.get(key) != value]
     if token:
         changed.extend(sorted(key for key in DEVICE_ACTIVATION_KEYS
@@ -4404,6 +4455,7 @@ def save_settings(values: Dict[str, Any], *, selector: Any = "", board: Any = ""
             for key, value in normalized.items()
             if key not in GLOBAL_SATELLITE_PERSISTED_KEYS
         }
+        persisted.pop("ble_continuous_scan", None)
         try:
             redis_client.hdel(settings_hash_key(token), *sorted(GLOBAL_SATELLITE_PERSISTED_KEYS))
         except Exception:

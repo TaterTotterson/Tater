@@ -1,6 +1,6 @@
 # Satellite Bluetooth discovery and proxy
 
-Bluetooth stays off when unused. Open Settings → Satellites → Bluetooth, select
+Bluetooth stays off when unused unless continuous scanning is enabled. Open Settings → Satellites → Bluetooth, select
 an updated satellite, and choose **Scan for devices**. Discovery lasts 15 seconds
 in the UI, pauses during voice activity, and stops automatically. Stop ends
 discovery without disconnecting a device already in use. An active connection,
@@ -12,8 +12,14 @@ GATT protocol. Firmware must advertise `ble_gatt` and `ble_on_demand`. Old firmw
 must be updated to stop its previous automatic presence scanning. Linux hosts
 need a BlueZ adapter and system D-Bus access; ThirdReality includes these in its
 system image. The proxy is for BLE GATT peripherals, not Bluetooth speaker audio.
-Broadcast-only sensors require ongoing listening and are not continuously
-monitored by this on-demand feature.
+Continuous Bluetooth scanning is **off by default**. In Tater's global satellite
+settings or the Home Assistant bridge's Voice Defaults, enable **Continuous
+Bluetooth scanning** to receive ongoing BLE sensor broadcasts. Each capable
+satellite can choose **Use global setting**, **On**, or **Off**. Scanning pauses
+during voice activity. Turning it off preserves active GATT connections and
+manual discovery. This does not restore Tater room presence or movement tracking;
+HA integrations can consume the forwarded advertisements independently.
+
 
 ## HTTP API
 
@@ -61,5 +67,19 @@ Controller disconnection ends discovery and tears down that controller's links.
 `ble.advertisements` batches contain raw hexadecimal AD `data` on Native/Echo.
 BlueZ can instead supply decoded `name`, `service_uuids`, `manufacturer_data`
 (company ID to hexadecimal bytes), and `service_data` (UUID to hexadecimal bytes),
-plus `address`, `address_type`, and `rssi`. Controllers only accept advertisements
-inside an explicitly requested discovery window.
+plus `address`, `address_type`, and `rssi`. Controllers accept advertisements during an explicitly requested discovery
+window or while continuous scanning is opted in.
+
+## Continuous scanning settings
+
+Capable firmware advertises `ble_continuous_scan: true` and
+`ble_continuous_scan_version: 1`. Controllers send a boolean
+`ble_continuous_scan` in the ordinary `settings` payload. False is the default;
+old controllers and unsupported firmware keep on-demand behavior. Settings are
+reapplied after reconnect; disconnect ends discovery and continuous listening.
+
+Tater stores the global `ble_continuous_scan` default. Each device's
+`ble_continuous_scan_mode` is `inherit`, `on`, or `off`; only the resolved boolean
+is sent to firmware. The HA bridge uses the same settings and gates forwarding
+on both the firmware capability and the resolved preference. Stop scan ends the
+manual discovery window; use the setting to disable continuous listening.

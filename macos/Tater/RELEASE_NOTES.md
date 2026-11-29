@@ -1,15 +1,11 @@
-# Tater v3.0.13
+# Tater v3.0.14
 
 ## What's Changed
 
-- **Shared satellite wake recordings:** Negotiate TWA1/TWA2/TWA3 recordings with compatible Atom, native ESP32-S3, Echo and Linux satellites. Run STT as soon as the configured verification range arrives, then relay optional trainer audio from bounded background chunks. Preserve explicit verification/trainer offsets, cancel stale recordings on reconnect, and retain legacy transport compatibility.
-- **Original Atom Echo controls:** Add live per-device Wake word, Push-to-talk, and combined activation modes. Adopt firmware setup choices until an explicit controller preference is saved, and support the Atom's bounded 1.5-second verification/capture transport.
-- **Paired phone settings:** Add person selection during phone pairing and explicit per-phone settings access. Expose supported room/satellite controls, model browsing/downloads, model-role settings and voice samples through scoped mobile APIs. Keep URLs, maintenance controls and private configuration out of the phone projections.
-- **Reusable voice sample library:** Preserve uploads for response and announcement profiles instead of replacing the last sample. Preview, select and remove individual samples, retain their transcripts, and switch a recording and its transcript atomically. Normalize bounded phone uploads to a portable WAV and preserve existing configured recordings.
-- **Better local model selection:** Inventory installed GGUF files across cached Hugging Face revisions, match MTP/DFlash/DSpark drafts to the selected model family, and reuse installed draft files. Keep draft and decision-only models out of ordinary chat/media choices, and avoid applying a draft to unrelated Vision or Hydra models.
-- **Home controls and summaries:** Add RGB color and tunable-white controls where supported, clamp white temperature to each light's range, and refresh cached light color/state after successful actions. Add a cached Weather/Awareness home brief for Little Spud without exposing personal outlook, calendar data or provider logs.
-- **Shared appearance and cleaner settings:** Save theme choices immediately across Tater and paired phones, retain error recovery, and refresh model/voice controls, settings navigation and the light-theme logo layout.
+- **Optional continuous Bluetooth scanning:** Add an off-by-default global satellite setting and per-satellite Use global / On / Off overrides. Updated firmware keeps forwarding BLE sensor advertisements while idle and pauses scanning during voice activity. Preserve manual discovery, GATT connections and bonds; room presence and movement tracking remain removed.
+- **Original Atom Echo firmware updates:** Recognize the original M5Stack Atom Echo for native OTA and USB recovery. Select ESP32, its 4 MB layout and smaller application slots, enforce image size limits, and keep Atom EchoS3R separate.
+- **Bluetooth status:** Show continuous listening in the satellite Bluetooth workspace and accept background advertisements only from opted-in, capable satellites. Restore the preference after reconnect without enabling older firmware's automatic scanning.
 
-New wake streaming and Atom controls activate with compatible updated satellite firmware. Existing firmware retains its supported verification and capture paths.
+Install matching updated satellite firmware to use continuous scanning. It stays off until enabled and may affect voice response performance. Physical Bluetooth coverage, voice-latency and Atom OTA testing remain pending.
 
-**Full Changelog**: [v3.0.12...v3.0.13](https://github.com/TaterTotterson/Tater/compare/v3.0.12...v3.0.13)
+**Full Changelog**: [v3.0.13...v3.0.14](https://github.com/TaterTotterson/Tater/compare/v3.0.13...v3.0.14)

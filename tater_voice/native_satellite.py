@@ -5106,6 +5106,9 @@ async def push_live_settings(selector: str = "") -> Dict[str, Any]:
                 ),
             )
             _queue_command(queue, queued)
+            from . import native_bluetooth
+
+            native_bluetooth.configure(str(target_selector), queued["payload"].get("ble_continuous_scan") is True)
             pushed.append(str(target_selector))
     settings = _live_settings_payload(
         token,
@@ -5986,6 +5989,9 @@ async def handle_websocket(websocket: WebSocket) -> None:
             capabilities=_capabilities(payload),
         )
         await send_json(_envelope("settings", initial_firmware_settings))
+        from . import native_bluetooth
+
+        native_bluetooth.configure(selector, initial_firmware_settings.get("ble_continuous_scan") is True)
 
         async def refresh_timezone_settings() -> None:
             previous_offset = _as_int(initial_firmware_settings.get("utc_offset_seconds"), 0)
@@ -6000,6 +6006,7 @@ async def handle_websocket(websocket: WebSocket) -> None:
                 if current_offset == previous_offset:
                     continue
                 await send_json(_envelope("settings", refreshed))
+                native_bluetooth.configure(selector, refreshed.get("ble_continuous_scan") is True)
                 previous_offset = current_offset
 
         timezone_settings_sender = asyncio.create_task(refresh_timezone_settings())

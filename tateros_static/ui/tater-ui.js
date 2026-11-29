@@ -25277,8 +25277,8 @@ var lq = { class: "tm-stack tvoice-firmware" }, uq = {
 	props: { endpoint: {} },
 	emits: ["notify"],
 	setup(e, { emit: t }) {
-		let n = e, r = t, i = /* @__PURE__ */ H({}), a = /* @__PURE__ */ H(!1), o = /* @__PURE__ */ H(""), s = /* @__PURE__ */ H(""), c = /* @__PURE__ */ H({}), l, u = !1, d = Q(() => i.value.scanners || []), f = Q(() => i.value.devices || []), p = Q(() => i.value.paired || []), m = Q(() => d.value.some((e) => e.on_demand));
-		async function h() {
+		let n = e, r = t, i = /* @__PURE__ */ H({}), a = /* @__PURE__ */ H(!1), o = /* @__PURE__ */ H(""), s = /* @__PURE__ */ H(""), c = /* @__PURE__ */ H({}), l, u = !1, d = Q(() => i.value.scanners || []), f = Q(() => i.value.devices || []), p = Q(() => i.value.paired || []), m = Q(() => d.value.some((e) => e.continuous)), h = Q(() => d.value.some((e) => e.on_demand));
+		async function g() {
 			try {
 				let e = await Is(n.endpoint);
 				u || (i.value = e);
@@ -25286,11 +25286,11 @@ var lq = { class: "tm-stack tvoice-firmware" }, uq = {
 				u || (o.value = e instanceof Error ? e.message : "Bluetooth is unavailable.");
 			}
 		}
-		async function g(e, t = {}) {
+		async function _(e, t = {}) {
 			if (!a.value) {
 				a.value = !0, o.value = "";
 				try {
-					await Ls(`${n.endpoint}/${e}`, t), e === "pair" && (c.value[String(t.address)] = "", r("notify", "Paired. The bond is saved on the satellite.")), await h();
+					await Ls(`${n.endpoint}/${e}`, t), e === "pair" && (c.value[String(t.address)] = "", r("notify", "Paired. The bond is saved on the satellite.")), await g();
 				} catch (e) {
 					o.value = e instanceof Error ? e.message : "Bluetooth request failed.";
 				} finally {
@@ -25299,8 +25299,8 @@ var lq = { class: "tm-stack tvoice-firmware" }, uq = {
 			}
 		}
 		return Mr(() => {
-			h(), l = window.setInterval(() => {
-				!a.value && document.visibilityState === "visible" && h();
+			g(), l = window.setInterval(() => {
+				!a.value && document.visibilityState === "visible" && g();
 			}, 2e3);
 		}), Fr(() => {
 			u = !0, window.clearInterval(l);
@@ -25308,8 +25308,8 @@ var lq = { class: "tm-stack tvoice-firmware" }, uq = {
 			J("section", GJ, [t[3] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Satellite Bluetooth proxy"),
 				J("h2", null, "Connect a device through your satellite"),
-				J("p", null, "Bluetooth sleeps when unused. Discovery stops automatically; devices such as Meshtastic stay connected while an app needs them.")
-			], -1), J("span", KJ, B(i.value.scanning ? "Discovering devices" : "Ready when needed"), 1)]),
+				J("p", null, "Bluetooth sleeps when unused unless continuous scanning is enabled in satellite settings. Devices such as Meshtastic stay connected while an app needs them.")
+			], -1), J("span", KJ, B(i.value.scanning ? "Discovering devices" : m.value ? "Continuous listening enabled" : "Ready when needed"), 1)]),
 			o.value ? (K(), q("div", qJ, B(o.value), 1)) : Z("", !0),
 			J("section", JJ, [
 				t[7] ||= J("div", { class: "bluetooth-heading" }, [J("div", null, [
@@ -25325,8 +25325,8 @@ var lq = { class: "tm-stack tvoice-firmware" }, uq = {
 					}, B(e.name) + B(e.on_demand ? "" : " · firmware update needed"), 9, XJ))), 128))], 512), [[_s, s.value]])]),
 					J("button", {
 						class: "tv-button primary",
-						disabled: a.value || !m.value,
-						onClick: t[1] ||= (e) => g("scan", {
+						disabled: a.value || !h.value,
+						onClick: t[1] ||= (e) => _("scan", {
 							selector: s.value,
 							duration_s: 15
 						})
@@ -25335,14 +25335,14 @@ var lq = { class: "tm-stack tvoice-firmware" }, uq = {
 						key: 0,
 						class: "tv-button",
 						disabled: a.value,
-						onClick: t[2] ||= (e) => g("stop", { selector: s.value })
+						onClick: t[2] ||= (e) => _("stop", { selector: s.value })
 					}, "Stop scan", 8, QJ)) : Z("", !0)
 				]),
-				m.value ? Z("", !0) : (K(), q("p", $J, "Connect a satellite with updated Bluetooth proxy firmware to discover and pair devices.")),
+				h.value ? Z("", !0) : (K(), q("p", $J, "Connect a satellite with updated Bluetooth proxy firmware to discover and pair devices.")),
 				J("div", eY, [(K(!0), q(G, null, W(d.value, (e) => (K(), q("span", {
 					key: e.selector,
 					class: "bluetooth-chip"
-				}, [J("b", null, B(e.name), 1), X(" · " + B(e.scanning ? `Scanning · ${e.remaining_s}s` : e.addrs?.length ? `${e.addrs.length} connected` : e.on_demand ? "Bluetooth idle" : "Update firmware"), 1)]))), 128))]),
+				}, [J("b", null, B(e.name), 1), X(" · " + B(e.scanning ? `Scanning · ${e.remaining_s}s` : e.continuous ? "Continuous listening enabled" : e.addrs?.length ? `${e.addrs.length} connected` : e.on_demand ? "Bluetooth idle" : "Update firmware"), 1)]))), 128))]),
 				f.value.length ? (K(), q("div", tY, [(K(!0), q(G, null, W(f.value, (e) => (K(), q("article", {
 					key: e.address,
 					class: "bluetooth-device"
@@ -25363,7 +25363,7 @@ var lq = { class: "tm-stack tvoice-firmware" }, uq = {
 					J("button", {
 						class: "tv-button",
 						disabled: a.value || !/^\d{6}$/.test(c.value[e.address] || ""),
-						onClick: (t) => g("pair", {
+						onClick: (t) => _("pair", {
 							selector: e.selector,
 							address: e.address,
 							pin: c.value[e.address]
@@ -25385,7 +25385,7 @@ var lq = { class: "tm-stack tvoice-firmware" }, uq = {
 				]), J("button", {
 					class: "tv-button",
 					disabled: a.value,
-					onClick: (t) => g("unpair", {
+					onClick: (t) => _("unpair", {
 						selector: e.selector,
 						address: e.address
 					})
@@ -25393,7 +25393,7 @@ var lq = { class: "tm-stack tvoice-firmware" }, uq = {
 			])
 		]));
 	}
-}), [["__scopeId", "data-v-12d6e4c0"]]), uY = [
+}), [["__scopeId", "data-v-f0f5ff78"]]), uY = [
 	{
 		id: "room",
 		label: "Room & audio"

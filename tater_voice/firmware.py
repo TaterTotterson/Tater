@@ -227,6 +227,7 @@ _NATIVE_FIRMWARE_MANIFEST_TO_TEMPLATE_KEY = {
     for template_key, manifest_key in _NATIVE_FIRMWARE_TEMPLATE_TO_MANIFEST_KEY.items()
 }
 _NATIVE_FIRMWARE_TEMPLATE_KEYS = {
+    "atom_echo",
     "biscuit",
     "checkers",
     "cronos",
@@ -447,6 +448,12 @@ _TEMPLATE_SPECS: tuple[Dict[str, Any], ...] = (
             "thirdreality s420",
             "third reality s420",
         },
+    },
+    {
+        "key": "atom_echo",
+        "label": "M5Stack Atom Echo",
+        # Exact hardware identities below avoid matching Atom EchoS3R.
+        "match_tokens": set(),
     },
     {
         "key": "voicepe",
@@ -2749,6 +2756,8 @@ def _save_display_sensor_profile(payload: Dict[str, Any]) -> Dict[str, Any]:
 def _template_key_from_hardware_identity(value: Any) -> str:
     token = _lower(value).replace("_", "-")
     compact = re.sub(r"[^a-z0-9]+", "", token)
+    if compact in {"atomecho", "m5stackatomecho"} or re.fullmatch(r"native-atom-echo-\d.*", token):
+        return "atom_echo"
     if token in {"rook", "echo-spot", "echo-spot-2017", "echo-spot-1st-gen"} or compact in {
         "rook",
         "echospot2017",
@@ -3611,12 +3620,6 @@ def _create_browser_flash_artifact(
     target_binary_path = artifact_dir / target_binary_name
     shutil.copy2(binary_path, target_binary_path)
     target_binary_size = int(target_binary_path.stat().st_size)
-    if kind == "ota" and target_binary_size > esp_usb.APP_PARTITION_SIZE:
-        shutil.rmtree(artifact_dir, ignore_errors=True)
-        raise RuntimeError(
-            f"The OTA image is too large for the ESP app partition: "
-            f"{target_binary_size} > {esp_usb.APP_PARTITION_SIZE}."
-        )
 
     template_ctx = context.get("template_ctx") if isinstance(context.get("template_ctx"), dict) else {}
     template_doc = template_ctx.get("template_doc") if isinstance(template_ctx.get("template_doc"), dict) else {}
@@ -3628,6 +3631,12 @@ def _create_browser_flash_artifact(
         or _text(esp32_block.get("flash_size"))
         or ("16MB" if native_firmware else "4MB")
     )
+    slot_size = esp_usb.app_partition_size(flash_size) if kind == "ota" else esp_usb.APP_PARTITION_SIZE
+    if kind == "ota" and target_binary_size > slot_size:
+        shutil.rmtree(artifact_dir, ignore_errors=True)
+        raise RuntimeError(f"The OTA image is too large for the ESP app partition: {target_binary_size} > {slot_size}.")
+    device = prebuilt.get("device") if isinstance(prebuilt.get("device"), dict) else {}
+    chip_family = _text(device.get("chip_family")) or ("ESP32" if _lower(context.get("template_key")) == "atom_echo" else "ESP32-S3")
     flash_addresses = [0]
     if kind == "ota":
         flash_addresses = [int(offset, 16) for offset in esp_usb.app_partition_offsets(flash_size)]
@@ -3644,6 +3653,7 @@ def _create_browser_flash_artifact(
         "flash_kind": kind,
         "preserves_settings": kind == "ota",
         "erase_all": kind == "factory",
+        "chip_family": chip_family,
         "flash_addresses": flash_addresses,
         "flash_size": flash_size,
         "flash_mode": _text(selected_artifact.get("flash_mode")) or _text(factory_artifact.get("flash_mode")) or "dio",
@@ -5762,6 +5772,7 @@ def _start_esp_usb_flash_session(
         flash_size=flash_size,
         flash_mode=flash_mode,
         flash_freq=flash_freq,
+        chip_family=_text((prebuilt.get("device") or {}).get("chip_family")),
         python_executable=_text(tool_info.get("python")),
         flash_kind=kind,
     )

@@ -108,7 +108,7 @@ class EspLocalUsbFlashTests(unittest.TestCase):
                 esp_usb.flash_command(
                     "/dev/cu.usbmodem7101",
                     image,
-                    flash_size="4MB",
+                    flash_size="2MB",
                     python_executable=str(python),
                     flash_kind="ota",
                 )
