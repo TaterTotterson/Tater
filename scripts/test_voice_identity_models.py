@@ -168,6 +168,179 @@ class EmotionTests(unittest.TestCase):
 
 
 class AudioAndSpeakerTests(unittest.TestCase):
+    def test_speaker_focus_defaults_require_enrollment_and_respect_saved_switches(self):
+        extractor = speaker_id.speaker_focus
+        settings = {"VOICE_SPEAKER_ID_ENABLED": True}
+        profiles = []
+        format = {"rate": 16000, "width": 2, "channels": 1}
+        with contextlib.ExitStack() as stack:
+            for method, result in (
+                ("_vp", VoicePipeline), ("_settings", settings), ("_all_speakers", profiles),
+                ("_pending_enrollment_state", {}), ("spud_link_should_use_hub", False),
+            ):
+                stack.enter_context(mock.patch.object(speaker_id, method, return_value=result))
+            model_installed = stack.enter_context(mock.patch.object(extractor, "model_installed", return_value=True))
+
+            def focus_settings():
+                return {row["key"]: row["value"] for row in speaker_id.settings_fields(profiles)}
+
+            self.assertTrue(focus_settings()[extractor.ENDPOINT_SETTING])
+            self.assertTrue(focus_settings()[extractor.EXTRACT_SETTING])
+            self.assertEqual(speaker_id.new_speaker_focus_turn("native:test", format), (None, "needs_enrollment"))
+            sample = {"embedding": [0.1] * 256}
+            profiles.append({"id": "target", "name": "Target", "samples": [sample]})
+            self.assertEqual(speaker_id.new_speaker_focus_turn("native:test", format), (None, "needs_enrollment"))
+            sample["focus_voiceprint"] = {"embedding": [0.7] * 256}
+
+            turn, reason = speaker_id.new_speaker_focus_turn("native:test", format)
+            self.assertEqual(reason, "")
+            self.assertTrue(turn.endpoint)
+            self.assertTrue(turn.extract)
+
+            settings[extractor.ENDPOINT_SETTING] = "false"
+            turn, reason = speaker_id.new_speaker_focus_turn("native:test", format)
+            self.assertEqual(reason, "")
+            self.assertFalse(focus_settings()[extractor.ENDPOINT_SETTING])
+            self.assertFalse(turn.endpoint)
+            self.assertTrue(turn.extract)
+            settings[extractor.EXTRACT_SETTING] = "false"
+            self.assertEqual(speaker_id.new_speaker_focus_turn("native:test", format), (None, ""))
+            self.assertFalse(focus_settings()[extractor.EXTRACT_SETTING])
+
+            settings.pop(extractor.EXTRACT_SETTING)
+            model_installed.return_value = False
+            self.assertEqual(speaker_id.new_speaker_focus_turn("native:test", format), (None, "model_missing"))
+            model_installed.return_value = True
+            settings["VOICE_SPEAKER_ID_ENABLED"] = "false"
+            self.assertEqual(speaker_id.new_speaker_focus_turn("native:test", format), (None, ""))
+
+    def test_speaker_focus_best_match_relaxes_the_cutoff_but_requires_evidence_and_top_rank(self):
+        from math import sqrt
+
+        extractor = speaker_id.speaker_focus
+        template = [0.0] * 256
+        target, another = template.copy(), template.copy()
+        target[0], another[1] = 1.0, 1.0
+        profiles = [
+            {"id": "target", "samples": [{"embedding": target, "focus_voiceprint": {"embedding": target}}]},
+            {"id": "another", "samples": [{"embedding": another}]},
+        ]
+        format = {"rate": 16000, "width": 2, "channels": 1}
+        settings = {
+            extractor.ENDPOINT_SETTING: True,
+            "VOICE_SPEAKER_ID_ENABLED": True,
+            "VOICE_SPEAKER_ID_MATCH_THRESHOLD": "0.80",
+            "VOICE_SPEAKER_ID_MATCH_MARGIN": "0.15",
+        }
+        query = template.copy()
+        with contextlib.ExitStack() as stack:
+            for method, result in (
+                ("_vp", VoicePipeline), ("_settings", settings), ("_all_speakers", profiles),
+                ("_pending_enrollment_state", {}), ("spud_link_should_use_hub", False),
+                ("_pcm_to_waveform", None),
+            ):
+                stack.enter_context(mock.patch.object(speaker_id, method, return_value=result))
+            stack.enter_context(mock.patch.object(extractor, "model_installed", return_value=True))
+            stack.enter_context(mock.patch.object(speaker_id, "_ENGINE", types.SimpleNamespace(
+                embed=lambda _: types.SimpleNamespace(tolist=lambda: list(query)),
+            )))
+
+            cases = (
+                (False, .56, .50, False),
+                (False, .81, .54, True),
+                (True, .56, .55, True),
+                (True, .54, .40, False),
+                (True, .56, .58, False),
+            )
+            for best_match, score, runner_up, expected in cases:
+                with self.subTest(best_match=best_match, score=score, runner_up=runner_up):
+                    settings["VOICE_SPEAKER_ID_BEST_MATCH"] = best_match
+                    query[:3] = [score, runner_up, sqrt(1.0 - score ** 2 - runner_up ** 2)]
+                    turn, reason = speaker_id.new_speaker_focus_turn("native:test", format)
+                    self.assertEqual(reason, "")
+                    self.assertEqual(turn.confirm_voice(b""), (expected, score))
+
+    def test_automatic_wake_match_uses_the_mode_cutoff_and_a_clear_lead(self):
+        from math import sqrt
+
+        extractor = speaker_id.speaker_focus
+        profiles = []
+        for index, name in enumerate(("A", "B", "No focus voiceprint")):
+            vector = [0.0] * 256
+            vector[index] = 1.0
+            sample = {"embedding": vector}
+            if index < 2:
+                sample["focus_voiceprint"] = {"embedding": vector}
+            profiles.append({"id": str(index), "name": name, "samples": [sample]})
+        settings = {extractor.ENDPOINT_SETTING: True, "VOICE_SPEAKER_ID_ENABLED": True}
+        format = {"rate": 16000, "width": 2, "channels": 1}
+        query = [0.0] * 256
+        with contextlib.ExitStack() as stack:
+            for method, result in (
+                ("_vp", VoicePipeline), ("_settings", settings), ("_all_speakers", profiles),
+                ("_pending_enrollment_state", {}), ("spud_link_should_use_hub", False),
+                ("_pcm_to_waveform", None),
+            ):
+                stack.enter_context(mock.patch.object(speaker_id, method, return_value=result))
+            stack.enter_context(mock.patch.object(extractor, "model_installed", return_value=True))
+            stack.enter_context(mock.patch.object(speaker_id, "_ENGINE", types.SimpleNamespace(
+                embed=lambda _: types.SimpleNamespace(tolist=lambda: list(query)),
+            )))
+
+            for best_match, scores, expected in (
+                (True, (.62, .50, .20), "0"),
+                (False, (.62, .50, .20), ""),
+                (True, (.50, .67, .25), "1"),
+                (True, (.62, .60, .20), ""),
+                (True, (.56, .38, .67), ""),
+            ):
+                with self.subTest(best_match=best_match, scores=scores):
+                    settings["VOICE_SPEAKER_ID_BEST_MATCH"] = best_match
+                    query[:4] = [*scores, sqrt(1.0 - sum(score ** 2 for score in scores))]
+                    turn, reason = speaker_id.new_speaker_focus_turn("native:test", format, wake_preroll_boundary=True)
+                    self.assertEqual(reason, "")
+                    self.assertEqual(turn.wake_match(b""), (expected, max(scores)))
+            turn, reason = speaker_id.new_speaker_focus_turn("native:test", format)
+            self.assertEqual(reason, "")
+            self.assertIsNone(turn.wake_match)
+            self.assertEqual(set(turn.voices), {"0", "1"})
+
+            settings[extractor.TARGET_SETTING] = "0"
+            turn, reason = speaker_id.new_speaker_focus_turn("native:test", format, wake_preroll_boundary=True)
+            self.assertEqual(reason, "")
+            self.assertIsNone(turn.wake_match)
+            self.assertEqual(turn.speaker_name, "A")
+
+    def test_enrollment_persists_an_optional_extractor_voiceprint_with_the_sample(self):
+        extractor = speaker_id.speaker_focus
+        voiceprint = {"revision": extractor.MODEL_REVISION, "embedding": [0.7] * 256, "floor": 42}
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            root = Path(directory)
+            path = root / "profiles-w2v-bert2.json"
+            stack.enter_context(mock.patch.object(speaker_id, "SPEAKER_ID_AGENT_LABS_ROOT", root))
+            stack.enter_context(mock.patch.object(speaker_id, "SPEAKER_ID_MODEL_ROOT", root / "models"))
+            stack.enter_context(mock.patch.object(speaker_id, "SPEAKER_ID_PROFILES_PATH", path))
+            stack.enter_context(mock.patch.object(speaker_id, "_vp", return_value=VoicePipeline))
+            stack.enter_context(mock.patch.object(speaker_id, "_enroll_min_speech_seconds", return_value=1))
+            metadata = speaker_id.speaker_embedding_model_metadata(dimensions=256)
+            stack.enter_context(mock.patch.object(speaker_id, "_routed_speaker_embedding",
+                                                   return_value=([0.1] * 256, metadata, {})))
+            stack.enter_context(mock.patch.object(extractor, "model_installed", return_value=True))
+            reference = stack.enter_context(mock.patch.object(extractor, "capture_voiceprint", return_value=voiceprint))
+            speaker_id._save_speakers([{"id": "profile", "name": "Speaker", "samples": [{"embedding": [0.1] * 256}]}])
+            before = speaker_id._all_speakers()[0]
+            self.assertFalse(speaker_id._focus_voiceprint(before))
+            result = speaker_id.add_enrollment_sample(
+                speaker_id="profile", audio_bytes=b"\x90\x03" * 32000,
+                audio_format={"rate": 16000, "width": 2, "channels": 1}, speech_s=2,
+            )
+            self.assertTrue(result["focus_voiceprint_saved"])
+            current = speaker_id._all_speakers()[0]
+            self.assertEqual(len(current["samples"]), 2)
+            self.assertEqual(speaker_id._focus_voiceprint(current), voiceprint)
+            self.assertNotIn("focus_voiceprint", current["samples"][0])
+            reference.assert_called_once()
+
     def test_stereo_48khz_audio_is_downmixed_and_resampled(self):
         import numpy as np
         pcm = np.tile(np.array([1000, -1000], dtype="<i2"), 48000).tobytes()

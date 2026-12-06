@@ -91,11 +91,40 @@ def _native_popup_fields_from_sections(sections: List[Dict[str, Any]]) -> List[D
     return fields
 
 
-def refresh_native_satellite_item(item: Dict[str, Any], runtime: Dict[str, Any]) -> Dict[str, Any]:
-    """Replace live details while keeping cached settings and discovery results."""
+def native_satellite_control_fields(
+    selector: str,
+    *,
+    board: str,
+    capabilities: Dict[str, Any],
+    host: str,
+) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    fields = native_live_settings.settings_fields(selector, board=board, capabilities=capabilities)
+    for field in fields:
+        if esphome_runtime.text(field.get("key")) == "ssh_login":
+            field["value"] = f"root@{host}" if host else "root@DEVICE_IP"
+    volume_field = next((field for field in fields if field.get("key") == "volume_percent"), None)
+    volume = {}
+    if volume_field:
+        volume = {
+            "value": int(round(_as_float(volume_field.get("value"), 80.0))),
+            "min": int(round(_as_float(volume_field.get("min"), 0.0))),
+            "max": int(round(_as_float(volume_field.get("max"), 100.0))),
+            "step": int(round(_as_float(volume_field.get("step"), 1.0))),
+            "action": "voice_native_satellite_settings_save",
+        }
+    return [field for field in fields if field.get("key") != "volume_percent"], volume
+
+
+def refresh_native_satellite_item(
+    item: Dict[str, Any],
+    runtime: Dict[str, Any],
+    *,
+    refresh_settings: bool = False,
+) -> Dict[str, Any]:
+    """Overlay live details, reusing cached settings on status-only reads."""
     live_sections = {
         section["title"]: section for section in runtime.get("native_detail_sections", [])
-        if isinstance(section, dict) and section.get("title") != "Settings"
+        if isinstance(section, dict) and (refresh_settings or section.get("title") != "Settings")
     }
     sections: List[Dict[str, Any]] = []
     for field in item.get("info_fields", []):
@@ -837,35 +866,9 @@ def satellite_item_forms(status: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "selector": selector,
                 "name": name,
             }
-            native_settings_fields = native_live_settings.settings_fields(
-                selector,
-                board=board,
-                capabilities=native_capabilities,
+            popup_fields, volume_control = native_satellite_control_fields(
+                selector, board=board, capabilities=native_capabilities, host=host,
             )
-            for field in native_settings_fields:
-                if esphome_runtime.text(field.get("key")) == "ssh_login":
-                    field["value"] = f"root@{host}" if host else "root@DEVICE_IP"
-            volume_field = next(
-                (
-                    field
-                    for field in native_settings_fields
-                    if esphome_runtime.text(field.get("key")) == "volume_percent"
-                ),
-                {},
-            )
-            if volume_field:
-                volume_control = {
-                    "value": int(round(_as_float(volume_field.get("value"), 80.0))),
-                    "min": int(round(_as_float(volume_field.get("min"), 0.0))),
-                    "max": int(round(_as_float(volume_field.get("max"), 100.0))),
-                    "step": int(round(_as_float(volume_field.get("step"), 1.0))),
-                    "action": "voice_native_satellite_settings_save",
-                }
-            popup_fields = [
-                field
-                for field in native_settings_fields
-                if esphome_runtime.text(field.get("key")) != "volume_percent"
-            ]
             settings_title = f"{name} Satellite Settings"
             settings_label = "Satellite Settings"
             settings_save_action = "voice_native_satellite_settings_save"

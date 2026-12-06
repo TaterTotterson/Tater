@@ -121,7 +121,10 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
         runtime_sections = native_live_settings.global_voice_runtime_settings_sections()
 
         self.assertEqual([section["label"] for section in model_sections], ["Wake Word", "Trainer Feedback"])
-        self.assertEqual([section["label"] for section in runtime_sections], ["Wake Sound & Conversation"])
+        self.assertEqual(
+            [section["label"] for section in runtime_sections],
+            ["Wake Sound & Conversation", "Bluetooth"],
+        )
 
         model_keys = {
             str(field.get("key") or "")
@@ -136,20 +139,23 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
         self.assertIn("wake_word", model_keys)
         self.assertIn("capture_wake_audio", model_keys)
         self.assertIn("continued_chat", runtime_keys)
+        self.assertIn("ble_continuous_scan", runtime_keys)
         self.assertTrue(model_keys.isdisjoint(runtime_keys))
 
-    def test_wake_verification_card_is_below_shared_wake_settings(self) -> None:
+    def test_on_device_verification_precedes_wake_settings_and_stt_verification(self) -> None:
         source = (REPO_ROOT / "frontend" / "src" / "settings" / "components" / "models" / "WakeWordModels.vue").read_text(encoding="utf-8")
         wake_group = '=== "wake_model_settings"'
         verifier_group = '=== "wake_verifier"'
         wake_fields = 'class="tm-form-card tm-wake-engine-card"'
-        verifier_fields = 'class="tm-form-card tm-wake-verifier-card"'
+        on_device_title = "<h3>On-device wake verification</h3>"
+        stt_verifier_title = "<h3>STT wake verification</h3>"
 
         self.assertIn(wake_group, source)
         self.assertNotIn('=== "mww_satellite_model_settings"', source)
         self.assertNotIn('=== "echo_satellite_model_settings"', source)
         self.assertIn(verifier_group, source)
-        self.assertLess(source.index(wake_fields), source.index(verifier_fields))
+        self.assertLess(source.index(on_device_title), source.index(wake_fields))
+        self.assertLess(source.index(wake_fields), source.index(stt_verifier_title))
         self.assertIn("tm-wake-verifier-threshold", source)
         self.assertIn("verifierThresholdPercent", source)
         self.assertIn("resetVerifierThreshold", source)
@@ -308,6 +314,18 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
                     },
                     "last_status": {
                         "wake_engine": {
+                            "room_verifier": {
+                                "mode": "observe",
+                                "ready": True,
+                                "observed": 11,
+                                "would_reject": 7,
+                                "skipped": 1,
+                                "failures": 0,
+                                "last_score": -2.31,
+                                "threshold": -1.628773,
+                                "last_ms": 312,
+                                "arena_bytes": 112476,
+                            },
                             "verifier": {
                                 "completed": 3,
                                 "rejections": 2,
@@ -326,6 +344,7 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
                 return_value="faster_whisper",
             ),
             mock.patch.object(home.esphome_runtime, "voice_metrics_snapshot", return_value={}),
+            mock.patch.object(home.esphome_runtime, "load_satellite_registry", return_value=[]),
         ):
             card = home._wake_verifier_item_form(native_status)
 
@@ -344,6 +363,23 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
         self.assertEqual(rows[0]["fail_open"], 1)
         self.assertEqual(rows[0]["stt_engine"], "faster_whisper")
         self.assertEqual(rows[0]["score"], "20% match · 85% required")
+        self.assertEqual(card["room_verifier"], [{
+            "selector": "native:test-sat",
+            "satellite": "Test Satellite",
+            "status": "Observe",
+            "mode": "observe",
+            "observed": 11,
+            "would_accept": 4,
+            "would_reject": 7,
+            "skipped": 1,
+            "failures": 0,
+            "arena_bytes": 112476,
+            "last_result": "Would reject",
+            "last_score": -2.31,
+            "threshold": -1.628773,
+            "last_ms": 312,
+        }])
+
 
     def test_result_card_prefers_persisted_wake_verifier_counters(self) -> None:
         native_status = {

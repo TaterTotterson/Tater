@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 from helpers import redis_client
 
 from . import wake_word_catalog
+from .wake_package_proxy import normalize_wake_json_url, wake_verifier_artifact
 
 SETTINGS_HASH_KEY = "voice_native_satellite_live_settings"
 DEVICE_SETTINGS_HASH_PREFIX = f"{SETTINGS_HASH_KEY}:device:"
@@ -299,6 +300,10 @@ GLOBAL_WAKE_PROFILE_KEYS = (
     "wake_profile_name",
     "wake_profile_source_url",
     "wake_profile_model_url",
+    "wake_profile_download_url",
+    "wake_bundle_url",
+    "wake_bundle_schema_version",
+    "wake_bundle_has_boundary",
     "wake_profile_threshold",
     "wake_profile_sliding_window",
     "wake_profile_close_miss_threshold",
@@ -661,6 +666,16 @@ def _is_url(value: Any) -> bool:
     return token.startswith("http://") or token.startswith("https://")
 
 
+def _stored_wake_url(value: Any) -> str:
+    url = _text(value)
+    if not _is_url(url):
+        return url
+    try:
+        return normalize_wake_json_url(url)
+    except ValueError:
+        return url
+
+
 def _json_dumps(value: Any) -> str:
     try:
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
@@ -707,6 +722,10 @@ def _wake_profile_from_source(source: Dict[str, Any], wake_word: str, wake_word_
             "wake_profile_name": _text(source.get("wake_profile_name")) or "Custom Wake Word",
             "wake_profile_source_url": wake_word_url,
             "wake_profile_model_url": _text(source.get("wake_profile_model_url")),
+            "wake_profile_download_url": _text(source.get("wake_profile_download_url")),
+            "wake_bundle_url": _text(source.get("wake_bundle_url")),
+            "wake_bundle_schema_version": _as_int(source.get("wake_bundle_schema_version"), 0, minimum=0, maximum=4),
+            "wake_bundle_has_boundary": _as_bool(source.get("wake_bundle_has_boundary"), False),
             "wake_profile_threshold": round(
                 _as_float(source.get("wake_profile_threshold"), float(DEFAULTS["wake_profile_threshold"]), minimum=0.01, maximum=0.99),
                 3,
@@ -743,8 +762,20 @@ def _wake_profile_from_source(source: Dict[str, Any], wake_word: str, wake_word_
     }
 
 
+def _read_wake_json(url: str) -> tuple[Any, bytes, str]:
+    limit = 512 * 1024
+    request = Request(url, headers={"User-Agent": "Tater-Native-Satellite/0.1"})
+    with urlopen(request, timeout=WAKE_PROFILE_FETCH_TIMEOUT_S) as response:
+        raw = response.read(limit + 1)
+        redirected = getattr(response, "geturl", lambda: url)()
+    if len(raw) > limit:
+        raise ValueError("Wake JSON exceeds 512 KiB.")
+    resolved = normalize_wake_json_url(redirected) if isinstance(redirected, str) and redirected else url
+    return json.loads(raw), raw, resolved
+
+
 def _fetch_wake_profile_json(wake_word_url: str) -> Dict[str, Any]:
-    url = _text(wake_word_url)
+    url = _stored_wake_url(wake_word_url)
     if not _is_url(url):
         return {
             "wake_profile_key": _wake_profile_key("custom_url", url),
@@ -758,10 +789,7 @@ def _fetch_wake_profile_json(wake_word_url: str) -> Dict[str, Any]:
         }
 
     try:
-        request = Request(url, headers={"User-Agent": "Tater-Native-Satellite/0.1"})
-        with urlopen(request, timeout=WAKE_PROFILE_FETCH_TIMEOUT_S) as response:
-            raw = response.read(64 * 1024)
-        payload = json.loads(raw.decode("utf-8"))
+        payload, raw, resolved = _read_wake_json(url)
     except (OSError, URLError, ValueError, json.JSONDecodeError) as exc:
         return {
             "wake_profile_key": _wake_profile_key("custom_url", url),
@@ -785,6 +813,10 @@ def _fetch_wake_profile_json(wake_word_url: str) -> Dict[str, Any]:
             "wake_profile_close_miss_threshold": float(DEFAULTS["wake_profile_close_miss_threshold"]),
             "wake_profile_error": "Wake JSON did not contain an object.",
         }
+
+    if payload.get("type") == "tater_wake_word_bundle":
+        profile = _parse_wake_bundle_profile(payload, raw, url, resolved)
+        return {**profile, "wake_profile_source_url": url, "wake_profile_error": profile["oww_profile_error"]}
 
     wake_name = _text(payload.get("wake_word") or payload.get("label") or payload.get("name")) or "Custom Wake Word"
     model_ref = _text(payload.get("model") or payload.get("model_url"))
@@ -818,7 +850,11 @@ def _fetch_wake_profile_json(wake_word_url: str) -> Dict[str, Any]:
         "wake_profile_key": _wake_profile_key("custom_url", url),
         "wake_profile_name": wake_name,
         "wake_profile_source_url": url,
-        "wake_profile_model_url": urljoin(url, model_ref) if model_ref else "",
+        "wake_profile_model_url": urljoin(resolved, model_ref) if model_ref else "",
+        "wake_profile_download_url": resolved,
+        "wake_bundle_url": "",
+        "wake_bundle_schema_version": 0,
+        "wake_bundle_has_boundary": False,
         "wake_profile_threshold": threshold,
         "wake_profile_sliding_window": sliding_window,
         "wake_profile_close_miss_threshold": close_miss_threshold,
@@ -913,7 +949,7 @@ def _oww_profile_from_source(source: Dict[str, Any], wake_word: str, bundle_url:
 
 
 def _fetch_oww_profile_json(bundle_url: str) -> Dict[str, Any]:
-    url = _text(bundle_url)
+    url = _stored_wake_url(bundle_url)
     fallback = {
         "oww_profile_name": "Custom Wake Word",
         "oww_profile_threshold": float(DEFAULTS["oww_profile_threshold"]),
@@ -937,14 +973,30 @@ def _fetch_oww_profile_json(bundle_url: str) -> Dict[str, Any]:
     if not _is_url(url):
         return {**fallback, "oww_profile_error": "Wake bundle URL is missing or invalid."}
     try:
-        request = Request(url, headers={"User-Agent": "Tater-Native-Satellite/0.1"})
-        with urlopen(request, timeout=WAKE_PROFILE_FETCH_TIMEOUT_S) as response:
-            raw = response.read(512 * 1024)
-        payload = json.loads(raw.decode("utf-8"))
+        payload, raw, resolved = _read_wake_json(url)
     except (OSError, URLError, ValueError, json.JSONDecodeError) as exc:
         return {**fallback, "oww_profile_error": f"Could not read wake bundle: {exc}"}
     if not isinstance(payload, dict):
         return {**fallback, "oww_profile_error": "Wake bundle did not contain an object."}
+    return _parse_wake_bundle_profile(payload, raw, url, resolved)
+
+
+def preview_wake_model(url: str) -> Dict[str, Any]:
+    """Read model capabilities without saving or applying satellite settings."""
+    profile = _fetch_wake_profile_json(url)
+    if profile.get("wake_profile_error"):
+        raise ValueError(profile["wake_profile_error"])
+    return {
+        "name": profile.get("wake_profile_name") or "Custom wake model",
+        "oww": bool(profile.get("bundle_has_oww")),
+        "nww_architectures": _text(profile.get("nww_available_architectures")).split(",")
+        if profile.get("nww_available_architectures") else [],
+        "boundary": bool(profile.get("bundle_has_boundary")),
+        "verifier": bool(profile.get("bundle_has_verifier")),
+    }
+
+
+def _parse_wake_bundle_profile(payload: dict[str, Any], raw: bytes, url: str, resolved: str) -> Dict[str, Any]:
     micro = payload.get("micro_wake_word") if isinstance(payload.get("micro_wake_word"), dict) else {}
     oww = payload.get("open_wake_word") if isinstance(payload.get("open_wake_word"), dict) else {}
     artifacts = oww.get("artifacts") if isinstance(oww.get("artifacts"), dict) else {}
@@ -1120,17 +1172,23 @@ def _fetch_oww_profile_json(bundle_url: str) -> Dict[str, Any]:
         "bundle_has_mww": has_micro,
         "bundle_has_oww": has_oww,
         "bundle_has_boundary": has_boundary,
+        "bundle_has_verifier": wake_verifier_artifact(
+            payload.get("wake_verifier"), schema_version, mww_model_sha, resolved,
+        ) is not None,
         "wake_bundle_embedded_micro": embedded_micro,
         "wake_bundle_url": url,
-        "wake_bundle_manifest_url": urljoin(url, manifest_ref) if manifest_ref else "",
-        "wake_bundle_model_url": urljoin(url, mww_model_ref) if mww_model_ref else "",
+        "wake_bundle_schema_version": schema_version,
+        "wake_bundle_has_boundary": has_boundary,
+        "wake_bundle_manifest_url": urljoin(resolved, manifest_ref) if manifest_ref else "",
+        "wake_bundle_model_url": urljoin(resolved, mww_model_ref) if mww_model_ref else "",
         "wake_bundle_phrase": _text(payload.get("wake_word")),
         "wake_bundle_manifest_sha256": manifest_sha,
         "wake_bundle_model_sha256": mww_model_sha,
         "wake_profile_key": _wake_profile_key("custom_url", url),
         "wake_profile_name": profile_name,
-        "wake_profile_source_url": urljoin(url, manifest_ref) if manifest_ref else url,
-        "wake_profile_model_url": urljoin(url, mww_model_ref) if mww_model_ref else "",
+        "wake_profile_source_url": urljoin(resolved, manifest_ref) if manifest_ref else url,
+        "wake_profile_model_url": urljoin(resolved, mww_model_ref) if mww_model_ref else "",
+        "wake_profile_download_url": "",
         "wake_profile_threshold": profile_threshold,
         "wake_profile_sliding_window": profile_window,
         "wake_profile_close_miss_threshold": profile_close_miss,
@@ -2028,15 +2086,15 @@ def normalize_settings(values: Dict[str, Any], *, base: Dict[str, Any] | None = 
     if nww_architecture not in {"cnn", "gru"}:
         nww_architecture = str(DEFAULTS["nww_architecture"])
     wake_word = _wake_word_value(source.get("wake_word"))
-    wake_word_url = _text(source.get("wake_word_url"))
+    wake_word_url = _stored_wake_url(source.get("wake_word_url"))
     if wake_word == "custom_url" and not wake_word_url and _is_url(source.get("wake_word")):
-        wake_word_url = _text(source.get("wake_word"))
+        wake_word_url = _stored_wake_url(source.get("wake_word"))
     if wake_word != "custom_url":
         wake_word_url = ""
     oww_wake_word = _wake_word_value(source.get("oww_wake_word"))
-    oww_wake_word_url = _text(source.get("oww_wake_word_url"))
+    oww_wake_word_url = _stored_wake_url(source.get("oww_wake_word_url"))
     if oww_wake_word == "custom_url" and not oww_wake_word_url and _is_url(source.get("oww_wake_word")):
-        oww_wake_word_url = _text(source.get("oww_wake_word"))
+        oww_wake_word_url = _stored_wake_url(source.get("oww_wake_word"))
     if oww_wake_word != "custom_url":
         oww_wake_word_url = ""
     if wake_mww_enabled and wake_oww_enabled and oww_wake_word == "hey_tater":
@@ -2219,10 +2277,14 @@ def normalize_settings(values: Dict[str, Any], *, base: Dict[str, Any] | None = 
         "wake_profile_name": _text(profile.get("wake_profile_name")) or str(DEFAULTS["wake_profile_name"]),
         "wake_profile_source_url": _text(profile.get("wake_profile_source_url")),
         "wake_profile_model_url": _text(profile.get("wake_profile_model_url")),
+        "wake_profile_download_url": _text(profile.get("wake_profile_download_url")),
         "wake_profile_threshold": profile_threshold,
         "wake_profile_sliding_window": profile_window,
         "wake_profile_close_miss_threshold": profile_close_miss_threshold,
         "wake_profile_error": _text(profile.get("wake_profile_error")),
+        "wake_bundle_url": _text(profile.get("wake_bundle_url")),
+        "wake_bundle_schema_version": _as_int(profile.get("wake_bundle_schema_version"), 0, minimum=0, maximum=4),
+        "wake_bundle_has_boundary": _as_bool(profile.get("wake_bundle_has_boundary"), False),
         "oww_wake_word": oww_wake_word,
         "oww_wake_word_url": oww_wake_word_url,
         "oww_model_revision": _text(oww_profile.get("oww_model_revision")),
@@ -2723,15 +2785,11 @@ def firmware_settings_snapshot(
 def _profile_for_save(values: Dict[str, Any], current_raw: Dict[str, Any]) -> Dict[str, Any]:
     source = {**DEFAULTS, **(current_raw or {}), **(values or {})}
     wake_word = _wake_word_value(source.get("wake_word"))
-    wake_word_url = _text(source.get("wake_word_url"))
+    wake_word_url = _stored_wake_url(source.get("wake_word_url"))
     if wake_word == "custom_url" and not wake_word_url and _is_url(source.get("wake_word")):
-        wake_word_url = _text(source.get("wake_word"))
+        wake_word_url = _stored_wake_url(source.get("wake_word"))
     if wake_word != "custom_url":
         return dict(BUILTIN_WAKE_PROFILES.get(wake_word) or BUILTIN_WAKE_PROFILES["hey_tater"])
-    if wake_word_url.lower().split("?", 1)[0].endswith(".wake-bundle.json"):
-        bundled = _fetch_oww_profile_json(wake_word_url)
-        if _as_bool(bundled.get("bundle_has_mww"), False) and not _text(bundled.get("wake_profile_error")):
-            return bundled
     fetched = _fetch_wake_profile_json(wake_word_url)
     fetch_error = _text(fetched.get("wake_profile_error"))
     if not fetch_error:
@@ -4186,6 +4244,9 @@ def resolve_wake_word_source_values(values: Dict[str, Any]) -> Dict[str, Any]:
         )
     resolved.pop("wake_word_catalog_url", None)
     resolved.pop("oww_wake_word_catalog_url", None)
+    for key in ("wake_word_url", "oww_wake_word_url"):
+        if key in resolved:
+            resolved[key] = _stored_wake_url(resolved[key])
     return resolved
 
 
@@ -4255,6 +4316,8 @@ def save_wake_family_settings(family: Any, values: Dict[str, Any]) -> Dict[str, 
             _wake_word_value(current.get("oww_wake_word")),
             _text(current.get("oww_wake_word_url")),
         )
+        if _wake_word_value(combined_source.get("wake_word")) == "custom_url":
+            oww_profile["bundle_has_boundary"] = _as_bool(profile.get("wake_bundle_has_boundary"), False)
     normalized = normalize_settings(incoming, base={**current, **profile, **oww_profile})
     normalized["wake_detector_mode"] = mode
     normalized["wake_mww_enabled"] = mww_enabled

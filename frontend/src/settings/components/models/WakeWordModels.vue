@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { getJson, postJson } from "../../../shared/api";
 import type { JsonRow } from "../../types";
+import { useVoiceRuntimeUpdates } from "../voice/runtime";
 
 const props = defineProps<{
   runtimeEndpoint: string;
@@ -22,11 +23,19 @@ const trainerSettingsForm = ref<JsonRow | null>(null);
 const verifierForm = ref<JsonRow | null>(null);
 const trainer = ref<JsonRow | null>(null);
 const wakeValues = reactive<JsonRow>({});
+const modelSource = ref("hey_tater");
+const catalogModelUrl = ref("");
+const customModelUrl = ref("");
+const savedModelUrl = ref("");
+type WakeModel = { name: string; oww: boolean; nww_architectures: string[]; boundary: boolean; verifier: boolean };
+const builtInModel: WakeModel = { name: "Hey Tater", oww: true, nww_architectures: ["cnn", "gru"], boundary: true, verifier: true };
+const modelPreview = ref<{ url: string; model?: WakeModel; error?: string } | null>(null);
+let previewRequest: { url: string; promise?: Promise<WakeModel | null> } | null = null;
 const trainerSettingsValues = reactive<JsonRow>({});
 const verifierValues = reactive<JsonRow>({});
 const pairing = ref<JsonRow | null>(null);
 const localDirty = ref(false);
-let refreshTimer: number | null = null;
+let refreshSequence = 0;
 let pairingTimer: number | null = null;
 
 const headerStats = computed<JsonRow[]>(() => Array.isArray(payload.value.header_stats) ? payload.value.header_stats : []);
@@ -34,20 +43,36 @@ const wakeFields = computed(() => fieldMap(wakeForm.value));
 const trainerSettingsFields = computed(() => fieldMap(trainerSettingsForm.value));
 const verifierFields = computed(() => fieldMap(verifierForm.value));
 const wakeEngine = computed(() => String(wakeValues.wake_engine || "micro_wake_word"));
-const wakeSource = computed(() => String(wakeValues.wake_word || "hey_tater"));
 const detectorMode = computed(() => String(wakeValues.wake_detector_mode || "mww_oww"));
 const mwwEnabled = computed(() => ["mww", "mww_oww", "mww_nww"].includes(detectorMode.value));
 const openWakeWordEnabled = computed(() => ["oww", "mww_oww"].includes(detectorMode.value));
 const nwwEnabled = computed(() => detectorMode.value === "nww" || detectorMode.value === "mww_nww");
-const companionEnabled = computed(() => openWakeWordEnabled.value || nwwEnabled.value);
+const modelUrl = computed(() => (modelSource.value === "catalog" ? catalogModelUrl.value : modelSource.value === "custom_url" ? customModelUrl.value : "").trim());
+const catalogModels = computed(() => {
+  const options = new Map<string, JsonRow>();
+  for (const field of [wakeFields.value.wake_word_catalog_url, wakeFields.value.oww_wake_word_catalog_url]) {
+    for (const option of optionsFor(field)) {
+      if (optionValue(option)) options.set(optionLabel(option), option);
+    }
+  }
+  const selected = catalogModelUrl.value;
+  if (selected && ![...options.values()].some((option) => optionValue(option) === selected)) {
+    options.set("Current catalog model", { value: selected, label: "Current catalog model" });
+  }
+  return [...options.values()];
+});
+const checkedModel = computed(() => modelSource.value === "hey_tater" ? builtInModel : modelPreview.value?.url === modelUrl.value ? modelPreview.value.model : undefined);
+const previewStatus = computed(() => modelPreview.value?.url === modelUrl.value ? modelPreview.value : null);
+const detectorOptions = computed(() => optionsFor(wakeFields.value.wake_detector_mode).filter((option) => {
+  if (!checkedModel.value) return false;
+  const value = optionValue(option);
+  return value === "mww" || (value.includes("oww") && checkedModel.value.oww) || (value.includes("nww") && checkedModel.value.nww_architectures.length > 0);
+}));
 const nwwArchitecture = computed(() => String(wakeValues.nww_architecture || "cnn"));
 const owwBundleThreshold = computed(() => detectorMode.value === "mww_oww" ? wakeFields.value.oww_threshold_override?.confirmation_default : wakeFields.value.oww_threshold_override?.standalone_default);
 const owwBundlePatience = computed(() => detectorMode.value === "mww_oww" ? wakeFields.value.oww_patience_override?.confirmation_default : wakeFields.value.oww_patience_override?.standalone_default);
 const nwwBundleThreshold = computed(() => nwwArchitecture.value === "gru" ? wakeFields.value.nww_threshold_override?.gru_default : wakeFields.value.nww_threshold_override?.cnn_default);
 const nwwBundlePatience = computed(() => nwwArchitecture.value === "gru" ? wakeFields.value.nww_patience_override?.gru_default : wakeFields.value.nww_patience_override?.cnn_default);
-const singleDetectorModes = computed(() => optionsFor(wakeFields.value.wake_detector_mode).filter((option) => String(option.group || "") === "single"));
-const dualDetectorModes = computed(() => optionsFor(wakeFields.value.wake_detector_mode).filter((option) => String(option.group || "") === "dual"));
-const owwSource = computed(() => String(wakeValues.oww_wake_word || "hey_tater"));
 const verifierModeField = computed<JsonRow>(() => Object.values(verifierFields.value).find((field) => String(field.type || "") === "select") || {});
 const verifierModeKey = computed(() => String(verifierModeField.value.key || "wake_verifier_mode"));
 const verifierMode = computed(() => String(verifierValues[verifierModeKey.value] || "off"));
@@ -56,6 +81,16 @@ const verifierThresholdKey = computed(() => String(verifierThresholdField.value.
 const verifierThresholdDefault = computed(() => Number(verifierThresholdField.value.default ?? 0.85));
 const verifierThreshold = computed(() => Number(verifierValues[verifierThresholdKey.value] ?? verifierThresholdDefault.value));
 const verifierThresholdPercent = computed(() => Math.round(verifierThreshold.value * 100));
+const roomVerifierRows = computed<JsonRow[]>(() => {
+  const rows = verifierForm.value?.room_verifier;
+  return Array.isArray(rows) ? rows : [];
+});
+const roomVerifierCountLabels = computed(() => {
+  const modes = new Set(roomVerifierRows.value.map((row) => row.mode));
+  if (modes.has("observe")) return modes.size === 1 ? ["Would accept", "Would reject"] : ["Passed", "Failed"];
+  if (modes.has("enforce")) return ["Accepted", "Rejected"];
+  return ["Passed", "Failed"];
+});
 const verifierTimingFields = computed<JsonRow[]>(() => ["wake_verifier_window_ms", "wake_verifier_timeout_ms"].map((key) => verifierFields.value[key]).filter(Boolean));
 const verifierResults = computed<JsonRow>(() => Object.values(verifierFields.value).find((field) => String(field.type || "") === "table") || {});
 const verifierSummary = computed(() => String(Object.values(verifierFields.value).find((field) => String(field.key || "").includes("summary"))?.value || "No checks recorded yet"));
@@ -65,10 +100,6 @@ const activeWakeLabel = computed(() => {
   if (wakeEngine.value !== "micro_wake_word") return optionLabel(optionsFor(wakeFields.value.wake_engine).find((option) => optionValue(option) === wakeEngine.value)) || "Wake disabled";
   return optionLabel(optionsFor(wakeFields.value.wake_detector_mode).find((option) => optionValue(option) === detectorMode.value)) || "MWW";
 });
-const activeWakeSourceLabel = computed(() => optionLabel(optionsFor(wakeFields.value.wake_word).find((option) => optionValue(option) === wakeSource.value)) || "Built-in Hey Tater");
-const activeOwwSourceLabel = computed(() => owwSourceOptionLabel(optionsFor(wakeFields.value.oww_wake_word).find((option) => optionValue(option) === owwSource.value)) || "Built-in Hey Tater");
-const loadedBundleName = computed(() => String(wakeFields.value.wake_bundle_models?.value || wakeFields.value.oww_profile_name?.value || "Loaded wake bundle"));
-const bundleModels = computed<JsonRow[]>(() => Array.isArray(wakeFields.value.wake_bundle_models?.models) ? wakeFields.value.wake_bundle_models.models as JsonRow[] : []);
 const pairingCode = computed(() => String(pairing.value?.display_code || pairing.value?.pairing_code || pairing.value?.code || "").trim());
 const pairingState = computed(() => String(pairing.value?.state || pairing.value?.status || "waiting").trim().toLowerCase());
 const pairingRemaining = computed(() => Math.max(0, Math.floor(Number(pairing.value?.expires_in_s || 0))));
@@ -80,18 +111,12 @@ const wakeEngineDetails: Record<string, { mark: string; short: string }> = {
   off: { mark: "OFF", short: "Disable automatic wake detection on every satellite." },
 };
 
-const wakeSourceDetails: Record<string, { mark: string; short: string }> = {
-  hey_tater: { mark: "T", short: "Tater's bundled, ready-to-use wake model." },
-  catalog: { mark: "CAT", short: "Choose a versioned model from the official catalog." },
-  custom_url: { mark: "URL", short: "Load a trainer wake bundle or compatible microWakeWord JSON by URL." },
-};
-
-const detectorModeDetails: Record<string, { mark: string; short: string }> = {
-  mww: { mark: "MW", short: "Use the same microWakeWord model on every satellite." },
-  oww: { mark: "OW", short: "Use openWakeWord on capable satellites and microWakeWord on MWW-only devices." },
-  nww: { mark: "NW", short: "Use NanoWakeWord on capable satellites and microWakeWord on MWW-only devices." },
-  mww_oww: { mark: "M+O", short: "Require matching microWakeWord and openWakeWord detection on capable satellites." },
-  mww_nww: { mark: "M+N", short: "Require matching microWakeWord and NanoWakeWord detection on capable satellites." },
+const detectorModeLabels: Record<string, string> = {
+  mww: "microWakeWord (MWW)",
+  oww: "openWakeWord (OWW)",
+  nww: "NanoWakeWord (NWW)",
+  mww_oww: "MWW + OWW",
+  mww_nww: "MWW + NWW",
 };
 
 const verifierDetails: Record<string, { label: string; mark: string; short: string }> = {
@@ -120,24 +145,6 @@ function optionLabel(option: unknown): string {
   return option && typeof option === "object" ? String((option as JsonRow).label ?? (option as JsonRow).name ?? optionValue(option)) : String(option ?? "");
 }
 
-function owwSourceOptionLabel(option: unknown): string {
-  const value = optionValue(option);
-  if (value === "catalog") return "Wake Bundle Catalog";
-  if (value === "custom_url") return "Custom Wake Bundle";
-  return optionLabel(option);
-}
-
-function owwSourceOptionDescription(option: unknown): string {
-  const value = optionValue(option);
-  if (value === "hey_tater") return "Use the built-in Hey Tater models where available.";
-  if (value === "catalog") return "Choose a verified model bundle from the official catalog.";
-  return "Load the selected models from one trainer-produced wake bundle.";
-}
-
-function optionDisabled(option: unknown): boolean {
-  return Boolean(option && typeof option === "object" && (option as JsonRow).disabled);
-}
-
 function formatPairingTime(value: number): string {
   const total = Math.max(0, Math.floor(Number(value) || 0));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
@@ -147,10 +154,33 @@ function stat(label: string): string {
   return String(headerStats.value.find((row) => String(row.label || "").toLowerCase() === label.toLowerCase())?.value ?? "");
 }
 
-function chooseWakeEngine(value: string) { update(wakeValues, "wake_engine", value); }
-function chooseWakeSource(value: string) { update(wakeValues, "wake_word", value); }
-function chooseOwwSource(value: string) { update(wakeValues, "oww_wake_word", value); }
-function chooseDetectorMode(value: string) { update(wakeValues, "wake_detector_mode", value); }
+function chooseWakeEngine(value: string) {
+  update(wakeValues, "wake_engine", value);
+  if (value === "micro_wake_word" && modelUrl.value) void checkModel();
+}
+
+function chooseModelSource(value: string) {
+  modelSource.value = value;
+  markDirty();
+  if (value === "catalog" && !catalogModelUrl.value) catalogModelUrl.value = optionValue(catalogModels.value[0]);
+  if (value === "hey_tater") alignDetectorMode(builtInModel);
+  else if (modelUrl.value) void checkModel();
+}
+
+function chooseDetectorMode(value: string) {
+  update(wakeValues, "wake_detector_mode", value);
+  if (checkedModel.value) alignDetectorMode(checkedModel.value);
+}
+
+function alignDetectorMode(model: WakeModel) {
+  if (!detectorOptions.value.some((option) => optionValue(option) === detectorMode.value)) {
+    update(wakeValues, "wake_detector_mode", "mww");
+  }
+  const variants = model.nww_architectures;
+  if (nwwEnabled.value && variants.length && !variants.includes(nwwArchitecture.value)) {
+    update(wakeValues, "nww_architecture", variants[0]);
+  }
+}
 function chooseVerifierMode(value: string) { update(verifierValues, verifierModeKey.value, value); }
 function setVerifierThreshold(event: Event) { update(verifierValues, verifierThresholdKey.value, Number((event.target as HTMLInputElement).value)); }
 function resetVerifierThreshold() { update(verifierValues, verifierThresholdKey.value, verifierThresholdDefault.value); }
@@ -183,23 +213,37 @@ function applyPayload(result: JsonRow, preserveValues = false) {
     hydrate(wakeForm.value, wakeValues);
     hydrate(trainerSettingsForm.value, trainerSettingsValues);
     hydrate(verifierForm.value, verifierValues);
+    const prefix = detectorMode.value === "mww" ? "" : "oww_";
+    modelSource.value = String(wakeValues[`${prefix}wake_word`] || "hey_tater");
+    catalogModelUrl.value = modelSource.value === "catalog" ? String(wakeValues[`${prefix}wake_word_catalog_url`] || "") : "";
+    customModelUrl.value = modelSource.value === "custom_url" ? String(wakeValues[`${prefix}wake_word_url`] || "") : "";
+    savedModelUrl.value = modelUrl.value;
+    if (wakeEngine.value === "micro_wake_word" && modelUrl.value && !previewStatus.value) void checkModel();
   }
 }
 
 async function refresh(silent = false) {
+  const sequence = ++refreshSequence;
   if (!silent) loading.value = true;
   error.value = "";
   try {
-    applyPayload(await getJson<JsonRow>(`${props.runtimeEndpoint}?panel=satellites`), silent && localDirty.value);
+    const result = await getJson<JsonRow>(`${props.runtimeEndpoint}?panel=satellites`);
+    if (sequence === refreshSequence) applyPayload(result, localDirty.value);
   } catch (refreshError) {
-    error.value = refreshError instanceof Error ? refreshError.message : "Wake Word settings could not be loaded.";
+    if (sequence === refreshSequence) {
+      error.value = refreshError instanceof Error ? refreshError.message : "Wake Word settings could not be loaded.";
+    }
   } finally {
-    loading.value = false;
+    if (sequence === refreshSequence) loading.value = false;
   }
 }
 
 function update(target: JsonRow, key: string, value: unknown) {
   target[key] = value;
+  markDirty();
+}
+
+function markDirty() {
   localDirty.value = true;
   error.value = "";
   emit("dirty");
@@ -209,16 +253,73 @@ async function action(actionName: string, body: JsonRow = {}): Promise<JsonRow> 
   return postJson<JsonRow>(props.actionEndpoint, { action: actionName, payload: body });
 }
 
+async function checkModel(force = false): Promise<WakeModel | null> {
+  const url = modelUrl.value;
+  if (!url) return null;
+  if (!force && checkedModel.value) {
+    alignDetectorMode(checkedModel.value);
+    return checkedModel.value;
+  }
+  if (previewRequest?.url === url && previewRequest.promise) return previewRequest.promise;
+  const request: NonNullable<typeof previewRequest> = { url };
+  previewRequest = request;
+  modelPreview.value = { url };
+  request.promise = (async () => {
+    try {
+      const result = await action("voice_wake_model_preview", { url });
+      const model = result.model as WakeModel;
+      if (!model || !Array.isArray(model.nww_architectures)) throw new Error("The wake JSON could not be checked.");
+      if (previewRequest === request && url === modelUrl.value) {
+        modelPreview.value = { url, model };
+        alignDetectorMode(model);
+      }
+      return model;
+    } catch (previewError) {
+      if (previewRequest === request && url === modelUrl.value) {
+        modelPreview.value = { url, error: previewError instanceof Error ? previewError.message : "The wake JSON could not be checked." };
+      }
+      return null;
+    } finally {
+      if (previewRequest === request) {
+        previewRequest = null;
+        if (url !== modelUrl.value) modelPreview.value = null;
+      }
+    }
+  })();
+  return request.promise;
+}
+
 async function apply(): Promise<JsonRow> {
   if (busy.value) return { ok: false, error: "Wake Word settings are busy." };
   if (!wakeForm.value || !trainerSettingsForm.value || !verifierForm.value) return { ok: false, error: "Wake Word settings are still loading." };
   busy.value = "apply";
+  refreshSequence += 1;
   error.value = "";
   try {
+    const values = { ...wakeValues };
+    if (wakeEngine.value === "micro_wake_word") {
+      const url = modelUrl.value;
+      if (modelSource.value !== "hey_tater") {
+        if (!url) throw new Error("Choose a catalog model or enter a wake JSON URL.");
+        if (!(await checkModel()) && url !== savedModelUrl.value) {
+          throw new Error(previewStatus.value?.error || "The wake JSON could not be checked.");
+        }
+      }
+      // Both detector paths use the same selection when switching modes.
+      const source = url ? "custom_url" : "hey_tater";
+      Object.assign(values, {
+        wake_detector_mode: detectorMode.value,
+        nww_architecture: nwwArchitecture.value,
+        wake_word: source,
+        wake_word_url: url,
+        oww_wake_word: source,
+        oww_wake_word_url: url,
+      });
+    }
     const wakeAction = String(wakeForm.value.save_action || "voice_global_satellite_settings_save");
     const trainerSettingsAction = String(trainerSettingsForm.value.save_action || "voice_global_satellite_settings_save");
     const verifierAction = String(verifierForm.value.save_action || "voice_wake_verifier_save");
-    const first = await action(wakeAction, { id: wakeForm.value.id, profile: wakeForm.value.profile || "shared", defer_push: true, values: { ...wakeValues } });
+    const first = await action(wakeAction, { id: wakeForm.value.id, profile: wakeForm.value.profile || "shared", defer_push: true, values });
     const second = await action(trainerSettingsAction, { id: trainerSettingsForm.value.id, values: { ...trainerSettingsValues } });
     const third = await action(verifierAction, { id: verifierForm.value.id, values: { ...verifierValues } });
     localDirty.value = false;
@@ -321,13 +422,14 @@ async function unlinkTrainer() {
   }
 }
 
-onMounted(() => {
-  void refresh();
-  refreshTimer = window.setInterval(() => { if (!busy.value && document.visibilityState === "visible") void refresh(true); }, 12000);
-});
+onMounted(() => { void refresh(); });
+
+useVoiceRuntimeUpdates(() => props.runtimeEndpoint, () => {
+  if (!busy.value && !loading.value) void refresh(true);
+}, 12000);
 
 onBeforeUnmount(() => {
-  if (refreshTimer !== null) window.clearInterval(refreshTimer);
+  refreshSequence += 1;
   stopPairingPoll();
 });
 
@@ -340,59 +442,100 @@ defineExpose({ apply, refresh });
     <div v-if="error" class="tv-notice error">{{ error }}</div>
 
     <article class="tm-form-card tm-model-area-hero tm-wake-hero">
-      <div class="tm-model-area-hero-copy"><span class="tv-eyebrow">Wake pipeline</span><h3>One phrase. Every room.</h3><p>Choose one wake bundle, then run MWW, OWW, NWW, or one of the two supported dual-detector policies.</p></div>
-      <div class="tm-model-area-status"><span><i class="ready" />{{ connected }} connected</span><span>{{ activeWakeLabel }}</span><span>{{ verifierDetails[verifierMode]?.label || "Disabled" }} verification</span></div>
+      <div class="tm-model-area-hero-copy"><span class="tv-eyebrow">Wake pipeline</span><h3>One phrase. Every room.</h3><p>Manage the wake model and verification used by your satellites.</p></div>
+      <div class="tm-model-area-status"><span><i class="ready" />{{ connected }} connected</span><span>{{ activeWakeLabel }}</span><span>{{ verifierDetails[verifierMode]?.label || "Disabled" }} STT verification</span></div>
+    </article>
+
+    <article v-if="verifierForm" class="tm-form-card tm-wake-verifier-card">
+      <header>
+        <div>
+          <h3>On-device wake verification</h3>
+          <p>Counts reset when a satellite restarts.</p>
+        </div>
+      </header>
+      <div v-if="roomVerifierRows.length" class="tm-table-wrap">
+        <table aria-label="On-device wake verification results">
+          <thead><tr>
+            <th>Satellite</th><th>Status</th><th>Checks</th><th>{{ roomVerifierCountLabels[0] }}</th><th>{{ roomVerifierCountLabels[1] }}</th>
+            <th>Skipped / errors</th><th>Last decision</th><th>Score / cutoff</th><th>Time</th><th>Arena</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="row in roomVerifierRows" :key="String(row.selector)">
+              <td>{{ row.satellite }}</td><td>{{ row.status }}</td><td>{{ row.observed }}</td>
+              <td>{{ row.would_accept }}</td><td>{{ row.would_reject }}</td>
+              <td>{{ row.skipped }} / {{ row.failures }}</td><td>{{ row.last_result ?? "—" }}</td>
+              <td>{{ typeof row.last_score === "number" ? row.last_score.toFixed(3) : "—" }} / {{ typeof row.threshold === "number" ? row.threshold.toFixed(3) : "—" }}</td>
+              <td>{{ typeof row.last_ms === "number" ? `${row.last_ms} ms` : "—" }}</td>
+              <td>{{ row.arena_bytes ? `${Math.round(Number(row.arena_bytes) / 1024)} KiB` : "—" }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else class="tm-wake-model-note">Waiting for a satellite to report on-device verification.</p>
     </article>
 
     <article v-if="wakeForm" class="tm-form-card tm-wake-engine-card">
-      <header><div><span class="tv-eyebrow">Step 1 · All satellites</span><h3>How should satellites wake?</h3><p>Every satellite uses the same wake phrase. Capable devices follow this policy; MWW-only satellites keep the bundle's MWW fallback.</p></div><span class="tm-speech-status-chip">{{ activeWakeLabel }}</span></header>
-      <div class="tm-choice-grid tm-wake-choice-grid" role="group" aria-label="Wake engine">
-        <button v-for="option in optionsFor(wakeFields.wake_engine)" :key="optionValue(option)" type="button" :class="{ active: wakeEngine === optionValue(option) }" :disabled="Boolean(busy)" @click="chooseWakeEngine(optionValue(option))"><i>{{ wakeEngineDetails[optionValue(option)]?.mark || "WAKE" }}</i><span><strong>{{ optionLabel(option) }}</strong><small>{{ wakeEngineDetails[optionValue(option)]?.short }}</small></span><b>✓</b></button>
-      </div>
-
-      <section v-if="wakeEngine === 'micro_wake_word'" class="tm-wake-source-panel">
-        <div class="tm-speech-section-heading compact"><div><h3>Wake detection mode</h3><p>Choose the detector policy once; each satellite receives the best supported projection.</p></div><span>{{ activeWakeLabel }}</span></div>
-        <div class="tm-wake-mode-row"><span>Single wake engine</span><div class="tm-choice-grid tm-wake-source-grid" role="group" aria-label="Single wake engine">
-          <button v-for="option in singleDetectorModes" :key="optionValue(option)" type="button" :class="{ active: detectorMode === optionValue(option) }" :disabled="Boolean(busy)" @click="chooseDetectorMode(optionValue(option))"><i>{{ detectorModeDetails[optionValue(option)]?.mark || 'WAKE' }}</i><span><strong>{{ optionLabel(option) }}</strong><small>{{ detectorModeDetails[optionValue(option)]?.short }}</small></span><b>✓</b></button>
-        </div></div>
-        <div class="tm-wake-mode-row"><span>Dual wake engines</span><div class="tm-choice-grid tm-wake-source-grid-two" role="group" aria-label="Dual wake engines">
-          <button v-for="option in dualDetectorModes" :key="optionValue(option)" type="button" :class="{ active: detectorMode === optionValue(option) }" :disabled="Boolean(busy)" @click="chooseDetectorMode(optionValue(option))"><i>{{ detectorModeDetails[optionValue(option)]?.mark || 'WAKE' }}</i><span><strong>{{ optionLabel(option) }}</strong><small>{{ detectorModeDetails[optionValue(option)]?.short }}</small></span><b>✓</b></button>
-        </div></div>
-
-        <div v-if="!companionEnabled" class="tm-wake-model-block">
-          <div class="tm-speech-section-heading compact"><div><h3>microWakeWord model</h3><p>Choose Tater's model, a catalog release, or your own package.</p></div><span>{{ activeWakeSourceLabel }}</span></div>
-          <div class="tm-choice-grid tm-wake-source-grid" role="group" aria-label="microWakeWord model source">
-            <button v-for="option in optionsFor(wakeFields.wake_word)" :key="optionValue(option)" type="button" :class="{ active: wakeSource === optionValue(option) }" :disabled="Boolean(busy)" @click="chooseWakeSource(optionValue(option))"><i>{{ wakeSourceDetails[optionValue(option)]?.mark || "SRC" }}</i><span><strong>{{ optionLabel(option) }}</strong><small>{{ wakeSourceDetails[optionValue(option)]?.short }}</small></span><b>✓</b></button>
-          </div>
-          <label v-if="wakeSource === 'catalog'" class="tm-field tm-field-wide"><span class="tm-field-label">Wake Word Catalog</span><select v-model="wakeValues.wake_word_catalog_url" :disabled="Boolean(busy)" @change="update(wakeValues, 'wake_word_catalog_url', wakeValues.wake_word_catalog_url)"><option v-for="option in optionsFor(wakeFields.wake_word_catalog_url)" :key="optionValue(option)" :value="optionValue(option)">{{ optionLabel(option) }}</option></select><small>{{ wakeFields.wake_word_catalog_url?.description }}</small></label>
-          <label v-if="wakeSource === 'custom_url'" class="tm-field tm-field-wide"><span class="tm-field-label">{{ wakeFields.wake_word_url?.label }}</span><input v-model="wakeValues.wake_word_url" type="url" :placeholder="String(wakeFields.wake_word_url?.placeholder || 'https://example.local/wake_word.wake-bundle.json')" :disabled="Boolean(busy)" @input="update(wakeValues, 'wake_word_url', wakeValues.wake_word_url)" /><small>{{ wakeFields.wake_word_url?.description }}</small></label>
+      <header><div><h3>microWakeWord model</h3><p>Choose the wake phrase shared by your satellites.</p></div></header>
+      <section v-if="wakeEngine === 'micro_wake_word'" class="tm-wake-picker">
+        <label class="tm-field">
+          <span class="tm-field-label">Model source</span>
+          <select :value="modelSource" :disabled="Boolean(busy)" @change="chooseModelSource(($event.target as HTMLSelectElement).value)">
+            <option value="hey_tater">Built-in Hey Tater</option>
+            <option value="catalog" :disabled="!catalogModels.length">Wake Word Catalog</option>
+            <option value="custom_url">Custom JSON URL</option>
+          </select>
+        </label>
+        <label v-if="modelSource === 'catalog'" class="tm-field">
+          <span class="tm-field-label">Catalog model</span>
+          <select v-model="catalogModelUrl" :disabled="Boolean(busy)" @change="markDirty(); checkModel()">
+            <option v-for="option in catalogModels" :key="optionValue(option)" :value="optionValue(option)">{{ optionLabel(option) }}</option>
+          </select>
+        </label>
+        <div v-if="modelSource === 'custom_url'" class="tm-wake-picker-url">
+          <label class="tm-field">
+            <span class="tm-field-label">Wake model JSON URL</span>
+            <input v-model="customModelUrl" type="url" placeholder="https://example.local/wake-word.wake-bundle.json" :disabled="Boolean(busy)" @input="markDirty" @keydown.enter.prevent="checkModel(true)" />
+            <small>Use a Trainer wake bundle or an ESPHome microWakeWord JSON.</small>
+          </label>
+          <button class="tv-button" type="button" :disabled="Boolean(busy) || !modelUrl || Boolean(previewStatus && !previewStatus.error && !previewStatus.model)" @click="checkModel(true)">Check model</button>
         </div>
-
-        <div v-if="companionEnabled" class="tm-wake-model-block">
-          <div class="tm-speech-section-heading compact"><div><h3>Wake word bundle</h3><p>One bundle keeps the phrase consistent. MWW-only satellites load its microWakeWord model; capable satellites load {{ detectorMode === 'mww_oww' ? 'MWW + OWW' : (detectorMode === 'mww_nww' ? `MWW + NWW ${nwwArchitecture.toUpperCase()}` : (detectorMode === 'nww' ? `NWW ${nwwArchitecture.toUpperCase()}` : 'OWW')) }}.</p></div><span>{{ activeOwwSourceLabel }}</span></div>
-          <div class="tm-choice-grid tm-wake-source-grid" role="group" aria-label="matched wake bundle source">
-            <button v-for="option in optionsFor(wakeFields.oww_wake_word)" :key="optionValue(option)" type="button" :class="{ active: owwSource === optionValue(option) }" :disabled="Boolean(busy) || (optionValue(option) === 'catalog' && !optionsFor(wakeFields.oww_wake_word_catalog_url).length)" @click="chooseOwwSource(optionValue(option))"><i>{{ optionValue(option) === 'hey_tater' ? 'T' : (optionValue(option) === 'catalog' ? 'CAT' : 'URL') }}</i><span><strong>{{ owwSourceOptionLabel(option) }}</strong><small>{{ owwSourceOptionDescription(option) }}</small></span><b>✓</b></button>
+        <p v-if="previewStatus?.error" class="tv-notice error" role="status">{{ previewStatus.error }} <button v-if="modelSource === 'catalog'" class="tv-button" type="button" @click="checkModel()">Retry</button></p>
+        <p v-else-if="previewStatus && !previewStatus.model" class="tm-wake-picker-help" role="status">Checking model…</p>
+        <template v-if="checkedModel">
+          <div class="tm-wake-picker-info" aria-label="Optional wake models">
+            <strong>{{ checkedModel.name }}</strong>
+            <div><span>Wake boundary model</span><b :class="{ included: checkedModel.boundary }">{{ checkedModel.boundary ? "Included" : "Not included" }}</b></div>
+            <div><span>On-device verifier</span><b :class="{ included: checkedModel.verifier }">{{ checkedModel.verifier ? "Included" : "Not included" }}</b></div>
+            <small>Optional models run on compatible satellites.</small>
           </div>
-          <label v-if="owwSource === 'catalog'" class="tm-field tm-field-wide"><span class="tm-field-label">Wake Bundle Catalog</span><select v-model="wakeValues.oww_wake_word_catalog_url" :disabled="Boolean(busy) || !optionsFor(wakeFields.oww_wake_word_catalog_url).length" @change="update(wakeValues, 'oww_wake_word_catalog_url', wakeValues.oww_wake_word_catalog_url)"><option v-if="!optionsFor(wakeFields.oww_wake_word_catalog_url).length" value="" disabled>Awaiting the first verified wake bundle</option><option v-for="option in optionsFor(wakeFields.oww_wake_word_catalog_url)" :key="optionValue(option)" :value="optionValue(option)">{{ optionLabel(option) }}</option></select><small>{{ wakeFields.oww_wake_word_catalog_url?.description }}</small></label>
-          <label v-if="owwSource === 'custom_url'" class="tm-field tm-field-wide"><span class="tm-field-label">{{ wakeFields.oww_wake_word_url?.label }}</span><input v-model="wakeValues.oww_wake_word_url" type="url" :placeholder="String(wakeFields.oww_wake_word_url?.placeholder || 'https://example.local/hey_tater.wake-bundle.json')" :disabled="Boolean(busy)" @input="update(wakeValues, 'oww_wake_word_url', wakeValues.oww_wake_word_url)" /><small>{{ wakeFields.oww_wake_word_url?.description }}</small></label>
-          <div v-if="nwwEnabled" class="tm-wake-mode-row"><span>NanoWakeWord architecture</span><div class="tm-choice-grid tm-wake-source-grid-two" role="group" aria-label="NanoWakeWord architecture"><button v-for="option in optionsFor(wakeFields.nww_architecture)" :key="optionValue(option)" type="button" :class="{ active: nwwArchitecture === optionValue(option) }" :disabled="Boolean(busy) || optionDisabled(option)" @click="update(wakeValues, 'nww_architecture', optionValue(option))"><i>{{ optionValue(option).toUpperCase() }}</i><span><strong>{{ optionLabel(option) }}</strong><small>{{ optionDisabled(option) ? 'Not included in this bundle' : 'Available in this bundle' }}</small></span><b>✓</b></button></div></div>
-          <section v-if="bundleModels.length" class="tm-wake-bundle-info" aria-label="Included bundle models">
-            <header><div><span>Included models</span><strong>{{ loadedBundleName }}</strong></div><b>Read only</b></header>
-            <div class="tm-wake-bundle-models">
-              <div v-for="model in bundleModels" :key="String(model.key)" class="tm-wake-bundle-model" :class="{ missing: !model.included }">
-                <i>{{ model.mark }}</i><span><strong>{{ model.label }}</strong><small>{{ model.description }}</small></span><b>{{ model.included ? "Included" : "Not included" }}</b>
-              </div>
-            </div>
-            <small>These are the validated models inside the bundle currently loaded by Tater.</small>
-          </section>
-        </div>
+          <div class="tm-wake-picker-detectors">
+            <label class="tm-field">
+              <span class="tm-field-label">Wake detector</span>
+              <select :value="detectorMode" :disabled="Boolean(busy)" @change="chooseDetectorMode(($event.target as HTMLSelectElement).value)">
+                <option v-for="option in detectorOptions" :key="optionValue(option)" :value="optionValue(option)">{{ detectorModeLabels[optionValue(option)] || optionLabel(option) }}</option>
+              </select>
+              <small v-if="detectorOptions.length > 1">Satellites that only support microWakeWord use it automatically. Dual modes require both detectors to agree.</small>
+            </label>
+            <label v-if="nwwEnabled" class="tm-field">
+              <span class="tm-field-label">NanoWakeWord architecture</span>
+              <select :value="nwwArchitecture" :disabled="Boolean(busy)" @change="update(wakeValues, 'nww_architecture', ($event.target as HTMLSelectElement).value)">
+                <option v-for="variant in checkedModel.nww_architectures" :key="variant" :value="variant">{{ variant.toUpperCase() }}</option>
+              </select>
+            </label>
+          </div>
+        </template>
       </section>
-
-      <div v-else class="tm-wake-engine-note"><strong>{{ activeWakeLabel }} selected</strong><span>{{ wakeEngineDetails[wakeEngine]?.short }} Wake-model selection is not needed for this mode.</span></div>
+      <label class="tm-field tm-wake-picker-activation">
+        <span class="tm-field-label">Wake engine</span>
+        <select :value="wakeEngine" :disabled="Boolean(busy)" @change="chooseWakeEngine(($event.target as HTMLSelectElement).value)">
+          <option v-for="option in optionsFor(wakeFields.wake_engine)" :key="optionValue(option)" :value="optionValue(option)">{{ optionLabel(option) }}</option>
+        </select>
+        <small v-if="wakeEngine !== 'micro_wake_word'">{{ wakeEngineDetails[wakeEngine]?.short }}</small>
+      </label>
     </article>
 
     <article v-if="trainerSettingsForm" class="tm-form-card tm-wake-training-card">
-      <header><div><span class="tv-eyebrow">Step 2 · Audio capture</span><h3>Send audio to trainer</h3><p>Satellites upload directly to the trainer URL. No link required.</p></div></header>
+      <header><div><h3>Send audio to trainer</h3><p>Satellites upload directly to the trainer URL. No link required.</p></div></header>
       <div class="tm-wake-feedback-grid">
         <label class="tm-wake-toggle-card"><span><strong>Good wakes</strong><small>Send confirmed wakes to improve recognition.</small></span><input v-model="trainerSettingsValues.capture_wake_audio" type="checkbox" :disabled="Boolean(busy)" @change="update(trainerSettingsValues, 'capture_wake_audio', trainerSettingsValues.capture_wake_audio)" /></label>
         <label class="tm-wake-toggle-card"><span><strong>Close misses</strong><small>Send near-wakes that can improve model tuning.</small></span><input v-model="trainerSettingsValues.capture_close_misses" type="checkbox" :disabled="Boolean(busy)" @change="update(trainerSettingsValues, 'capture_close_misses', trainerSettingsValues.capture_close_misses)" /></label>
@@ -408,7 +551,7 @@ defineExpose({ apply, refresh });
     </article>
 
     <article v-if="wakeForm && wakeEngine === 'micro_wake_word'" class="tm-form-card tm-wake-tuning-card">
-      <header><div><span class="tv-eyebrow">Step 3 · Tune</span><h3>Wake model overrides</h3><p>Each active engine starts with the values validated by its selected bundle. Enable an override only when you want to trade sensitivity, false wakes, or response time.</p></div><span class="tm-speech-status-chip">{{ activeWakeLabel }}</span></header>
+      <header><div><h3>Wake model overrides</h3><p>Each active engine starts with the values validated by its selected bundle. Enable an override only when you want to trade sensitivity, false wakes, or response time.</p></div><span class="tm-speech-status-chip">{{ activeWakeLabel }}</span></header>
       <div class="tm-wake-tuning-grid">
         <section v-if="mwwEnabled" class="tm-wake-tuning-model" :class="{ active: Boolean(wakeValues.mww_tuning_override_enabled) }">
           <header><i>MW</i><div><strong>microWakeWord</strong><small>Bundle: threshold {{ wakeFields.mww_threshold_override?.default }} · window {{ wakeFields.mww_sliding_window_override?.default }}</small></div></header>
@@ -441,7 +584,7 @@ defineExpose({ apply, refresh });
     </article>
 
     <article v-if="verifierForm" class="tm-form-card tm-wake-verifier-card">
-      <header><div><span class="tv-eyebrow">Step 4 · Verify</span><h3>STT wake verification</h3><p>Use the selected Speech STT engine for a fast second opinion after an on-device wake.</p></div><span class="tm-speech-status-chip">{{ verifierStt }}</span></header>
+      <header><div><h3>STT wake verification</h3><p>Use the selected Speech STT engine for a fast second opinion after an on-device wake.</p></div><span class="tm-speech-status-chip">{{ verifierStt }}</span></header>
       <div class="tm-choice-grid tm-wake-verifier-grid" role="group" aria-label="Wake verification mode">
         <button v-for="option in optionsFor(verifierModeField)" :key="optionValue(option)" type="button" :class="{ active: verifierMode === optionValue(option) }" :disabled="Boolean(busy)" @click="chooseVerifierMode(optionValue(option))"><i>{{ verifierDetails[optionValue(option)]?.mark }}</i><span><strong>{{ verifierDetails[optionValue(option)]?.label || optionLabel(option) }}</strong><small>{{ verifierDetails[optionValue(option)]?.short }}</small></span><b>✓</b></button>
       </div>

@@ -1,5 +1,53 @@
+import { onBeforeUnmount, onMounted } from "vue";
 import { postJson } from "../../../shared/api";
 import type { JsonRow } from "../../types";
+
+export function useVoiceRuntimeUpdates(
+  endpoint: () => string,
+  refresh: () => void,
+  intervalMs: number,
+) {
+  let source: EventSource | null = null;
+  let queuedRefresh: number | undefined;
+  let pollTimer: number | undefined;
+
+  function scheduleRefresh() {
+    if (document.visibilityState !== "visible" || queuedRefresh !== undefined) return;
+    queuedRefresh = window.setTimeout(() => {
+      queuedRefresh = undefined;
+      if (document.visibilityState === "visible") refresh();
+    }, 150);
+  }
+
+  function connect() {
+    if (source || document.visibilityState !== "visible" || typeof window.EventSource !== "function") return;
+    source = new EventSource(`${endpoint()}/events`);
+    source.addEventListener("update", scheduleRefresh);
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState === "visible") {
+      connect();
+      scheduleRefresh();
+    } else {
+      source?.close();
+      source = null;
+    }
+  }
+
+  onMounted(() => {
+    connect();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    // Metrics still refresh periodically, including when the stream is unavailable.
+    pollTimer = window.setInterval(scheduleRefresh, intervalMs);
+  });
+  onBeforeUnmount(() => {
+    source?.close();
+    window.clearInterval(pollTimer);
+    window.clearTimeout(queuedRefresh);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  });
+}
 
 export function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value ?? {})) as T;

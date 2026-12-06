@@ -16,7 +16,7 @@ test("every original settings panel remains reachable", () => {
 test("every model and satellite screen has exactly one canonical destination", () => {
   for (const [panel, children] of Object.entries({
     models: ["huggingface", "routing", "listening", "speech", "wake", "vision", "audio-understanding", "speakerid", "emotionid", "faceid"],
-    esphome: ["satellites", "firmware", "stereo", "airplay", "presence", "stats", "platform"],
+    esphome: ["satellites", "firmware", "stereo", "airplay", "bluetooth", "stats", "platform"],
   })) {
     assert.deepEqual(settingsPages.filter(page => page.panel === panel).map(page => page.child).sort(), children.sort());
     for (const child of children) {
@@ -36,6 +36,10 @@ test("groups, section navigation, and page IDs have no orphaned routes", () => {
   }
   for (const category of settingsCategories) assert.ok(settingsPages.some(page => page.category === category.id));
   assert.equal(settingsPages.find(page => page.id === "login").category, "access");
+  assert.deepEqual(
+    settingsPages.filter(page => page.category === "voice" && page.section === "voice").map(page => page.id),
+    ["wake", "listening", "speech"],
+  );
 });
 
 test("legacy selection normalizes input and retains sensible fallbacks", () => {
@@ -49,7 +53,7 @@ test("legacy selection normalizes input and retains sensible fallbacks", () => {
 });
 
 test("plain-language and technical searches find settings in their new locations", () => {
-  for (const [query, id] of [["wake word", "wake"], ["password", "login"], ["Emotion ID", "emotionid"], ["Redis encryption", "redis"], ["AirPlay", "airplay"], ["presence bluetooth", "presence"], ["Discord reactions", "misc"], ["Hydra ledger", "hydra"], ["GGUF", "models"], ["display brightness", "esphome"], ["admin plugin", "advanced"]]) {
+  for (const [query, id] of [["wake word", "wake"], ["password", "login"], ["Emotion ID", "emotionid"], ["Redis encryption", "redis"], ["AirPlay", "airplay"], ["pair Bluetooth devices", "bluetooth"], ["Discord reactions", "misc"], ["Hydra ledger", "hydra"], ["GGUF", "models"], ["display brightness", "esphome"], ["admin plugin", "advanced"]]) {
     assert.ok(searchSettings(query).some(page => page.id === id), `${query} should find ${id}`);
   }
   assert.deepEqual(searchSettings("   "), []);

@@ -31,6 +31,7 @@ from tater_voice import native_satellite  # noqa: E402
 
 class _VoiceSessionRuntime:
     def __init__(self, **values: object) -> None:
+        self.speaker_focus = None
         self.command_listen_started_ts = 0.0
         self.wake_vad_guard_remaining_bytes = 0
         self.__dict__.update(values)
@@ -184,6 +185,27 @@ class NativeWakePrerollTests(unittest.IsolatedAsyncioTestCase):
         session.wake_vad_guard_remaining_bytes = 0
         self.assertTrue(await mark_boundary("native:test"))
         self.assertEqual(0, session.wake_vad_guard_remaining_bytes)
+
+    async def test_speaker_focus_receives_only_wake_audio_before_the_marked_boundary(self) -> None:
+        focus = mock.Mock()
+        session = _VoiceSessionRuntime(
+            session_id="session-1",
+            speaker_focus=focus,
+            audio_format={"rate": 16000, "width": 2, "channels": 1},
+            wake_preroll_boundary_expected=True,
+            wake_preroll_boundary_received=False,
+            wake_preroll_chunks=0,
+            wake_preroll_bytes=0,
+            audio_buffer=bytearray(),
+        )
+        runtime = {"lock": asyncio.Lock(), "session": session}
+        PIPELINE_HELPERS["_selector_runtime"] = lambda _selector: runtime
+        PIPELINE_HELPERS["_native_discard_wake_preroll"](session, b"wake", 100.0)
+        boundary = PIPELINE_HELPERS["_native_mark_wake_preroll_complete"]
+        self.assertTrue(await boundary("native:test"))
+        self.assertTrue(await boundary("native:test"))
+        self.assertEqual(focus.mock_calls, [mock.call.add_wake_audio(b"wake"), mock.call.finish_wake_audio()])
+        self.assertFalse(session.audio_buffer)
 
     def test_pre_boundary_audio_is_accounted_but_not_added_to_stt(self) -> None:
         session = _VoiceSessionRuntime(

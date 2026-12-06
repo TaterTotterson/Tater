@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import ast
 import asyncio
+import contextlib
 import pathlib
+import threading
 import unittest
+from unittest import mock
 
 from system_tasks import CoreTaskRunManager, SystemTaskManager
 
@@ -12,6 +16,30 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class SystemTaskManagerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_voice_runtime_stream_delivers_worker_thread_updates_and_unsubscribes(self) -> None:
+        path = REPO_ROOT / "tater/web/application.py"
+        names = {"_notify_voice_runtime_changed", "_stream_voice_runtime_updates"}
+        definitions = [
+            node for node in ast.parse(path.read_text()).body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names
+        ]
+        subscribers = set()
+        scope = {
+            "asyncio": asyncio,
+            "contextlib": contextlib,
+            "Request": object,
+            "voice_satellite_snapshot_lock": threading.RLock(),
+            "voice_runtime_subscribers": subscribers,
+        }
+        exec(compile(ast.Module(body=definitions, type_ignores=[]), str(path), "exec"), scope)
+        request = mock.Mock(is_disconnected=mock.AsyncMock(return_value=False))
+        async with contextlib.aclosing(scope["_stream_voice_runtime_updates"](request)) as stream:
+            self.assertIn("event: update", await anext(stream))
+            self.assertEqual(len(subscribers), 1)
+            await asyncio.to_thread(scope["_notify_voice_runtime_changed"])
+            self.assertIn("event: update", await asyncio.wait_for(anext(stream), timeout=1.0))
+        self.assertFalse(subscribers)
+
     async def test_manual_runs_are_coalesced_and_report_timing(self) -> None:
         manager = SystemTaskManager()
         started = asyncio.Event()

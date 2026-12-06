@@ -1404,6 +1404,14 @@ def _firmware_settings_payload(
 ) -> Dict[str, Any]:
     from . import native_live_settings
 
+    caps = capabilities or {}
+    accepts_bundle = (
+        _as_int(caps.get("wake_bundle_version"), 0, minimum=0, maximum=100) >= 4
+        or _as_int(caps.get("wake_bundle_verifier_version"), 0, minimum=0, maximum=100) >= 1
+    )
+    accepts_boundary = _as_bool(caps.get("wake_boundary"), False) or (
+        _as_int(caps.get("wake_boundary_version"), 0, minimum=0, maximum=100) >= 1
+    )
     settings = native_live_settings.firmware_settings_snapshot(
         selector,
         board=board,
@@ -1427,43 +1435,46 @@ def _firmware_settings_payload(
             )
     family = native_live_settings.wake_family_for(capabilities=capabilities, board=board)
     if family != "echo":
-        # A shared matched wake bundle still supplies the model for MWW-only
-        # satellites. Boundary-capable firmware needs the complete bundle;
-        # older firmware receives only its MWW manifest through the proxy.
         shared = native_live_settings.shared_wake_settings_snapshot()
-        boundary_capable = _as_bool((capabilities or {}).get("wake_boundary"), False)
-        try:
-            boundary_version = int((capabilities or {}).get("wake_boundary_version") or 0)
-        except (TypeError, ValueError):
-            boundary_version = 0
-        boundary_bundle = (
-            (boundary_capable or boundary_version >= 1)
-            and _as_bool(shared.get("bundle_has_boundary"), False)
-            and _lower(shared.get("oww_wake_word")) == "custom_url"
-            and bool(_text(shared.get("oww_wake_word_url")))
-        )
+        bundle_source = _text(shared.get("wake_bundle_url"))
+        bundle_schema = _as_int(shared.get("wake_bundle_schema_version"), 0, minimum=0, maximum=100)
+        bundle_boundary = _as_bool(shared.get("wake_bundle_has_boundary"), False)
         paired_custom_bundle = (
             _lower(shared.get("wake_detector_mode")) in {"oww", "nww", "mww_oww", "mww_nww", "dual"}
             and _lower(shared.get("oww_wake_word")) == "custom_url"
-            and bool(_text(shared.get("oww_wake_word_url")))
         )
-        if paired_custom_bundle or boundary_bundle:
+        if not bundle_source and _lower(shared.get("oww_wake_word")) == "custom_url":
+            # Previously saved shared profiles recorded the bundle on the companion lane.
+            bundle_boundary = _as_bool(shared.get("bundle_has_boundary"), False)
+            if paired_custom_bundle or bundle_boundary:
+                bundle_source = _text(shared.get("oww_wake_word_url"))
+                bundle_schema = 4 if bundle_boundary else 0
+        detector_source = _text(settings.get("wake_word_url"))
+        redirected_legacy = (
+            _lower(settings.get("wake_word")) == "custom_url"
+            and bool(detector_source)
+            and _text(shared.get("wake_profile_download_url")) not in {"", detector_source}
+        )
+        if bundle_source or redirected_legacy:
             row = _clients.get(_canonical_selector(selector))
             peer_host = _text(row.get("client_host")) if isinstance(row, dict) else ""
             try:
                 from . import wake_package_proxy
 
                 service_url = _vp()._service_base_url_for_peer(peer_host)
-                manifest_url, bundle_url = wake_package_proxy.register_dual_bundle(
-                    service_url,
-                    _text(shared.get("oww_wake_word_url")),
-                )
-                settings["wake_word"] = "custom_url"
-                settings["wake_word_url"] = (
-                    bundle_url
-                    if boundary_bundle
-                    else manifest_url
-                )
+                revision = _text(shared.get("wake_model_revision"))
+                if bundle_source:
+                    manifest_url, bundle_url = wake_package_proxy.register_dual_bundle(
+                        service_url, bundle_source, revision=revision,
+                    )
+                    settings["wake_word"] = "custom_url"
+                    settings["wake_word_url"] = (
+                        bundle_url
+                        if bundle_schema == 4 and (accepts_bundle or (accepts_boundary and bundle_boundary))
+                        else manifest_url
+                    )
+                else:
+                    settings["wake_word_url"] = wake_package_proxy.register_manifest(service_url, detector_source, revision=revision)
             except (ValueError, RuntimeError) as exc:
                 _vp().logger.warning(
                     "[native-satellite] could not prepare MWW half of shared wake bundle selector=%s: %s",
@@ -1519,9 +1530,11 @@ def _firmware_settings_payload(
         service_url = _vp()._service_base_url_for_peer(peer_host)
         if paired_custom_bundle:
             bundle_source_url = nww_source_url if mode == "mww_nww" else oww_source_url
-            manifest_url, bundle_url = wake_package_proxy.register_dual_bundle(service_url, bundle_source_url)
+            manifest_url, bundle_url = wake_package_proxy.register_dual_bundle(
+                service_url, bundle_source_url, revision=_text(settings.get("wake_model_revision")),
+            )
             settings["wake_word"] = "custom_url"
-            settings["wake_word_url"] = manifest_url
+            settings["wake_word_url"] = bundle_url if accepts_bundle else manifest_url
             if mode == "mww_nww":
                 settings["nww_wake_word"] = "custom_url"
                 settings["nww_wake_word_url"] = bundle_url
@@ -1529,22 +1542,22 @@ def _firmware_settings_payload(
                 settings["oww_wake_word"] = "paired_bundle"
                 settings["oww_wake_word_url"] = bundle_url
         elif mww_source_url:
-            boundary_capable = _as_bool((capabilities or {}).get("wake_boundary"), False)
-            try:
-                boundary_version = int((capabilities or {}).get("wake_boundary_version") or 0)
-            except (TypeError, ValueError):
-                boundary_version = 0
-            if (
-                (boundary_capable or boundary_version >= 1)
-                and mww_source_url.lower().split("?", 1)[0].endswith(".wake-bundle.json")
-            ):
-                settings["wake_word_url"] = wake_package_proxy.register_bundle(service_url, mww_source_url)
+            shared = native_live_settings.shared_wake_settings_snapshot()
+            bundle_source = _text(shared.get("wake_bundle_url"))
+            revision = _text(settings.get("wake_model_revision"))
+            if bundle_source:
+                manifest_url, bundle_url = wake_package_proxy.register_dual_bundle(service_url, bundle_source, revision=revision)
+                bundle_schema = _as_int(shared.get("wake_bundle_schema_version"), 0, minimum=0, maximum=100)
+                boundary = _as_bool(shared.get("wake_bundle_has_boundary"), False)
+                settings["wake_word_url"] = bundle_url if bundle_schema == 4 and (accepts_bundle or (accepts_boundary and boundary)) else manifest_url
+            elif accepts_boundary and mww_source_url.lower().split("?", 1)[0].endswith(".wake-bundle.json"):
+                settings["wake_word_url"] = wake_package_proxy.register_bundle(service_url, mww_source_url, revision=revision)
             else:
-                settings["wake_word_url"] = wake_package_proxy.register_manifest(service_url, mww_source_url)
+                settings["wake_word_url"] = wake_package_proxy.register_manifest(service_url, mww_source_url, revision=revision)
         if oww_source_url and not paired_custom_bundle:
-            settings["oww_wake_word_url"] = wake_package_proxy.register_bundle(service_url, oww_source_url)
+            settings["oww_wake_word_url"] = wake_package_proxy.register_bundle(service_url, oww_source_url, revision=_text(settings.get("oww_model_revision")))
         if nww_source_url and not paired_custom_bundle:
-            settings["nww_wake_word_url"] = wake_package_proxy.register_bundle(service_url, nww_source_url)
+            settings["nww_wake_word_url"] = wake_package_proxy.register_bundle(service_url, nww_source_url, revision=_text(settings.get("nww_model_revision")))
     except (ValueError, RuntimeError) as exc:
         _vp().logger.warning(
             "[native-satellite] could not prepare local wake package selector=%s: %s",

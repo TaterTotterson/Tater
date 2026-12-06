@@ -147,10 +147,11 @@ class WakeTrainerLinkTests(unittest.TestCase):
         self.assertEqual(wake_trainer_link.status()["last_wake_word_url"], wake_url)
         save.assert_awaited_once_with(
             {
+                "wake_detector_mode": "mww",
                 "wake_word": "custom_url",
                 "wake_word_url": wake_url,
             },
-            wake_family="mww",
+            wake_family="shared",
         )
 
     def test_voice_settings_actions_start_and_poll_tater_pairing(self) -> None:

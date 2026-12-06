@@ -19,6 +19,86 @@ class WakePackageProxyTests(unittest.TestCase):
         wake_package_proxy._PACKAGES.clear()
         wake_package_proxy._PACKAGE_FETCH_LOCKS.clear()
 
+    def test_verifier_only_bundle_from_extensionless_url_reaches_capable_firmware(self) -> None:
+        source = "https://example.test/download?id=hey-tater"
+        resolved = "https://files.example.test/wakes/current"
+        model_sha = "a" * 64
+        verifier = b'{"type":"phone_path_verifier"}'
+        bundle = {
+            "type": "tater_wake_word_bundle", "schema_version": 4, "wake_word": "Hey Tater",
+            "micro_wake_word": {"model": "hey.tflite", "model_sha256": model_sha, "model_size_bytes": 100},
+            "wake_verifier": {
+                "type": "phone_path_verifier", "version": 1, "model": "hey.verifier.json",
+                "model_sha256": hashlib.sha256(verifier).hexdigest(), "model_size_bytes": len(verifier),
+                "detector_sha256": model_sha, "acoustic_sha256": "b" * 64,
+            },
+        }
+        raw = json.dumps(bundle).encode()
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = raw
+        response.__enter__.return_value.geturl.return_value = resolved
+        with mock.patch.object(native_live_settings, "urlopen", return_value=response):
+            profile = native_live_settings._profile_for_save({"wake_word": "custom_url", "wake_word_url": source}, {})
+            self.assertEqual(native_live_settings.preview_wake_model(source), {
+                "name": "Hey Tater", "oww": False, "nww_architectures": [],
+                "boundary": False, "verifier": True,
+            })
+        self.assertEqual(profile["wake_profile_error"], "")
+        settings = native_live_settings.normalize_settings({
+            **profile, "wake_word": "custom_url", "wake_word_url": source, "wake_detector_mode": "mww",
+            "wake_oww_enabled": False, "wake_nww_enabled": False,
+        })
+        self.assertEqual(settings["wake_bundle_url"], source)
+        vp = mock.Mock()
+        vp._service_base_url_for_peer.return_value = "http://tater.test"
+        with (
+            mock.patch.object(native_live_settings, "firmware_settings_snapshot", side_effect=lambda *args, **kwargs: dict(settings)),
+            mock.patch.object(native_live_settings, "shared_wake_settings_snapshot", return_value=settings),
+            mock.patch.object(native_satellite, "_vp", return_value=vp),
+        ):
+            newer = native_satellite._firmware_settings_payload(
+                "native:voicepe-test", board="voice-pe", capabilities={"wake_bundle_verifier_version": 1},
+            )
+            older = native_satellite._firmware_settings_payload(
+                "native:voicepe-test", board="voice-pe", capabilities={"wake_boundary": True},
+            )
+        self.assertTrue(newer["wake_word_url"].endswith("/bundle.wake-bundle.json"))
+        self.assertTrue(older["wake_word_url"].endswith("/manifest.json"))
+        package_id = urlsplit(newer["wake_word_url"]).path.split("/")[-2]
+        proxy = wake_package_proxy
+        with mock.patch.object(proxy, "_download", side_effect=[
+            (raw, resolved), (verifier, "https://files.example.test/wakes/hey.verifier.json"),
+        ]) as download:
+            proxied = json.loads(proxy.bundle_bytes(package_id))
+            self.assertEqual(proxied["wake_verifier"]["model"], "verifier.json")
+            self.assertNotIn("wake_boundary", proxied)
+            self.assertEqual(proxy.verifier_profile_bytes(package_id), verifier)
+            self.assertEqual(json.loads(proxy.manifest_bytes(package_id))["model"], "model.tflite")
+            self.assertEqual(download.call_args_list[0].args[0], source)
+            self.assertEqual(download.call_args.args[0], "https://files.example.test/wakes/hey.verifier.json")
+        with mock.patch.object(proxy, "_download", return_value=(b"x" * len(verifier), resolved)):
+            with self.assertRaisesRegex(proxy.WakePackageProxyError, "verifier profile does not match"):
+                proxy._verifier_profile_bytes_uncached(package_id)
+
+    def test_github_legacy_json_and_republished_bundle_urls(self) -> None:
+        github = "https://github.com/owner/wakes/blob/main/models/hey.esphome.json#L1"
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"wake_word":"Hey Tater","model":"hey.tflite"}'
+        with mock.patch.object(native_live_settings, "urlopen", return_value=response) as fetch:
+            legacy = native_live_settings._fetch_wake_profile_json(github)
+            self.assertEqual(native_live_settings.preview_wake_model(github), {
+                "name": "Hey Tater", "oww": False, "nww_architectures": [],
+                "boundary": False, "verifier": False,
+            })
+        self.assertEqual(fetch.call_args.args[0].full_url, "https://raw.githubusercontent.com/owner/wakes/main/models/hey.esphome.json")
+        self.assertEqual(legacy["wake_profile_model_url"], "https://raw.githubusercontent.com/owner/wakes/main/models/hey.tflite")
+        self.assertFalse(legacy["wake_bundle_url"])
+        bundle = "https://trainer.test/api/hey.wake-bundle.json"
+        self.assertNotEqual(
+            wake_package_proxy.register_bundle("http://tater.test", bundle, revision="version-one"),
+            wake_package_proxy.register_bundle("http://tater.test", bundle, revision="version-two"),
+        )
+
     def test_echo_firmware_settings_use_tater_lan_proxy(self) -> None:
         selector = "native:echo-test"
         source_url = "https://models.example/jojo.json"
@@ -168,11 +248,16 @@ class WakePackageProxyTests(unittest.TestCase):
         vp = mock.Mock()
         vp._service_base_url_for_peer.return_value = "http://10.4.20.210:8501"
         with (
-            mock.patch.object(native_live_settings, "firmware_settings_snapshot", return_value=dict(settings)),
+            mock.patch.object(native_live_settings, "firmware_settings_snapshot", side_effect=lambda *args, **kwargs: dict(settings)),
             mock.patch.object(native_satellite, "_vp", return_value=vp),
         ):
             output = native_satellite._firmware_settings_payload(selector, board="biscuit")
+            with_verifier = native_satellite._firmware_settings_payload(
+                selector, board="biscuit", capabilities={"wake_bundle_verifier_version": 1},
+            )
 
+        self.assertEqual(with_verifier["wake_word_url"], with_verifier["oww_wake_word_url"])
+        self.assertTrue(with_verifier["wake_word_url"].endswith("/bundle.wake-bundle.json"))
         manifest_parts = urlsplit(output["wake_word_url"]).path.split("/")
         bundle_parts = urlsplit(output["oww_wake_word_url"]).path.split("/")
         self.assertEqual(manifest_parts[-2], bundle_parts[-2])

@@ -9,6 +9,7 @@ import math
 import os
 import re
 import threading
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -23,6 +24,7 @@ from spud_link_models import should_use_hub as spud_link_should_use_hub
 
 from . import runtime as esphome_runtime
 from . import identity_backends as identity_models
+from . import speaker_focus
 
 
 logger = logging.getLogger("voice_core")
@@ -105,6 +107,7 @@ _ENGINE_REQUESTED_DEVICE = ""
 _ENGINE_AUTH_FINGERPRINT = ""
 _ENGINE_ERROR = ""
 _PENDING_LOCK = threading.Lock()
+_PROFILES_LOCK = threading.RLock()
 _PENDING_ENROLLMENT: Dict[str, Any] = {}
 
 
@@ -127,13 +130,34 @@ def _setting_specs() -> List[Dict[str, Any]]:
             "description": "Try to identify which enrolled person is speaking before Hydra runs.",
         },
         {
+            "key": speaker_focus.ENDPOINT_SETTING,
+            "label": "End listening when the enrolled speaker stops",
+            "type": "checkbox",
+            "default": speaker_focus.DEFAULT_ENABLED,
+            "description": "Use speaker focus to end the turn when a television or another voice keeps talking.",
+        },
+        {
+            "key": speaker_focus.EXTRACT_SETTING,
+            "label": "Extract the enrolled voice for transcription",
+            "type": "checkbox",
+            "default": speaker_focus.DEFAULT_ENABLED,
+            "description": "Filter overlapping voices before transcription. May increase response time.",
+        },
+        {
+            "key": speaker_focus.TARGET_SETTING,
+            "label": "Focus voice",
+            "type": "select",
+            "default": "",
+            "description": "Automatically match the person who woke the satellite, or set a fixed focus voice.",
+        },
+        {
             "key": "VOICE_SPEAKER_ID_BEST_MATCH",
             "label": "Best Match Mode",
             "type": "checkbox",
             "default": DEFAULT_SPEAKER_ID_BEST_MATCH,
             "description": (
-                "Always use the closest enrolled speaker instead of requiring the threshold and margin. "
-                "Warning: unknown voices can be assigned to someone who is enrolled."
+                "Use the closest enrolled speaker for Voice ID. "
+                "Speaker Focus uses a lower minimum score in this mode."
             ),
         },
         {
@@ -215,6 +239,126 @@ def _settings() -> Dict[str, Any]:
                 redis_client.hset(SPEAKER_ID_SETTINGS_HASH_KEY, mapping=row)
             return row
     return {}
+
+
+def _speaker_focus_directory() -> Path:
+    return SPEAKER_ID_MODEL_ROOT / speaker_focus.MODEL_DIRECTORY
+
+
+def _focus_voiceprint(profile: Dict[str, Any]) -> Dict[str, Any]:
+    for sample in reversed(profile.get("samples") or []):
+        voiceprint = sample.get("focus_voiceprint")
+        if voiceprint:
+            return voiceprint
+    return {}
+
+
+def new_speaker_focus_turn(
+    selector: str, audio_format: Dict[str, int], *, wake_preroll_boundary: bool = False,
+) -> Tuple[speaker_focus.SpeakerFocusTurn | None, str]:
+    values = _settings()
+    as_bool = _vp()._as_bool
+    endpoint = as_bool(values.get(speaker_focus.ENDPOINT_SETTING), speaker_focus.DEFAULT_ENABLED)
+    extract = as_bool(values.get(speaker_focus.EXTRACT_SETTING), speaker_focus.DEFAULT_ENABLED)
+    if not (endpoint or extract) or not as_bool(values.get("VOICE_SPEAKER_ID_ENABLED"), False):
+        return None, ""
+    if (audio_format.get("rate"), audio_format.get("width"), audio_format.get("channels")) != (16000, 2, 1):
+        return None, "audio_format"
+    if spud_link_should_use_hub("speaker_id", redis_conn=redis_client):
+        return None, "hub_speaker_id"
+    pending = _pending_enrollment_state()
+    if pending and _vp()._text(pending.get("selector")) in {"", selector}:
+        return None, ""
+    directory = _speaker_focus_directory()
+    if not speaker_focus.model_installed(directory):
+        return None, "model_missing"
+
+    profiles = _all_speakers()
+    signature = _embedding_model_signature(speaker_embedding_model_metadata(dimensions=256), dimensions=256)
+    embeddings = {
+        profile["id"]: _speaker_average_embedding(profile, model_signature=signature)
+        for profile in profiles
+    }
+    ready = {
+        profile["id"]: voiceprint
+        for profile in profiles
+        if len(embeddings[profile["id"]]) == 256 and (voiceprint := _focus_voiceprint(profile))
+    }
+    if not ready:
+        return None, "needs_enrollment"
+    selected = _vp()._text(values.get(speaker_focus.TARGET_SETTING))
+    if selected and selected not in ready:
+        return None, "choose_speaker"
+    if not selected and len(ready) == 1:
+        selected = next(iter(ready))
+
+    best_match = as_bool(values.get("VOICE_SPEAKER_ID_BEST_MATCH"), DEFAULT_SPEAKER_ID_BEST_MATCH)
+    if best_match:
+        minimum = speaker_focus.BEST_MATCH_CONFIRMATION_THRESHOLD
+        margin = 0.0
+    else:
+        minimum = max(speaker_focus.CONFIRMATION_THRESHOLD, _match_threshold())
+        margin = max(0.05, _match_margin())
+    selection_margin = max(0.05, margin)
+    embeddings = {profile: vector for profile, vector in embeddings.items() if len(vector) == 256}
+    names = {profile["id"]: _vp()._text(profile.get("name")) for profile in profiles}
+
+    def scores_for(audio: bytes) -> Dict[str, float]:
+        waveform = _pcm_to_waveform(audio, audio_format)
+        # Leave the original turn available if an earlier Voice ID request
+        # owns the engine. An unavailable check cannot pick a speaker.
+        if not _ENGINE_LOCK.acquire(blocking=False):
+            return {}
+        try:
+            if _ENGINE is None:
+                return {}
+            query = _ENGINE.embed(waveform).tolist()
+        finally:
+            _ENGINE_LOCK.release()
+        scores = {profile: _cosine_similarity(query, vector) for profile, vector in embeddings.items()}
+        return {profile: score for profile, score in scores.items() if math.isfinite(score)}
+
+    def confirmation(profile: str):
+        def confirm_voice(audio: bytes) -> Tuple[bool, float | None]:
+            scores = scores_for(audio)
+            score = scores.pop(profile, None)
+            if score is None:
+                return False, None
+            runner_up = max(scores.values(), default=-1.0)
+            matched = score >= minimum and score - runner_up >= margin
+            _debug(
+                f"speaker focus extracted voice confirmed={matched} score={score:.3f} "
+                f"cutoff={minimum:.3f} best_match={best_match}"
+            )
+            return matched, score
+        return confirm_voice
+
+    if selected:
+        return speaker_focus.SpeakerFocusTurn(
+            directory, ready[selected], confirmation(selected), endpoint=endpoint,
+            extract=extract, speaker_name=names[selected],
+        ), ""
+
+    voices = {
+        profile: speaker_focus.FocusVoice(names[profile], voiceprint, confirmation(profile))
+        for profile, voiceprint in ready.items()
+    }
+
+    def match_wake(audio: bytes) -> Tuple[str, float | None]:
+        scores = scores_for(audio)
+        if not scores:
+            return "", None
+        winner = max(scores, key=scores.get)
+        score = scores.pop(winner)
+        runner_up = max(scores.values(), default=-1.0)
+        if winner in voices and score >= minimum and score - runner_up >= selection_margin:
+            return winner, score
+        return "", score
+
+    return speaker_focus.SpeakerFocusTurn(
+        directory, None, None, endpoint=endpoint, extract=extract, voices=voices,
+        wake_match=match_wake if wake_preroll_boundary else None, selection_margin=selection_margin,
+    ), ""
 
 
 def _get_bool_setting(name: str, default: bool) -> bool:
@@ -316,7 +460,7 @@ def _embedding_model_signature(metadata: Any, *, dimensions: int = 0) -> str:
     )
 
 
-def settings_fields() -> List[Dict[str, Any]]:
+def settings_fields(profiles: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     vp = _vp()
     current = _settings()
     routed_via_hub = spud_link_should_use_hub("speaker_id", redis_conn=redis_client)
@@ -344,6 +488,14 @@ def settings_fields() -> List[Dict[str, Any]]:
                 row["description"] = "Enabled by the Speaker ID route in SpudLink settings."
             else:
                 row["description"] = "The paired Spud Hub controls the embedding model."
+        if key in {speaker_focus.ENDPOINT_SETTING, speaker_focus.EXTRACT_SETTING, speaker_focus.TARGET_SETTING}:
+            row["disabled"] = routed_via_hub or not speaker_focus.model_installed(_speaker_focus_directory())
+        if key == speaker_focus.TARGET_SETTING:
+            speakers = _all_speakers() if profiles is None else profiles
+            row["options"] = [{"value": "", "label": "Automatic for each wake"}] + [
+                {"value": profile["id"], "label": profile["name"]}
+                for profile in speakers if _focus_voiceprint(profile)
+            ]
         rows.append(row)
     return rows
 
@@ -373,6 +525,10 @@ def save_settings_values(values: Dict[str, Any]) -> Dict[str, Any]:
             normalized = str(number)
         else:
             normalized = vp._text(raw_value)
+        if key == speaker_focus.TARGET_SETTING and normalized and not any(
+            profile["id"] == normalized and _focus_voiceprint(profile) for profile in _all_speakers()
+        ):
+            raise ValueError("Choose a speaker with a saved Speaker Focus voiceprint.")
         if normalized != vp._text(current.get(key)):
             mapping[key] = normalized
             changed.append(key)
@@ -421,7 +577,17 @@ def _save_profiles(data: Dict[str, Any]) -> None:
     payload = dict(data or {})
     payload["version"] = 2
     payload["speakers"] = list(payload.get("speakers") or [])
-    SPEAKER_ID_PROFILES_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    encoded = json.dumps(payload, ensure_ascii=False, indent=2)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=SPEAKER_ID_PROFILES_PATH.parent, delete=False,
+    ) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(encoded)
+            output.close()
+            temporary.replace(SPEAKER_ID_PROFILES_PATH)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _normalize_speaker_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -442,16 +608,18 @@ def _normalize_speaker_row(row: Dict[str, Any]) -> Dict[str, Any]:
             vector = [float(item) for item in embedding]
             if vector:
                 model = _normalize_embedding_model(sample.get("embedding_model"), dimensions=len(vector))
-                samples.append(
-                    {
-                        "embedding": vector,
-                        "created_ts": float(sample.get("created_ts") or time.time()),
-                        "speech_s": float(sample.get("speech_s") or 0.0),
-                        "embedding_model": model,
-                        "embedding_model_signature": _vp()._text(sample.get("embedding_model_signature"))
-                        or _embedding_model_signature(model, dimensions=len(vector)),
-                    }
-                )
+                normalized = {
+                    "embedding": vector,
+                    "created_ts": float(sample.get("created_ts") or time.time()),
+                    "speech_s": float(sample.get("speech_s") or 0.0),
+                    "embedding_model": model,
+                    "embedding_model_signature": _vp()._text(sample.get("embedding_model_signature"))
+                    or _embedding_model_signature(model, dimensions=len(vector)),
+                }
+                voiceprint = speaker_focus.normalize_voiceprint(sample.get("focus_voiceprint"))
+                if voiceprint:
+                    normalized["focus_voiceprint"] = voiceprint
+                samples.append(normalized)
     speaker["samples"] = samples
     return speaker
 
@@ -1113,9 +1281,7 @@ def add_enrollment_sample(
         )
     _log_info("enrollment sample start speaker_id=%s speech_s=%.2f", _vp()._text(speaker_id), effective_speech_s)
     _debug(f"enrollment sample start speaker_id={_vp()._text(speaker_id)!r} speech_s={effective_speech_s:.2f}")
-    speakers = _all_speakers()
-    target_index = next((index for index, row in enumerate(speakers) if _vp()._text(row.get("id")) == _vp()._text(speaker_id)), -1)
-    if target_index < 0:
+    if not any(profile["id"] == speaker_id for profile in _all_speakers()):
         raise KeyError("Speaker not found.")
     embedding, embedding_model, routing = _routed_speaker_embedding(
         audio_bytes=audio_bytes,
@@ -1132,13 +1298,26 @@ def add_enrollment_sample(
             dimensions=len(embedding),
         ),
     }
-    speaker = dict(speakers[target_index])
-    samples = list(speaker.get("samples") or [])
-    samples.append(sample)
-    speaker["samples"] = samples
-    speaker["updated_ts"] = time.time()
-    speakers[target_index] = speaker
-    _save_speakers(speakers)
+    directory = _speaker_focus_directory()
+    if routing.get("routed_via") != "spud_link" and speaker_focus.model_installed(directory):
+        try:
+            sample["focus_voiceprint"] = speaker_focus.capture_voiceprint(
+                directory, _pcm_to_waveform(audio_bytes, audio_format),
+            )
+        except Exception:
+            logger.warning("[speaker-focus] enrollment voiceprint unavailable", exc_info=True)
+    with _PROFILES_LOCK:
+        speakers = _all_speakers()
+        target_index = next((index for index, row in enumerate(speakers) if row["id"] == speaker_id), -1)
+        if target_index < 0:
+            raise KeyError("Speaker not found.")
+        speaker = dict(speakers[target_index])
+        samples = list(speaker.get("samples") or [])
+        samples.append(sample)
+        speaker["samples"] = samples
+        speaker["updated_ts"] = time.time()
+        speakers[target_index] = speaker
+        _save_speakers(speakers)
     _log_info(
         "enrollment sample saved speaker=%s sample_count=%s speech_s=%.2f",
         _vp()._text(speaker.get("name")) or "Speaker",
@@ -1153,6 +1332,7 @@ def add_enrollment_sample(
         "speaker_id": _vp()._text(speaker.get("id")),
         "speaker_name": _vp()._text(speaker.get("name")),
         "sample_count": len(samples),
+        "focus_voiceprint_saved": bool(sample.get("focus_voiceprint")),
         **routing,
     }
 
@@ -1199,6 +1379,7 @@ def _speaker_panel_row(row: Dict[str, Any], status: Dict[str, Any], selector_opt
         "speaker_id": vp._text(row.get("id")),
         "name": vp._text(row.get("name")),
         "sample_count": len(list(row.get("samples") or [])),
+        "focus_voiceprint_ready": bool(_focus_voiceprint(row)),
         "preferred_selector": preferred_selector,
         "updated_at": _pretty_timestamp(row.get("updated_ts")),
         "fields": [
@@ -1232,8 +1413,16 @@ def panel_payload(status: Dict[str, Any]) -> Dict[str, Any]:
     availability = runtime_availability()
     routed_via_hub = _vp()._text(availability.get("routed_via")) == "spud_link"
     last = last_result()
+    last_focus = speaker_focus.last_turn()
     return {
         "availability": availability,
+        "speaker_focus_model_installed": speaker_focus.model_installed(_speaker_focus_directory()),
+        "speaker_focus_best_match_minimum": speaker_focus.BEST_MATCH_CONFIRMATION_THRESHOLD,
+        "speaker_focus_last_turn": {
+            **last_focus,
+            "updated_at": _pretty_timestamp(last_focus.get("updated_ts")) if last_focus else "",
+        },
+        "speaker_focus_ready_profiles": sum(bool(_focus_voiceprint(profile)) for profile in speakers),
         "summary_metrics": [
             {
                 "label": "Enabled",
@@ -1250,7 +1439,7 @@ def panel_payload(status: Dict[str, Any]) -> Dict[str, Any]:
         "settings_sections": [
             {
                 "label": "Runtime",
-                "fields": settings_fields(),
+                "fields": settings_fields(speakers),
             }
         ],
         "selector_options": selector_options,
@@ -1304,79 +1493,82 @@ def handle_runtime_action(action_name: str, payload: Dict[str, Any], status: Dic
         return {"ok": True, "action": action, "message": "Canceled pending speaker capture.", "speaker_id": panel_payload(status)}
 
     if action == "speaker_id_speaker_create":
-        speaker_name = esphome_runtime.text(values.get("speaker_name") or body.get("speaker_name"))
-        if not speaker_name:
-            raise ValueError("speaker_name is required")
-        preferred_selector = _canonical_selector(
-            values.get("preferred_selector") or body.get("preferred_selector"),
-            status,
-        )
-        speakers = _all_speakers()
-        if any(esphome_runtime.lower(row.get("name")) == esphome_runtime.lower(speaker_name) for row in speakers):
-            raise ValueError(f"A speaker named {speaker_name} already exists.")
-        row = {
-            "id": uuid.uuid4().hex,
-            "name": speaker_name,
-            "preferred_selector": preferred_selector,
-            "created_ts": time.time(),
-            "updated_ts": time.time(),
-            "samples": [],
-        }
-        speakers.append(row)
-        _save_speakers(speakers)
-        _log_info("speaker created name=%s preferred_selector=%s", speaker_name, preferred_selector or "any")
-        _debug(f"speaker created name={speaker_name!r} preferred_selector={preferred_selector or 'any'}")
-        return {
-            "ok": True,
-            "action": action,
-            "message": f"Created speaker {speaker_name}. Capture a sample next.",
-            "speaker_id": panel_payload(status),
-        }
+        with _PROFILES_LOCK:
+            speaker_name = esphome_runtime.text(values.get("speaker_name") or body.get("speaker_name"))
+            if not speaker_name:
+                raise ValueError("speaker_name is required")
+            preferred_selector = _canonical_selector(
+                values.get("preferred_selector") or body.get("preferred_selector"),
+                status,
+            )
+            speakers = _all_speakers()
+            if any(esphome_runtime.lower(row.get("name")) == esphome_runtime.lower(speaker_name) for row in speakers):
+                raise ValueError(f"A speaker named {speaker_name} already exists.")
+            row = {
+                "id": uuid.uuid4().hex,
+                "name": speaker_name,
+                "preferred_selector": preferred_selector,
+                "created_ts": time.time(),
+                "updated_ts": time.time(),
+                "samples": [],
+            }
+            speakers.append(row)
+            _save_speakers(speakers)
+            _log_info("speaker created name=%s preferred_selector=%s", speaker_name, preferred_selector or "any")
+            _debug(f"speaker created name={speaker_name!r} preferred_selector={preferred_selector or 'any'}")
+            return {
+                "ok": True,
+                "action": action,
+                "message": f"Created speaker {speaker_name}. Capture a sample next.",
+                "speaker_id": panel_payload(status),
+            }
 
     if action == "speaker_id_speaker_save":
-        speaker_id = esphome_runtime.text(body.get("speaker_id") or values.get("speaker_id"))
-        if not speaker_id:
-            raise ValueError("speaker_id is required")
-        speakers = _all_speakers()
-        index = next((i for i, row in enumerate(speakers) if esphome_runtime.text(row.get("id")) == speaker_id), -1)
-        if index < 0:
-            raise KeyError("Speaker not found.")
-        row = dict(speakers[index])
-        new_name = esphome_runtime.text(values.get("speaker_name")) or esphome_runtime.text(row.get("name")) or "Speaker"
-        if any(esphome_runtime.text(other.get("id")) != speaker_id and esphome_runtime.lower(other.get("name")) == esphome_runtime.lower(new_name) for other in speakers):
-            raise ValueError(f"A speaker named {new_name} already exists.")
-        row["name"] = new_name
-        row["preferred_selector"] = _canonical_selector(values.get("preferred_selector"), status)
-        row["updated_ts"] = time.time()
-        speakers[index] = row
-        _save_speakers(speakers)
-        _log_info("speaker saved id=%s name=%s preferred_selector=%s", speaker_id, new_name, row["preferred_selector"] or "any")
-        _debug(
-            f"speaker saved id={speaker_id!r} name={new_name!r} preferred_selector={row['preferred_selector'] or 'any'}"
-        )
-        return {"ok": True, "action": action, "message": f"Saved speaker {new_name}.", "speaker_id": panel_payload(status)}
+        with _PROFILES_LOCK:
+            speaker_id = esphome_runtime.text(body.get("speaker_id") or values.get("speaker_id"))
+            if not speaker_id:
+                raise ValueError("speaker_id is required")
+            speakers = _all_speakers()
+            index = next((i for i, row in enumerate(speakers) if esphome_runtime.text(row.get("id")) == speaker_id), -1)
+            if index < 0:
+                raise KeyError("Speaker not found.")
+            row = dict(speakers[index])
+            new_name = esphome_runtime.text(values.get("speaker_name")) or esphome_runtime.text(row.get("name")) or "Speaker"
+            if any(esphome_runtime.text(other.get("id")) != speaker_id and esphome_runtime.lower(other.get("name")) == esphome_runtime.lower(new_name) for other in speakers):
+                raise ValueError(f"A speaker named {new_name} already exists.")
+            row["name"] = new_name
+            row["preferred_selector"] = _canonical_selector(values.get("preferred_selector"), status)
+            row["updated_ts"] = time.time()
+            speakers[index] = row
+            _save_speakers(speakers)
+            _log_info("speaker saved id=%s name=%s preferred_selector=%s", speaker_id, new_name, row["preferred_selector"] or "any")
+            _debug(
+                f"speaker saved id={speaker_id!r} name={new_name!r} preferred_selector={row['preferred_selector'] or 'any'}"
+            )
+            return {"ok": True, "action": action, "message": f"Saved speaker {new_name}.", "speaker_id": panel_payload(status)}
 
     if action == "speaker_id_speaker_delete":
-        speaker_id = esphome_runtime.text(body.get("speaker_id") or values.get("speaker_id"))
-        if not speaker_id:
-            raise ValueError("speaker_id is required")
-        speakers = _all_speakers()
-        target = next((row for row in speakers if esphome_runtime.text(row.get("id")) == speaker_id), None)
-        if not isinstance(target, dict):
-            raise KeyError("Speaker not found.")
-        speakers = [row for row in speakers if esphome_runtime.text(row.get("id")) != speaker_id]
-        _save_speakers(speakers)
-        pending = _pending_enrollment_state()
-        if esphome_runtime.text(pending.get("speaker_id")) == speaker_id:
-            cancel_pending_enrollment()
-        _log_info("speaker deleted id=%s name=%s", speaker_id, esphome_runtime.text(target.get("name")) or "speaker")
-        _debug(f"speaker deleted id={speaker_id!r} name={esphome_runtime.text(target.get('name'))!r}")
-        return {
-            "ok": True,
-            "action": action,
-            "message": f"Deleted speaker {esphome_runtime.text(target.get('name')) or 'speaker'}.",
-            "speaker_id": panel_payload(status),
-        }
+        with _PROFILES_LOCK:
+            speaker_id = esphome_runtime.text(body.get("speaker_id") or values.get("speaker_id"))
+            if not speaker_id:
+                raise ValueError("speaker_id is required")
+            speakers = _all_speakers()
+            target = next((row for row in speakers if esphome_runtime.text(row.get("id")) == speaker_id), None)
+            if not isinstance(target, dict):
+                raise KeyError("Speaker not found.")
+            speakers = [row for row in speakers if esphome_runtime.text(row.get("id")) != speaker_id]
+            _save_speakers(speakers)
+            pending = _pending_enrollment_state()
+            if esphome_runtime.text(pending.get("speaker_id")) == speaker_id:
+                cancel_pending_enrollment()
+            _log_info("speaker deleted id=%s name=%s", speaker_id, esphome_runtime.text(target.get("name")) or "speaker")
+            _debug(f"speaker deleted id={speaker_id!r} name={esphome_runtime.text(target.get('name'))!r}")
+            return {
+                "ok": True,
+                "action": action,
+                "message": f"Deleted speaker {esphome_runtime.text(target.get('name')) or 'speaker'}.",
+                "speaker_id": panel_payload(status),
+            }
 
     if action == "speaker_id_enrollment_arm":
         speaker_id = esphome_runtime.text(body.get("speaker_id") or values.get("speaker_id"))

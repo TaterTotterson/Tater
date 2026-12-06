@@ -124,6 +124,44 @@ class NativeSatelliteUiStatusTests(unittest.TestCase):
         self.assertEqual(result["ui"]["item_forms"][1], original["ui"]["item_forms"][1])
         self.assertEqual(payload, original)
 
+    def test_wake_verifier_form_uses_latest_on_device_counters(self):
+        payload = cache()
+        cached = {
+            "group": "wake_verifier",
+            "room_verifier": [{"selector": SELECTOR, "status": "Ready", "observed": 0}],
+            "fields": [{"key": "wake_verifier_mode", "value": "off"}],
+        }
+        payload["ui"]["item_forms"].append(cached)
+        row = client()
+        row["last_status"]["wake_engine"]["room_verifier"] = {
+            "mode": "enforce", "ready": True, "observed": 3, "would_reject": 1,
+            "last_score": -1.1, "threshold": -1.628773, "last_ms": 321,
+        }
+
+        verifier = self.refresh(payload, row)["ui"]["item_forms"][-1]
+        report = verifier["room_verifier"][0]
+        self.assertEqual(report["status"], "Enforcing")
+        self.assertEqual(report["mode"], "enforce")
+        self.assertEqual(report["last_result"], "Accepted")
+        self.assertEqual(report["observed"], 3)
+        self.assertEqual(report["would_accept"], 2)
+        self.assertEqual(report["would_reject"], 1)
+        self.assertEqual(report["last_score"], -1.1)
+        self.assertEqual(verifier["fields"], cached["fields"])
+        self.assertEqual(cached["room_verifier"][0]["observed"], 0)
+
+        row["last_status"]["wake_engine"]["room_verifier"].update(mode="off", ready=False)
+        off_report = self.refresh(payload, row)["ui"]["item_forms"][-1]["room_verifier"][0]
+        self.assertEqual(off_report["status"], "Off")
+        self.assertEqual(off_report["mode"], "off")
+        self.assertEqual(off_report["observed"], 3)
+        self.assertEqual(off_report["would_accept"], 2)
+        self.assertEqual(off_report["would_reject"], 1)
+        self.assertIsNone(off_report["last_result"])
+        self.assertIsNone(off_report["last_score"])
+        self.assertIsNone(off_report["threshold"])
+        self.assertIsNone(off_report["last_ms"])
+
     def test_poll_updates_ready_false_and_then_wifi_fallback(self):
         first = self.refresh(cache(), client())
         second = self.refresh(first, client(ready=False, interface="wifi"))
@@ -183,6 +221,45 @@ class NativeSatelliteUiStatusTests(unittest.TestCase):
         self.assertEqual(fields_in(result["payload"]["ui"]["item_forms"][0], "Diagnostics")["Wake Engine"],
                          "microWakeWord · Ready")
         scheduler.request_run.assert_not_called()
+
+        forms = payload["ui"]["item_forms"]
+        forms.extend([
+            {"id": "wake", "group": "wake_model_settings", "sections": [
+                {"fields": [{"key": "wake_detector_mode", "value": "mww"}]},
+            ]},
+            {"id": "verify", "group": "wake_verifier", "sections": []},
+            {"id": "settings", "group": "settings", "sections": []},
+        ])
+        original = copy.deepcopy(payload)
+        fresh_wake = {"id": "wake", "group": "wake_model_settings", "sections": [
+            {"fields": [{"key": "wake_detector_mode", "value": "mww_nww"}]},
+        ]}
+        fresh_verifier = {"id": "verify", "group": "wake_verifier", "room_verifier": [{"status": "Off"}]}
+        fresh_voice = {"id": "settings", "group": "settings", "sections": [
+            {"fields": [{"key": "VOICE_CONTINUED_CHAT_ENABLED", "value": False}]},
+        ]}
+        device_controls = ([{"key": "speaker_gain", "value": 1.25}], {"value": 72})
+        namespace["_voice_satellite_snapshot_load"] = lambda: (payload, {"stale": True})
+        row = {**client(), "device_name": "Renamed Voice PE", "room": "Office"}
+        with (
+            mock.patch.object(native_satellite, "status_snapshot_sync", return_value={"clients": {SELECTOR: row}}),
+            mock.patch.object(home, "_shared_wake_model_settings_item_form", return_value=fresh_wake),
+            mock.patch.object(home, "_wake_verifier_item_form", return_value=fresh_verifier),
+            mock.patch.object(home.esphome_settings, "settings_item_form", return_value=fresh_voice),
+            mock.patch.object(ui_helpers, "native_satellite_control_fields", return_value=device_controls),
+            mock.patch.object(home.native_live_settings, "effective_settings_snapshot", return_value={"volume_percent": 72}),
+            mock.patch.object(reply_playback, "build_reply_playback_options", side_effect=AssertionError("discovery ran")),
+        ):
+            result = namespace["get_voice_runtime_payload"]("satellites")["payload"]
+        device, cached_other, wake, verifier, voice = result["ui"]["item_forms"]
+        self.assertEqual(device["popup_fields"], device_controls[0])
+        self.assertEqual(device["volume_control"], device_controls[1])
+        self.assertEqual(fields_in(device, "Settings")["Volume"], "72%")
+        self.assertEqual(device["fields"][0]["value"], "Renamed Voice PE")
+        self.assertEqual((wake, verifier, voice), (fresh_wake, fresh_verifier, fresh_voice))
+        self.assertEqual(cached_other, original["ui"]["item_forms"][1])
+        self.assertEqual(payload, original)
+        scheduler.request_run.assert_called_once_with("satellite_ui_snapshot", reason="satellites-stale")
 
 
 if __name__ == "__main__":

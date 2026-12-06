@@ -655,6 +655,20 @@ async def wake_package_boundary_model(package_id: str) -> Response:
     return Response(content=body, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
 
+@router.get("/api/tater/satellite/v1/wake-package/{package_id}/verifier.json")
+async def wake_package_verifier_profile(package_id: str) -> Response:
+    vp = _vp()
+    from .. import wake_package_proxy
+
+    try:
+        body = await vp.run_background(wake_package_proxy.verifier_profile_bytes, package_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, wake_package_proxy.WakePackageProxyError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return Response(content=body, media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
 @router.get("/api/tater/satellite/v1/settings")
 async def native_satellite_settings(selector: str = "", x_tater_token: Optional[str] = Header(None)) -> Dict[str, Any]:
     vp = _vp()
@@ -713,10 +727,11 @@ async def linked_trainer_wake_word_save(
         wake_word_url = wake_trainer_link.validate_wake_word_url(body.get("wake_word_url"), link)
         result = await native_satellite.save_live_settings(
             {
+                "wake_detector_mode": "mww",
                 "wake_word": "custom_url",
                 "wake_word_url": wake_word_url,
             },
-            wake_family="mww",
+            wake_family="shared",
         )
         wake_trainer_link.record_publish(
             wake_word=wake_word_name,

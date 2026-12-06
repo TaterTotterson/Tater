@@ -16,6 +16,12 @@ The initial matching threshold is 0.60, with a 0.05 runner-up margin. These are 
 
 The speaker inference architecture follows [Li, Cheng and Li's implementation](https://github.com/ZXHY-82/w2v-BERT-2.0_SV), *Enhancing Speaker Verification with w2v-BERT 2.0 and Knowledge Distillation Guided Structured Pruning*. Its upstream license is CC BY-NC-SA 4.0; the full notice is retained in `tater_voice/third_party/w2v_bert2_sv_LICENSE.txt`. Checkpoint and upstream license terms still apply when distributing or using these models.
 
+## Speaker focus experiment
+
+In **Models → Speaker ID → Settings**, the two Speaker focus controls let you try target-speaker endpointing and extraction independently. Both default to on. Speaker Focus runs with local Speaker ID enabled, the extractor installed, and a saved Speaker Focus voiceprint. Tater uses regular listening until those are available. Capture one clear sample under Speaker ID → People to add the extractor's voiceprint to an existing profile. The capture saves the two model embeddings locally. Tater starts extraction using the saved voiceprint at the beginning of a wake-word turn, then confirms the voice on the extracted audio before using it. Ambiguous turns use the regular voice pipeline. With Best Match enabled, the selected voice must be the closest enrolled match and score at least 0.55. With several ready profiles, Automatic starts with the marked wake phrase audio when the satellite supplies it. An inconclusive wake match can be resolved by comparing extracted voices from the early command. Automatic requires a clear lead over the next match and uses the same selected voice for the whole turn. A fixed focus voice is also available in Settings. The last completed test turn shows the chosen voice and where it was matched.
+
+The experiment uses the [Scicom CPU Voice Isolator release](https://huggingface.co/Scicom-intl/voice-isolator-cpu) at revision `b5d2c532a322c4a3a851b9fbe1db4854cf201d3d`. For local evaluation, place `agent/int8/config.json`, `agent/int8/enroll.onnx`, `agent/int8/step.onnx`, and `voice_isolator/onnx_stream.py` from that revision in `models/speaker_id/speaker-focus-research` under the Tater agent root, using their base filenames. The app verifies the four known SHA-256 hashes before loading. The research runtime and weights are provisioned separately.
+
 ## Vocal emotion
 
 - Repository: `emotion2vec/emotion2vec_plus_base`

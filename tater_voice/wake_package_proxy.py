@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 
 MAX_MANIFEST_BYTES = 512 * 1024
 MAX_MODEL_BYTES = 16 * 1024 * 1024
+MAX_VERIFIER_BYTES = 32 * 1024
 DOWNLOAD_TIMEOUT_S = 20.0
 
 _SECRET = secrets.token_bytes(32)
@@ -32,8 +33,51 @@ def _validated_http_url(value: Any, *, label: str) -> str:
     return token
 
 
-def _package_id(source_url: str) -> str:
-    return hmac.new(_SECRET, source_url.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+def normalize_wake_json_url(value: Any) -> str:
+    """Resolve a GitHub file page to the same file's raw HTTP URL."""
+    parsed = urlsplit(_validated_http_url(value, label="Wake JSON URL"))
+    parts = parsed.path.split("/", 4)
+    if parsed.netloc.lower() == "github.com" and len(parts) == 5 and parts[3] == "blob" and "/" in parts[4]:
+        _, owner, repo, _, path = parts
+        if owner and repo:
+            parsed = parsed._replace(scheme="https", netloc="raw.githubusercontent.com", path=f"/{owner}/{repo}/{path}")
+    return parsed._replace(fragment="").geturl()
+
+
+def _valid_digest(value: str) -> bool:
+    return len(value) == 64 and all(character in "0123456789abcdef" for character in value)
+
+
+def wake_verifier_artifact(
+    verifier: Any, schema_version: Any, detector_sha: str, bundle_url: str,
+) -> tuple[str, str, int] | None:
+    if schema_version != 4 or not isinstance(verifier, dict):
+        return None
+    reference = str(verifier.get("model") or "").strip()
+    digest = str(verifier.get("model_sha256") or "").strip().lower()
+    size = verifier.get("model_size_bytes")
+    if (
+        verifier.get("type") != "phone_path_verifier"
+        or verifier.get("version") != 1
+        or type(size) is not int
+        or not 0 < size <= MAX_VERIFIER_BYTES
+        or not reference.split("?", 1)[0].lower().endswith(".json")
+        or not _valid_digest(digest)
+        or not _valid_digest(detector_sha)
+        or str(verifier.get("detector_sha256") or "").lower() != detector_sha
+        or not _valid_digest(str(verifier.get("acoustic_sha256") or "").lower())
+    ):
+        return None
+    try:
+        url = _validated_http_url(urljoin(bundle_url, reference), label="Wake verifier profile URL")
+    except ValueError:
+        return None
+    return url, digest, size
+
+
+def _package_id(source_url: str, revision: str = "") -> str:
+    identity = f"{source_url}\n{revision}" if revision else source_url
+    return hmac.new(_SECRET, identity.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
 
 def _fetch_lock(package_id: str) -> threading.RLock:
@@ -67,16 +111,16 @@ def _artifact_bytes(package_id: str, field: str, loader: Any) -> bytes:
         return body
 
 
-def register_manifest(base_url: Any, source_url: Any) -> str:
-    source = _validated_http_url(source_url, label="Wake package URL")
+def register_manifest(base_url: Any, source_url: Any, *, revision: str = "") -> str:
+    source = normalize_wake_json_url(source_url)
     base = str(base_url or "").strip().rstrip("/")
     if not base:
         raise ValueError("Tater service URL is unavailable")
     if urlsplit(source).path.lower().endswith(".wake-bundle.json"):
-        bundle_url = register_bundle(base, source)
+        bundle_url = register_bundle(base, source, revision=revision)
         package_id = urlsplit(bundle_url).path.rstrip("/").split("/")[-2]
         return f"{base}/api/tater/satellite/v1/wake-package/{package_id}/manifest.json"
-    package_id = _package_id(source)
+    package_id = _package_id(source, revision)
     parsed = urlsplit(source)
     bundle_path = parsed.path.rsplit(".", 1)[0] + ".wake-bundle.json"
     bundle_source = parsed._replace(path=bundle_path, query="", fragment="").geturl()
@@ -95,12 +139,12 @@ def register_manifest(base_url: Any, source_url: Any) -> str:
     return f"{base}/api/tater/satellite/v1/wake-package/{package_id}/manifest.json"
 
 
-def register_bundle(base_url: Any, source_url: Any) -> str:
-    source = _validated_http_url(source_url, label="openWakeWord bundle URL")
+def register_bundle(base_url: Any, source_url: Any, *, revision: str = "") -> str:
+    source = normalize_wake_json_url(source_url)
     base = str(base_url or "").strip().rstrip("/")
     if not base:
         raise ValueError("Tater service URL is unavailable")
-    package_id = _package_id(source)
+    package_id = _package_id(source, revision)
     _register_package(
         package_id,
         {
@@ -116,8 +160,8 @@ def register_bundle(base_url: Any, source_url: Any) -> str:
     return f"{base}/api/tater/satellite/v1/wake-package/{package_id}/bundle.wake-bundle.json"
 
 
-def register_dual_bundle(base_url: Any, source_url: Any) -> Tuple[str, str]:
-    bundle_url = register_bundle(base_url, source_url)
+def register_dual_bundle(base_url: Any, source_url: Any, *, revision: str = "") -> Tuple[str, str]:
+    bundle_url = register_bundle(base_url, source_url, revision=revision)
     package_id = urlsplit(bundle_url).path.rstrip("/").split("/")[-2]
     base = str(base_url or "").strip().rstrip("/")
     manifest_url = f"{base}/api/tater/satellite/v1/wake-package/{package_id}/manifest.json"
@@ -277,17 +321,14 @@ def _bundle_bytes_uncached(token: str) -> bytes:
     nano = dict(nano) if isinstance(nano, dict) else {}
     boundary = dict(boundary) if isinstance(boundary, dict) else {}
 
-    def valid_digest(value: str) -> bool:
-        return len(value) == 64 and all(character in "0123456789abcdef" for character in value)
-
     manifest_ref = str(micro.get("manifest") or "").strip()
     mww_model_ref = str(micro.get("model") or "").strip()
     manifest_sha = str(micro.get("manifest_sha256") or "").strip().lower()
     mww_model_sha = str(micro.get("model_sha256") or "").strip().lower()
     if (
         not mww_model_ref.lower().endswith(".tflite")
-        or not valid_digest(mww_model_sha)
-        or (manifest_ref and (not manifest_ref.lower().endswith(".json") or not valid_digest(manifest_sha)))
+        or not _valid_digest(mww_model_sha)
+        or (manifest_ref and (not manifest_ref.lower().endswith(".json") or not _valid_digest(manifest_sha)))
     ):
         raise WakePackageProxyError("Wake bundle does not contain a verified microWakeWord fallback")
 
@@ -307,9 +348,9 @@ def _bundle_bytes_uncached(token: str) -> bytes:
                 classifier = candidate
     classifier_ref = str(classifier.get("file") or "").strip() if isinstance(classifier, dict) else ""
     classifier_sha = str(classifier.get("sha256") or "").strip().lower() if isinstance(classifier, dict) else ""
-    if classifier_ref and not valid_digest(classifier_sha):
+    if classifier_ref and not _valid_digest(classifier_sha):
         raise WakePackageProxyError("Wake bundle openWakeWord classifier digest is invalid")
-    if metadata_ref and not valid_digest(metadata_sha):
+    if metadata_ref and not _valid_digest(metadata_sha):
         raise WakePackageProxyError("Wake bundle openWakeWord metadata digest is invalid")
 
     manifest_url = (
@@ -349,7 +390,7 @@ def _bundle_bytes_uncached(token: str) -> bytes:
             model_size = int(model_size_value or 0)
         except (TypeError, ValueError):
             model_size = 0
-        if not model_ref.lower().endswith(".onnx") or not valid_digest(model_sha) or not (0 < model_size <= MAX_MODEL_BYTES):
+        if not model_ref.lower().endswith(".onnx") or not _valid_digest(model_sha) or not (0 < model_size <= MAX_MODEL_BYTES):
             raise WakePackageProxyError(f"Wake bundle NanoWakeWord {architecture.upper()} model is invalid")
         nww_model_urls[architecture] = _validated_http_url(
             urljoin(final_bundle_url, model_ref),
@@ -390,7 +431,7 @@ def _bundle_bytes_uncached(token: str) -> bytes:
             payload.get("schema_version") != 4
             or str(boundary.get("type") or "") != "wake_word_end"
             or not boundary_ref.lower().endswith(".tflite")
-            or not valid_digest(boundary_model_sha)
+            or not _valid_digest(boundary_model_sha)
             or not (0 < boundary_model_size <= 200 * 1024)
             or str(boundary.get("model_format") or "") != "tflite_stream_state_internal_quant"
             or str(boundary.get("quantization") or "") != "int8"
@@ -405,6 +446,11 @@ def _bundle_bytes_uncached(token: str) -> bytes:
             urljoin(final_bundle_url, boundary_ref),
             label="wake boundary model URL",
         )
+
+    verifier = payload.pop("wake_verifier", None)
+    verifier_url, verifier_sha, verifier_size = wake_verifier_artifact(
+        verifier, payload.get("schema_version"), mww_model_sha, final_bundle_url,
+    ) or ("", "", 0)
 
     with _PACKAGES_LOCK:
         current = _PACKAGES.get(token)
@@ -425,6 +471,9 @@ def _bundle_bytes_uncached(token: str) -> bytes:
             current["boundary_model_url"] = boundary_model_url
             current["boundary_model_sha256"] = boundary_model_sha
             current["boundary_model_size"] = boundary_model_size
+            current["verifier_url"] = verifier_url
+            current["verifier_sha256"] = verifier_sha
+            current["verifier_size"] = verifier_size
     micro = dict(micro)
     micro["manifest"] = "manifest.json"
     micro["model"] = "model.tflite"
@@ -452,6 +501,8 @@ def _bundle_bytes_uncached(token: str) -> bytes:
         payload["nano_wake_word"] = nano
     if boundary:
         payload["wake_boundary"] = boundary
+    if verifier_url:
+        payload["wake_verifier"] = {**verifier, "model": "verifier.json"}
     encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     if len(encoded) > MAX_MANIFEST_BYTES:
         raise WakePackageProxyError(f"Wake bundle exceeds {MAX_MANIFEST_BYTES} bytes")
@@ -570,4 +621,23 @@ def _boundary_model_bytes_uncached(token: str) -> bytes:
     expected_sha = str(row.get("boundary_model_sha256") or "").strip().lower()
     if expected_sha and not hmac.compare_digest(hashlib.sha256(body).hexdigest(), expected_sha):
         raise WakePackageProxyError("Wake boundary model does not match the selected wake bundle")
+    return body
+
+
+def verifier_profile_bytes(package_id: Any) -> bytes:
+    token = str(package_id or "").strip().lower()
+    return _artifact_bytes(token, "verifier_body", lambda: _verifier_profile_bytes_uncached(token))
+
+
+def _verifier_profile_bytes_uncached(token: str) -> bytes:
+    bundle_bytes(token)
+    row = _package(token)
+    url = row.get("verifier_url")
+    if not url:
+        raise KeyError("Wake verifier profile is unavailable")
+    body, _ = _download(url, MAX_VERIFIER_BYTES)
+    if len(body) != row["verifier_size"] or not hmac.compare_digest(
+        hashlib.sha256(body).hexdigest(), row["verifier_sha256"]
+    ):
+        raise WakePackageProxyError("Wake verifier profile does not match the selected wake bundle")
     return body

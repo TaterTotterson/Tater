@@ -9,6 +9,7 @@ import VoiceBluetooth from "./voice/VoiceBluetooth.vue";
 import VoiceSatellites from "./voice/VoiceSatellites.vue";
 import VoiceStats from "./voice/VoiceStats.vue";
 import VoiceStereo from "./voice/VoiceStereo.vue";
+import { useVoiceRuntimeUpdates } from "./voice/runtime";
 
 const props = defineProps<{
   runtimeEndpoint: string;
@@ -42,7 +43,6 @@ const loading = ref(false);
 const refreshing = ref(false);
 const error = ref("");
 const satellitePanel = ref<{ hasUnsavedChanges: () => boolean } | null>(null);
-let refreshTimer: number | null = null;
 let requestSequence = 0;
 
 const activeSpec = computed(() => tabs.find((tab) => tab.id === activeTab.value) || tabs[0]);
@@ -91,15 +91,13 @@ watch(() => props.initialTab, (next) => {
 onMounted(() => {
   props.onTabChange?.(activeTab.value);
   void refresh();
-  refreshTimer = window.setInterval(() => {
-    if (document.visibilityState === "visible" && !loading.value) void refresh(true);
-  }, 10000);
 });
 
-onBeforeUnmount(() => {
-  if (refreshTimer !== null) window.clearInterval(refreshTimer);
-  requestSequence += 1;
-});
+useVoiceRuntimeUpdates(() => props.runtimeEndpoint, () => {
+  if (!loading.value && !refreshing.value) void refresh(true);
+}, 10000);
+
+onBeforeUnmount(() => { requestSequence += 1; });
 </script>
 
 <template>

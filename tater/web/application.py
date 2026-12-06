@@ -523,6 +523,7 @@ dashboard_snapshot_refresh_state: Dict[str, Any] = {
     "last_reason": "",
 }
 voice_satellite_snapshot_lock = threading.RLock()
+voice_runtime_subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
 voice_satellite_snapshot_state: Dict[str, Any] = {
     "cached_at": 0.0,
     "payload": None,
@@ -12755,6 +12756,34 @@ def _dashboard_mark_snapshot_refresh_finished(*, error: str = "") -> None:
         )
 
 
+def _notify_voice_runtime_changed() -> None:
+    with voice_satellite_snapshot_lock:
+        subscribers = tuple(voice_runtime_subscribers)
+    for loop, changed in subscribers:
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(changed.set)
+
+
+async def _stream_voice_runtime_updates(request: Request):
+    changed = asyncio.Event()
+    subscriber = (asyncio.get_running_loop(), changed)
+    with voice_satellite_snapshot_lock:
+        voice_runtime_subscribers.add(subscriber)
+    try:
+        yield "event: update\ndata: {}\n\n"
+        while not await request.is_disconnected():
+            try:
+                await asyncio.wait_for(changed.wait(), timeout=15)
+            except TimeoutError:
+                yield ": heartbeat\n\n"
+            else:
+                changed.clear()
+                yield "event: update\ndata: {}\n\n"
+    finally:
+        with voice_satellite_snapshot_lock:
+            voice_runtime_subscribers.discard(subscriber)
+
+
 def _voice_satellite_snapshot_save(
     payload: Dict[str, Any],
     *,
@@ -12789,17 +12818,16 @@ def _voice_satellite_snapshot_save(
             )
         except Exception:
             logger.debug("[system-tasks] failed saving the satellite UI snapshot", exc_info=True)
+    _notify_voice_runtime_changed()
     return {"cached_at": cached_at, "payload": body, "saved": True, "generation": generation}
 
 
 def _voice_satellite_snapshot_invalidate() -> int:
     with voice_satellite_snapshot_lock:
         generation = int(voice_satellite_snapshot_state.get("generation") or 0) + 1
-        # Keep serving the last complete payload until its replacement is
-        # ready. Deleting it here makes the action-triggered UI refresh perform
-        # a full synchronous rebuild, leaving the whole Satellites section on
-        # its loading state while network-backed playback targets are scanned.
+        # Keep discovery available while the endpoint reads the newly saved settings.
         voice_satellite_snapshot_state.update({"generation": generation, "stale": True})
+    _notify_voice_runtime_changed()
     return generation
 
 
@@ -13087,6 +13115,10 @@ async def _stop_system_task_scheduler() -> None:
 
 def _handle_native_satellite_state_change(event: str, _selector: str = "") -> None:
     event_token = str(event or "change").strip().lower() or "change"
+    if event_token in {"settings", "identity"}:
+        _voice_satellite_snapshot_invalidate()
+    elif event_token == "settings_result":
+        _notify_voice_runtime_changed()
     system_task_manager.request_run_debounced(
         "satellite_ui_snapshot",
         reason=f"satellite-{event_token}",
@@ -19134,8 +19166,11 @@ def get_voice_runtime_payload(panel: str = "") -> Dict[str, Any]:
     if panel_token == "satellites":
         cached_payload, cache_meta = _voice_satellite_snapshot_load()
         if isinstance(cached_payload, dict):
-            runtime_payload = esphome_home_module.refresh_satellite_runtime_payload(cached_payload)
-            if bool(cache_meta.get("stale")) or float(
+            settings_changed = bool(cache_meta.get("stale"))
+            runtime_payload = esphome_home_module.refresh_satellite_runtime_payload(
+                cached_payload, refresh_settings=settings_changed,
+            )
+            if settings_changed or float(
                 cache_meta.get("age_seconds") or 0.0
             ) >= VOICE_SATELLITE_SNAPSHOT_INTERVAL_SECONDS:
                 system_task_manager.request_run("satellite_ui_snapshot", reason="satellites-stale")
@@ -19161,6 +19196,15 @@ def get_voice_runtime_payload(panel: str = "") -> Dict[str, Any]:
         },
         "payload": runtime_payload,
     }
+
+
+@app.get("/api/settings/voice/runtime/events")
+async def stream_voice_runtime_updates(request: Request) -> StreamingResponse:
+    return StreamingResponse(
+        _stream_voice_runtime_updates(request),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/settings/voice/runtime/action")
@@ -19190,9 +19234,7 @@ def run_voice_runtime_action(payload: CoreTabActionRequest) -> Dict[str, Any]:
             "voice_wake_verifier_save",
             "voice_refresh",
         }:
-            # Mark the cached Satellites panel stale before returning. The
-            # save-triggered redraw can keep showing that complete snapshot
-            # while its replacement is built in the background.
+            # Keep cached discovery, and refresh the saved settings on the next read.
             _voice_satellite_snapshot_invalidate()
             system_task_manager.request_run_debounced(
                 "satellite_ui_snapshot",

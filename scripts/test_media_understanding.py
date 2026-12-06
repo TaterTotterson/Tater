@@ -142,8 +142,9 @@ class MediaUnderstandingTests(unittest.TestCase):
         expected_tabs = (
             '{ id: "huggingface", label: "Models"',
             '{ id: "routing", label: "LLM"',
-            '{ id: "speech", label: "Speech"',
             '{ id: "wake", label: "Wake Word"',
+            '{ id: "listening", label: "Listening"',
+            '{ id: "speech", label: "Speech"',
             '{ id: "vision", label: "Vision"',
             '{ id: "audio-understanding", label: "Audio & Video"',
             '{ id: "speakerid", label: "Speaker ID"',

@@ -29,9 +29,9 @@ const emit = defineEmits<{
 const tabs = [
   { id: "huggingface", label: "Models", short: "Download and remove llama.cpp GGUF models." },
   { id: "routing", label: "LLM", short: "Base servers, Tater Open WebUI, Terminal, Beast roles, and local runtime tuning." },
+  { id: "wake", label: "Wake Word", short: "Live wake model, trainer, and STT verification settings." },
   { id: "listening", label: "Listening", short: "Speech recognition, processing hardware, VAD, and listening runtime controls." },
   { id: "speech", label: "Speech", short: "Reply voices, announcements, and playback." },
-  { id: "wake", label: "Wake Word", short: "Live wake model, trainer, and STT verification settings." },
   { id: "vision", label: "Vision", short: "Still-image understanding and multimodal runtime." },
   { id: "audio-understanding", label: "Audio & Video", short: "Media understanding for clips and recordings." },
   { id: "speakerid", label: "Speaker ID", short: "Live voice identity runtime and enrollment." },

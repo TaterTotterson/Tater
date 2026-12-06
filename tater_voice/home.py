@@ -444,6 +444,85 @@ def _wake_trainer_link_item_form() -> Dict[str, Any]:
     }
 
 
+def _room_verifier_snapshot(wake_engine: dict[str, Any], connected: bool) -> dict[str, Any] | None:
+    """Read the satellite's on-device verifier counters independently of STT."""
+    report = wake_engine.get("room_verifier")
+    if not isinstance(report, dict) or not report:
+        return None
+
+    def count(key: str) -> int:
+        value = report.get(key)
+        return max(0, value) if type(value) is int else 0
+
+    def measurement(key: str) -> float | int | None:
+        value = report.get(key)
+        return value if type(value) in (int, float) and float("-inf") < value < float("inf") else None
+
+    mode = report.get("mode")
+    mode = mode if mode in ("off", "observe", "enforce") else None
+    observed = count("observed")
+    rejected = min(observed, count("would_reject"))
+    failures = count("failures")
+    if mode == "off":
+        last_score = threshold = last_ms = None
+    else:
+        last_score = measurement("last_score") if observed else None
+        threshold = measurement("threshold")
+        last_ms = measurement("last_ms") if observed else None
+    last_result = None
+    if last_score is not None and threshold is not None:
+        rejected_last = last_score < threshold
+        if mode == "enforce":
+            last_result = "Rejected" if rejected_last else "Accepted"
+        else:
+            last_result = "Would reject" if rejected_last else "Would accept"
+
+    if not connected:
+        status = "Offline"
+    elif mode == "off":
+        status = "Off"
+    elif report.get("ready") is True:
+        status = {"observe": "Observe", "enforce": "Enforcing"}.get(mode, "Ready")
+    else:
+        status = "Unavailable" if failures else "Starting"
+
+    return {
+        "mode": mode,
+        "status": status,
+        "observed": observed,
+        "would_accept": observed - rejected,
+        "would_reject": rejected,
+        "skipped": count("skipped"),
+        "failures": failures,
+        "arena_bytes": count("arena_bytes"),
+        "last_result": last_result,
+        "last_score": last_score,
+        "threshold": threshold,
+        "last_ms": last_ms if last_ms is not None and last_ms >= 0 else None,
+    }
+
+
+def _room_verifier_rows(clients: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = []
+    for selector, client in clients.items():
+        if not isinstance(client, dict):
+            continue
+        status = client.get("last_status")
+        wake_engine = status.get("wake_engine") if isinstance(status, dict) else None
+        if not isinstance(wake_engine, dict):
+            continue
+        report = _room_verifier_snapshot(wake_engine, bool(client.get("connected")))
+        if report is None:
+            continue
+        name = (
+            esphome_runtime.text(client.get("device_name"))
+            or esphome_runtime.text(client.get("name"))
+            or esphome_runtime.text(selector)
+        )
+        rows.append({"selector": selector, "satellite": name, **report})
+    return sorted(rows, key=lambda row: (row["satellite"].casefold(), row["selector"]))
+
+
 def _wake_verifier_item_form(native_status: Dict[str, Any]) -> Dict[str, Any]:
     try:
         from . import voice_pipeline as vp
@@ -597,6 +676,7 @@ def _wake_verifier_item_form(native_status: Dict[str, Any]) -> Dict[str, Any]:
         "id": "global_wake_verifier",
         "group": "wake_verifier",
         "title": "STT Wake Verification",
+        "room_verifier": _room_verifier_rows(clients),
         "subtitle": (
             "Applies one mode to every Tater Native satellite. Observe records decisions without blocking; "
             "Enabled rejects transcript mismatches and allows listening on empty STT results, errors, or timeouts. "
@@ -1666,18 +1746,38 @@ def _is_native_satellite_row(row: Dict[str, Any]) -> bool:
     )
 
 
-def refresh_satellite_runtime_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Overlay cheap live native status without repeating settings/discovery I/O."""
+def refresh_satellite_runtime_payload(
+    payload: Dict[str, Any],
+    *,
+    refresh_settings: bool = False,
+) -> Dict[str, Any]:
+    """Overlay live status and, after a save, fresh settings on cached discovery data."""
     from . import ui_helpers
 
     ui = payload.get("ui") if isinstance(payload.get("ui"), dict) else {}
     forms = ui.get("item_forms") if isinstance(ui.get("item_forms"), list) else []
     if not forms:
         return payload
-    clients = native_satellite.status_snapshot_sync(include_live_settings=False).get("clients", {})
+    native_status = native_satellite.status_snapshot_sync(include_live_settings=False)
+    clients = native_status.get("clients", {})
+    settings_forms = {
+        "global_satellite_settings": lambda: _global_satellite_settings_item_form(native_status),
+        "wake_model_settings": lambda: _shared_wake_model_settings_item_form(native_status),
+        "global_wake_trainer_settings": lambda: _wake_trainer_settings_item_form(native_status),
+        "wake_trainer_link": _wake_trainer_link_item_form,
+        "wake_verifier": lambda: _wake_verifier_item_form(native_status),
+        "settings": esphome_settings.settings_item_form,
+    }
     refreshed = []
     for form in forms:
-        if not isinstance(form, dict) or form.get("group") != "satellite":
+        group = form.get("group") if isinstance(form, dict) else None
+        if refresh_settings and group in settings_forms:
+            refreshed.append(settings_forms[group]())
+            continue
+        if group == "wake_verifier":
+            refreshed.append({**form, "room_verifier": _room_verifier_rows(clients)})
+            continue
+        if group != "satellite":
             refreshed.append(form)
             continue
         selector = esphome_runtime.text(form.get("id"))
@@ -1685,16 +1785,37 @@ def refresh_satellite_runtime_payload(payload: Dict[str, Any]) -> Dict[str, Any]
         if not selector.startswith("native:") or not isinstance(client, dict):
             refreshed.append(form)
             continue
-        # Keep the cached form's configured values; only runtime information is
-        # refreshed. Vue separately preserves any unsaved edits in its drafts.
-        fields = form.get("popup_fields") if isinstance(form.get("popup_fields"), list) else []
-        settings = {
-            field["key"]: field["value"] for field in fields
-            if isinstance(field, dict) and field.get("type") != "section"
-            and field.get("key") and "value" in field
-        }
+        if refresh_settings:
+            board = esphome_runtime.text(client.get("board") or form.get("board"))
+            capabilities = client.get("capabilities") or {}
+            popup_fields, volume_control = ui_helpers.native_satellite_control_fields(
+                selector, board=board, capabilities=capabilities, host=esphome_runtime.text(client.get("host")),
+            )
+            settings = native_live_settings.effective_settings_snapshot(
+                selector, board=board, capabilities=capabilities,
+            )
+            fields = [
+                {**field, "value": client.get(identity_key)}
+                if (identity_key := {"name": "device_name", "area_name": "room"}.get(field.get("key")))
+                and identity_key in client else field
+                for field in form.get("fields", [])
+            ]
+            form = {
+                **form,
+                "title": client.get("device_name") or form.get("title"),
+                "fields": fields,
+                "popup_fields": popup_fields,
+                "volume_control": volume_control,
+            }
+        else:
+            fields = form.get("popup_fields") if isinstance(form.get("popup_fields"), list) else []
+            settings = {
+                field["key"]: field["value"] for field in fields
+                if isinstance(field, dict) and field.get("type") != "section"
+                and field.get("key") and "value" in field
+            }
         runtime = _native_client_to_runtime_row(selector, {**client, "live_settings": settings})
-        refreshed.append(ui_helpers.refresh_native_satellite_item(form, runtime))
+        refreshed.append(ui_helpers.refresh_native_satellite_item(form, runtime, refresh_settings=refresh_settings))
     metrics = payload.get("header_stats") if isinstance(payload.get("header_stats"), list) else []
     header_stats = [
         {**metric, "value": sum(bool(form.get("connected")) for form in refreshed
@@ -2048,6 +2169,9 @@ def handle_runtime_action(*, action: str, payload: Dict[str, Any], redis_client:
     action_name = esphome_runtime.lower(action)
     body = payload if isinstance(payload, dict) else {}
 
+    if action_name == "voice_wake_model_preview":
+        return {"ok": True, "model": native_live_settings.preview_wake_model(body.get("url"))}
+
     firmware_result = esphome_firmware.handle_runtime_action(action_name, body)
     if isinstance(firmware_result, dict):
         return firmware_result
@@ -2142,23 +2266,16 @@ def handle_runtime_action(*, action: str, payload: Dict[str, Any], redis_client:
             )
         push = result.get("push") if isinstance(result, dict) and isinstance(result.get("push"), dict) else {}
         pushed_count = int(push.get("count") or 0)
+        native_status = _native_satellite_status_snapshot()
         return {
             "ok": True,
             "action": action_name,
             "message": f"Applied shared voice settings to {pushed_count} connected satellite(s).",
             **(result if isinstance(result, dict) else {}),
-            "global_satellite_settings": _global_satellite_settings_item_form(
-                _native_satellite_status_snapshot()
-            ),
-            "global_satellite_model_settings": _global_satellite_model_settings_item_form(
-                _native_satellite_status_snapshot()
-            ),
-            "wake_model_settings": _shared_wake_model_settings_item_form(
-                _native_satellite_status_snapshot()
-            ),
-            "global_wake_trainer_settings": _wake_trainer_settings_item_form(
-                _native_satellite_status_snapshot()
-            ),
+            "global_satellite_settings": _global_satellite_settings_item_form(native_status),
+            "global_satellite_model_settings": _global_satellite_model_settings_item_form(native_status),
+            "wake_model_settings": _shared_wake_model_settings_item_form(native_status),
+            "global_wake_trainer_settings": _wake_trainer_settings_item_form(native_status),
         }
 
     if action_name in {"voice_wake_verifier_stats_reset", "voice_statistics_reset"}:

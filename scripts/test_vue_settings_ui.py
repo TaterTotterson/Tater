@@ -509,7 +509,8 @@ class VueSettingsTests(unittest.TestCase):
             "tm-wake-training-card",
             "tm-wake-verifier-card",
             "chooseWakeEngine",
-            "chooseWakeSource",
+            "chooseModelSource",
+            "useVoiceRuntimeUpdates",
             "chooseVerifierMode",
         ):
             self.assertIn(marker, wake)
@@ -567,6 +568,9 @@ class VueSettingsTests(unittest.TestCase):
         voice = (REPO_ROOT / "frontend" / "src" / "settings" / "components" / "VoiceSettings.vue").read_text(encoding="utf-8")
         voice_dir = REPO_ROOT / "frontend" / "src" / "settings" / "components" / "voice"
         satellites = (voice_dir / "VoiceSatellites.vue").read_text(encoding="utf-8")
+        voice_runtime = (voice_dir / "runtime.ts").read_text(encoding="utf-8")
+        self.assertIn("new EventSource", voice_runtime)
+        self.assertIn("window.setInterval", voice_runtime)
         firmware = (voice_dir / "VoiceFirmware.vue").read_text(encoding="utf-8")
         platform = (voice_dir / "VoicePlatform.vue").read_text(encoding="utf-8")
         stats = (voice_dir / "VoiceStats.vue").read_text(encoding="utf-8")
@@ -587,7 +591,7 @@ class VueSettingsTests(unittest.TestCase):
         self.assertLess(voice.index('id: "bluetooth"'), voice.index('id: "stats"'))
         for component in ("VoiceSatellites", "VoiceBluetooth", "VoiceFirmware", "VoiceStereo", "VoiceAirPlay", "VoiceStats", "VoicePlatform"):
             self.assertIn(component, voice)
-        self.assertIn("window.setInterval", voice)
+        self.assertIn("useVoiceRuntimeUpdates", voice)
         self.assertIn("voice_native_satellite_pairing_start", satellites)
         self.assertIn("voice_native_satellite_settings_save", satellites)
         self.assertIn("voice_display_sensors_save", satellites)
@@ -701,7 +705,7 @@ class VueSettingsTests(unittest.TestCase):
 
         self.assertIn("postJson<JsonRow>(props.actionEndpoint", people)
         self.assertIn("window.setInterval", redis)
-        self.assertIn("window.setInterval", voice)
+        self.assertIn("useVoiceRuntimeUpdates", voice)
         self.assertIn("schedulePoll(1000)", logs)
         self.assertIn("admin_only_plugins", advanced)
         self.assertIn("postJson<AdvancedSettings>(props.endpoint", advanced)
