@@ -63,6 +63,7 @@ const runtimeState = reactive<RuntimeStatusState>({
   tone: props.options.initialRuntimeState?.tone || "normal",
 });
 const authState = reactive<AppShellAuthState>({ ...props.options.initialAuthState });
+const visibleViews = computed(() => authState.isAdmin ? viewSpecs : viewSpecs.filter(view => view.id === "chat" || view.id === "settings"));
 const sidebarCollapsed = ref(Boolean(props.options.initialSidebarCollapsed));
 const sidebarPhase = ref<"" | "collapsing" | "expanding">("");
 let sidebarTimer = 0;
@@ -86,7 +87,7 @@ const activeViewComponent = computed(() => components[activeView.value]);
 const activeState = computed<any>(() => activeDescriptor.value?.state || {});
 const activeOptions = computed<any>(() => {
   const options = activeDescriptor.value?.options || {};
-  return activeView.value === "settings" ? { ...options, onExitSettings: () => navigate(lastWorkspaceView.value) } : options;
+  return activeView.value === "settings" ? { ...options, accountOnly: !authState.isAdmin, onExitSettings: () => navigate(lastWorkspaceView.value) } : options;
 });
 const shellClasses = computed(() => ({
   "sidebar-collapsed": sidebarCollapsed.value,
@@ -153,7 +154,8 @@ async function ensureView(view: AppView, refresh = false) {
   }
 }
 async function navigate(viewInput: AppView, options: { history?: "push" | "replace" | "none"; refresh?: boolean } = {}) {
-  const view = normalizeView(viewInput);
+  const requested = normalizeView(viewInput);
+  const view = authState.isAdmin || requested === "settings" ? requested : "chat";
   const changed = activeView.value !== view;
   if (!changed && loadedViews[view] && !options.refresh) return;
   activeView.value = view;
@@ -202,6 +204,10 @@ function updateBranding(next: Partial<AppShellBranding>) {
   if (next.versionLabel !== undefined) branding.versionLabel = String(next.versionLabel || "");
 }
 function updateAuth(next: Partial<AppShellAuthState>) {
+  if ((next.personId !== undefined && next.personId !== authState.personId) || (next.isAdmin !== undefined && next.isAdmin !== authState.isAdmin)) {
+    requestSequence += 1;
+    Object.keys(loadedViews).forEach(key => delete loadedViews[key as AppView]);
+  }
   Object.assign(authState, next || {});
 }
 function requireAuth(next: Partial<AppShellAuthState>, message = "Session expired. Please log in again.") {
@@ -210,8 +216,8 @@ function requireAuth(next: Partial<AppShellAuthState>, message = "Session expire
   Object.assign(authState, next || {}, { required: true, authenticated: false, message });
 }
 async function handleAuthenticated(next: AppShellAuthState) {
-  Object.assign(authState, next, { required: false, authenticated: true, message: "" });
-  await ensureView(activeView.value, !loadedViews[activeView.value]);
+  updateAuth({ ...next, required: false, authenticated: true, message: "" });
+  await navigate(activeView.value, { refresh: true });
   await props.options.onAuthenticated?.(authState);
   startupModelDismissed = false;
   void pollStartupModelWarmup();
@@ -281,7 +287,7 @@ function clearStartupModelTimers() {
 }
 
 function scheduleStartupModelPoll(delay = 700) {
-  if (startupModelDisposed || authState.required) return;
+  if (startupModelDisposed || authState.required || !authState.isAdmin) return;
   if (startupModelTimer) window.clearTimeout(startupModelTimer);
   startupModelTimer = window.setTimeout(pollStartupModelWarmup, delay);
 }
@@ -294,7 +300,7 @@ function closeStartupModelProgress() {
 async function pollStartupModelWarmup() {
   startupModelTimer = 0;
   const endpoint = String(props.options.modelWarmupEndpoint || "").trim();
-  if (!endpoint || authState.required || startupModelDisposed || startupModelRequest) return;
+  if (!endpoint || authState.required || !authState.isAdmin || startupModelDisposed || startupModelRequest) return;
   const request = new AbortController();
   startupModelRequest = request;
   const timeout = window.setTimeout(() => request.abort(), 4000);
@@ -359,13 +365,14 @@ onBeforeUnmount(() => {
   <div id="app-shell" class="app-shell tater-vue-shell" :class="shellClasses">
     <header class="topbar workspace-topbar">
       <div class="workspace-brand"><h1 id="brand-name">{{ branding.firstName }}</h1><span aria-hidden="true">/</span><span class="workspace-current-view">{{ activeSpec.label }}</span></div>
-      <div id="runtime-summary" class="runtime-summary runtime-summary-vue-host"><RuntimeStatus ref="runtimeComponent" :state="runtimeState" :options="options.runtimeOptions" :assistant-name="branding.firstName" compact /></div>
+      <div v-if="authState.isAdmin" id="runtime-summary" class="runtime-summary runtime-summary-vue-host"><RuntimeStatus ref="runtimeComponent" :state="runtimeState" :options="options.runtimeOptions" :assistant-name="branding.firstName" compact /></div>
+      <button v-if="!authState.required" type="button" class="tv-button" aria-label="Open your account settings" @click="selectViewTab('settings', 'account')">{{ authState.username }} · Account</button>
     </header>
     <aside id="app-sidebar" class="sidebar">
       <div class="sidebar-controls"><span id="brand-subtitle" class="workspace-nav-label">Workspace</span><button id="sidebar-collapse-btn" class="inline-btn sidebar-toggle-btn" type="button" :disabled="Boolean(sidebarPhase)" :aria-label="sidebarCollapsed ? 'Show menu' : 'Hide menu'" @click="setSidebarCollapsed(!sidebarCollapsed)"><UiIcon :name="sidebarCollapsed ? 'plus' : 'close'" /></button></div>
-      <nav class="nav-stack" aria-label="Primary"><button v-for="view in viewSpecs" :key="view.id" class="nav-btn" :class="{ active: activeView === view.id }" :aria-current="activeView === view.id ? 'page' : undefined" :data-view="view.id" type="button" @click="navigate(view.id)"><UiIcon :name="viewIcons[view.id]" /><span>{{ view.label }}</span></button></nav>
+      <nav class="nav-stack" aria-label="Primary"><button v-for="view in visibleViews" :key="view.id" class="nav-btn" :class="{ active: activeView === view.id }" :aria-current="activeView === view.id ? 'page' : undefined" :data-view="view.id" type="button" @click="navigate(view.id)"><UiIcon :name="viewIcons[view.id]" /><span>{{ view.label }}</span></button></nav>
       <div id="terminal-task-sidebar" v-show="activeView === 'spudex'" />
-      <button type="button" class="workspace-services" :class="runtimeState.tone" @click="openRuntime"><UiIcon name="check" /><span>{{ runtimeState.tone === 'offline' ? 'Backend offline' : runtimeState.tone === 'degraded' ? 'Services need attention' : runtimeState.health ? 'Services connected' : 'Checking services…' }}</span></button>
+      <button v-if="authState.isAdmin" type="button" class="workspace-services" :class="runtimeState.tone" @click="openRuntime"><UiIcon name="check" /><span>{{ runtimeState.tone === 'offline' ? 'Backend offline' : runtimeState.tone === 'degraded' ? 'Services need attention' : runtimeState.health ? 'Services connected' : 'Checking services…' }}</span></button>
       <footer class="sidebar-brand">
         <img v-if="options.brandLogoUrl" class="sidebar-brand-logo" :class="{ 'sidebar-brand-logo-dark': options.brandLogoLightUrl }" :src="options.brandLogoUrl" alt="Tater" width="170" height="85" decoding="async" :draggable="false" />
         <img v-if="options.brandLogoLightUrl" class="sidebar-brand-logo sidebar-brand-logo-light" :src="options.brandLogoLightUrl" alt="Tater" width="170" height="85" decoding="async" :draggable="false" />
@@ -378,7 +385,7 @@ onBeforeUnmount(() => {
       <section id="view-root" class="view-root tater-shell-view-root" :data-view="activeView">
         <div v-if="viewError && !activeDescriptor" class="tv-notice error">Failed to load {{ activeSpec.label }}: {{ viewError }} <button class="inline-btn" type="button" @click="ensureView(activeView, true)">Try again</button></div>
         <div v-else-if="!activeDescriptor" class="tv-empty">Loading {{ activeSpec.label }}…</div>
-        <KeepAlive :max="viewSpecs.length">
+        <KeepAlive :key="authState.personId || 'locked'" :max="viewSpecs.length">
           <component v-if="activeDescriptor" :is="activeViewComponent" ref="activeComponent" :key="activeView" :state="activeState" :options="activeOptions" />
         </KeepAlive>
         <div v-if="loadingView && activeDescriptor" class="tater-shell-refresh-indicator" role="status">Refreshing {{ activeSpec.label }}…</div>

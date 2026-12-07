@@ -352,7 +352,9 @@ def load_store(redis_client: Any = None) -> Dict[str, Any]:
 def save_store(data: Dict[str, Any], redis_client: Any = None) -> Dict[str, Any]:
     client = _client(redis_client)
     normalized = _normalize_store(data)
-    client.set(PEOPLE_STORE_KEY, json.dumps(normalized, ensure_ascii=False))
+    from tater.identity.accounts import guard_people_store
+    with guard_people_store(client, normalized):
+        client.set(PEOPLE_STORE_KEY, json.dumps(normalized, ensure_ascii=False))
     return normalized
 
 
@@ -603,9 +605,9 @@ def delete_person(person_id: str, redis_client: Any = None) -> Dict[str, Any]:
     target = next((person for person in people if _text(person.get("id")) == wanted), None)
     if not isinstance(target, dict):
         raise KeyError("Person not found.")
-    face_identity.detach_person(wanted, redis_client)
     store["people"] = [person for person in people if _text(person.get("id")) != wanted]
     save_store(store, redis_client)
+    face_identity.detach_person(wanted, redis_client)
     return target
 
 

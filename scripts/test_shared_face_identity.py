@@ -1,5 +1,6 @@
 import base64
 import json
+import threading
 import math
 import time
 import unittest
@@ -15,9 +16,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class FakeRedis:
     def __init__(self):
+        self.account_lock = threading.RLock()
         self.values = {}
         self.hashes = {}
         self.lists = {}
+
+    def lock(self, *args, **kwargs):
+        return self.account_lock
 
     def get(self, key):
         return self.values.get(key)

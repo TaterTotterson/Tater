@@ -285,7 +285,9 @@ To skip the menu, pass the profile name directly—for example:
 sh setup_tater.sh cpu
 ```
 
-The Edge profile requires the operating system's `redis-server` package. If macOS setup reports missing build tools, install `ffmpeg` and `cmake` with Homebrew and rerun setup.
+Setup installs Tater's pinned Redis runtime for every profile, including Edge.
+If macOS setup reports missing build tools, install `ffmpeg` and `cmake` with
+Homebrew and rerun setup.
 
 ### 3. Start Tater
 
@@ -306,6 +308,12 @@ Continue to **Post-Install Setup** after TaterOS opens. Model downloads and voic
 ## Post-Install Setup
 
 After Tater is running, open TaterOS and finish the first-run setup:
+
+Create the first administrator login and link it to a Person before opening
+settings. Existing installations first sign in with the previous WebUI password
+to enter the account migration wizard. Local password login works over HTTP;
+passkeys require a trusted HTTPS hostname. See the [account setup guide](docs/accounts.md)
+for the one-time host setup code, account recovery, and optional HTTPS setup.
 
 1. Configure your base model in **Settings -> Models -> LLM / Vision**:
    - choose `OpenAI-Compatible API` for a local server such as Ollama, LM Studio, LocalAI, Lemonade, or vLLM

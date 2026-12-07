@@ -64,6 +64,7 @@ class WakeWordCatalogTests(unittest.TestCase):
 
     def test_unrelated_save_preserves_an_existing_oww_opt_out(self) -> None:
         existing = native_live_settings.normalize_settings({"wake_oww_enabled": False})
+        client = mock.Mock()
         with (
             mock.patch.object(
                 native_live_settings,
@@ -76,13 +77,13 @@ class WakeWordCatalogTests(unittest.TestCase):
                 "settings_snapshot",
                 return_value=dict(existing),
             ),
-            mock.patch.object(native_live_settings.redis_client, "hset") as hset,
+            mock.patch.object(native_live_settings, "redis_client", client),
         ):
             result = native_live_settings.save_settings({"wake_sound_enabled": True})
 
         self.assertFalse(result["settings"]["wake_oww_enabled"])
         self.assertTrue(result["settings"]["wake_sound_enabled"])
-        hset.assert_called_once()
+        client.hset.assert_called_once()
 
     def test_custom_oww_bundle_profile_is_exposed_to_firmware(self) -> None:
         bundle = {

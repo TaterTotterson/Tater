@@ -284,9 +284,11 @@ def _effective_enabled_predicate(
 
 
 def _origin_payload(args: Optional[Dict[str, Any]], origin: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if isinstance(origin, dict):
+        return dict(origin)
     if isinstance(args, dict) and isinstance(args.get("origin"), dict):
         return dict(args.get("origin") or {})
-    return dict(origin or {})
+    return {}
 
 
 def _admin_only_failure(*, platform: str, origin: Optional[Dict[str, Any]], tool_kind: str) -> Dict[str, Any]:

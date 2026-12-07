@@ -94,6 +94,10 @@ from system_tasks import core_task_run_manager, system_task_manager
 from tater_voice import firmware as esphome_firmware_module
 from tater_voice import home as esphome_home_module
 from tater_voice import native_satellite as native_satellite_module
+from tater_voice import developer_api as satellite_developer_api
+from tater.web.external_access import require_portal_access
+from tater.web import accounts as account_web
+from tater.identity.accounts import current_identity as _current_account
 from admin_gate import (
     DEFAULT_ADMIN_ONLY_PLUGINS,
     REDIS_KEY as ADMIN_GATE_KEY,
@@ -446,9 +450,6 @@ WEBUI_AUTH_PASSWORD_HASH_KEY = "tater:webui_auth:password_hash"
 WEBUI_AUTH_SESSIONS_KEY = "tater:webui_auth:sessions"
 WEBUI_AUTH_COOKIE_NAME = "tater_webui_session"
 NATIVE_STATUS_TOKEN_ENV = "TATER_NATIVE_STATUS_TOKEN"
-WEBUI_AUTH_PASSWORD_MIN_LENGTH = 4
-WEBUI_AUTH_PBKDF2_ITERATIONS = 260_000
-WEBUI_AUTH_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365 * 5
 RUNTIME_CONTEXT_ESTIMATE_TTL_SECONDS = 20
 RUNTIME_HARDWARE_TELEMETRY_KEY = "tater:runtime:hardware-telemetry:v1"
 RUNTIME_HARDWARE_TELEMETRY_SCHEMA_VERSION = 1
@@ -5411,15 +5412,34 @@ def _compact_chat_history_row(row: Dict[str, Any]) -> Tuple[Dict[str, Any], bool
     return compacted, True
 
 
+def _webui_data_key(key: str) -> str:
+    identity = _current_account.get()
+    return f"{key}:person:{identity['person_id']}" if identity else key
+
+
+def _webui_chat_identity() -> Dict[str, Any]:
+    identity = _current_account.get()
+    if not identity:
+        raise HTTPException(status_code=401, detail="WebUI login required.")
+    return identity
+
+
+def _webui_chat_session(raw: Any) -> str:
+    person_id = _webui_chat_identity()["person_id"]
+    prefix = f"webui:{person_id}:"
+    value = str(raw or "").strip()[:128] or str(uuid.uuid4())
+    return value if value.startswith(prefix) else prefix + value
+
+
 def _load_chat_history_tail(count: int) -> List[Dict[str, Any]]:
     if count <= 0:
         return []
     try:
-        list_len = int(redis_client.llen(CHAT_HISTORY_KEY) or 0)
+        list_len = int(redis_client.llen(_webui_data_key(CHAT_HISTORY_KEY)) or 0)
     except Exception:
         list_len = 0
     start_index = max(0, list_len - int(count))
-    raw = redis_client.lrange(CHAT_HISTORY_KEY, -count, -1)
+    raw = redis_client.lrange(_webui_data_key(CHAT_HISTORY_KEY), -count, -1)
     out: List[Dict[str, Any]] = []
     for offset, line in enumerate(raw):
         try:
@@ -5429,7 +5449,7 @@ def _load_chat_history_tail(count: int) -> List[Dict[str, Any]]:
                 out.append(compacted)
                 if changed and list_len > 0:
                     try:
-                        redis_client.lset(CHAT_HISTORY_KEY, start_index + offset, json.dumps(compacted))
+                        redis_client.lset(_webui_data_key(CHAT_HISTORY_KEY), start_index + offset, json.dumps(compacted))
                     except Exception:
                         pass
         except Exception:
@@ -5438,7 +5458,7 @@ def _load_chat_history_tail(count: int) -> List[Dict[str, Any]]:
 
 
 def _load_chat_history() -> List[Dict[str, Any]]:
-    raw = redis_client.lrange(CHAT_HISTORY_KEY, 0, -1)
+    raw = redis_client.lrange(_webui_data_key(CHAT_HISTORY_KEY), 0, -1)
     out: List[Dict[str, Any]] = []
     for idx, line in enumerate(raw):
         try:
@@ -5448,7 +5468,7 @@ def _load_chat_history() -> List[Dict[str, Any]]:
                 out.append(compacted)
                 if changed:
                     try:
-                        redis_client.lset(CHAT_HISTORY_KEY, idx, json.dumps(compacted))
+                        redis_client.lset(_webui_data_key(CHAT_HISTORY_KEY), idx, json.dumps(compacted))
                     except Exception:
                         pass
         except Exception:
@@ -5502,11 +5522,11 @@ def _save_last_llm_stats(stats: Any) -> None:
         "speed_basis": str(stats.get("speed_basis") or "wall_time"),
         "updated_at": str(float(stats.get("updated_at") or time.time())),
     }
-    redis_client.hset(LAST_LLM_STATS_KEY, mapping=mapping)
+    redis_client.hset(_webui_data_key(LAST_LLM_STATS_KEY), mapping=mapping)
 
 
 def _load_last_llm_stats() -> Dict[str, Any]:
-    raw = redis_client.hgetall(LAST_LLM_STATS_KEY) or {}
+    raw = redis_client.hgetall(_webui_data_key(LAST_LLM_STATS_KEY)) or {}
     if not isinstance(raw, dict) or not raw:
         return {}
 
@@ -5551,6 +5571,20 @@ def _media_type_from_mimetype(mimetype: Any) -> str:
     return "file"
 
 
+def _attachment_response_details(mimetype: str) -> Tuple[str, Dict[str, str]]:
+    media_type = str(mimetype or "application/octet-stream").split(";", 1)[0].strip().lower()
+    if not re.fullmatch(r"[a-z0-9.+-]+/[a-z0-9.+-]+", media_type):
+        media_type = "application/octet-stream"
+    headers = {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'",
+               "Cache-Control": "private, no-store"}
+    safe_image = media_type in {"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/bmp", "image/tiff", "image/heic", "image/heif"}
+    if not safe_image and not media_type.startswith(("audio/", "video/")):
+        # Uploaded HTML/SVG must not execute on the same origin as account
+        # cookies. Documents remain downloadable; media still plays inline.
+        headers["Content-Disposition"] = "attachment"
+    return media_type, headers
+
+
 def _store_file_blob_in_redis(file_id: str, data: bytes) -> None:
     key = f"{FILE_BLOB_KEY_PREFIX}{str(file_id or '').strip()}"
     if not key or key == FILE_BLOB_KEY_PREFIX:
@@ -5558,12 +5592,18 @@ def _store_file_blob_in_redis(file_id: str, data: bytes) -> None:
     redis_blob_client.set(key, data)
     if WEBUI_ATTACH_TTL_SECONDS > 0:
         redis_blob_client.expire(key, int(WEBUI_ATTACH_TTL_SECONDS))
-    redis_client.rpush(FILE_INDEX_KEY, str(file_id))
-    redis_client.ltrim(FILE_INDEX_KEY, -int(WEBUI_ATTACH_INDEX_MAX), -1)
+    identity = _current_account.get()
+    if identity:
+        redis_client.set(f"webui:file_owner:{file_id}", identity["person_id"], ex=WEBUI_ATTACH_TTL_SECONDS or None)
+    redis_client.rpush(_webui_data_key(FILE_INDEX_KEY), str(file_id))
+    redis_client.ltrim(_webui_data_key(FILE_INDEX_KEY), -int(WEBUI_ATTACH_INDEX_MAX), -1)
 
 
 def _load_file_blob_from_redis(file_id: str) -> Optional[bytes]:
     token = str(file_id or "").strip()
+    identity = _current_account.get()
+    if identity and redis_client.get(f"webui:file_owner:{token}") != identity["person_id"]:
+        return None
     if not token:
         return None
     raw = redis_blob_client.get(f"{FILE_BLOB_KEY_PREFIX}{token}")
@@ -5916,13 +5956,9 @@ def _load_webui_password_hash() -> str:
 
 
 def _webui_password_is_set() -> bool:
-    return bool(_load_webui_password_hash())
+    return bool(account_web.Accounts(redis_client).state()["initialized"] or _load_webui_password_hash())
 
 
-def _hash_webui_password(password: str, *, salt: bytes, iterations: int = WEBUI_AUTH_PBKDF2_ITERATIONS) -> str:
-    rounds = max(100_000, int(iterations or WEBUI_AUTH_PBKDF2_ITERATIONS))
-    digest = hashlib.pbkdf2_hmac("sha256", str(password or "").encode("utf-8"), salt, rounds)
-    return f"pbkdf2_sha256${rounds}${_b64url_encode(salt)}${_b64url_encode(digest)}"
 
 
 def _verify_webui_password(password: str, stored_hash: str) -> bool:
@@ -5944,66 +5980,23 @@ def _verify_webui_password(password: str, stored_hash: str) -> bool:
         return False
 
 
-def _new_webui_session_token() -> str:
-    return secrets.token_urlsafe(32)
 
 
-def _webui_session_digest(token: str) -> str:
-    return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
 
 
-def _store_webui_session(token: str) -> None:
-    digest = _webui_session_digest(token)
-    if not digest:
-        return
-    redis_client.hset(WEBUI_AUTH_SESSIONS_KEY, digest, int(time.time()))
 
 
-def _clear_webui_sessions() -> None:
-    redis_client.delete(WEBUI_AUTH_SESSIONS_KEY)
 
 
 def _webui_session_is_valid(token: Optional[str]) -> bool:
-    digest = _webui_session_digest(str(token or "").strip())
-    if not digest:
-        return False
-    return bool(redis_client.hexists(WEBUI_AUTH_SESSIONS_KEY, digest))
+    identity = account_web.Accounts(redis_client).session(token)
+    return bool(identity and identity["is_admin"])
 
 
-def _issue_webui_auth_cookie(response: Response, token: str) -> None:
-    response.set_cookie(
-        key=WEBUI_AUTH_COOKIE_NAME,
-        value=str(token or ""),
-        max_age=WEBUI_AUTH_COOKIE_MAX_AGE_SECONDS,
-        httponly=True,
-        samesite="lax",
-        secure=False,
-        path="/",
-    )
 
 
-def _clear_webui_auth_cookie(response: Response) -> None:
-    response.delete_cookie(key=WEBUI_AUTH_COOKIE_NAME, path="/")
 
 
-def _webui_auth_profile_payload(
-    *,
-    authenticated: bool,
-) -> Dict[str, Any]:
-    chat_settings = redis_client.hgetall("chat_settings") or {}
-    password_set = _webui_password_is_set()
-    mode = "ready" if bool(authenticated) or not password_set else "login"
-    app_version = current_tater_version()
-    return {
-        "password_set": bool(password_set),
-        "authenticated": bool(authenticated),
-        "mode": mode,
-        "username": str(chat_settings.get("username") or "User"),
-        "user_avatar": _read_user_avatar_data_url(chat_settings),
-        "webui_theme": _normalize_webui_theme(redis_client.get(WEBUI_THEME_KEY)),
-        "app_version": app_version,
-        "app_version_label": f"v{app_version}" if app_version else "",
-    }
 
 
 def _normalize_tater_api_mode(value: Any, default: str = TATER_API_MODE_DIRECT) -> str:
@@ -8323,11 +8316,11 @@ def _save_chat_message(
             payload["reasoning_summary"] = summary_text
         if traces:
             payload["reasoning_traces"] = traces
-    redis_client.rpush(CHAT_HISTORY_KEY, json.dumps(payload))
+    redis_client.rpush(_webui_data_key(CHAT_HISTORY_KEY), json.dumps(payload))
 
     max_store = _read_non_negative_int("tater:max_store", DEFAULT_MAX_STORE)
     if max_store > 0:
-        redis_client.ltrim(CHAT_HISTORY_KEY, -max_store, -1)
+        redis_client.ltrim(_webui_data_key(CHAT_HISTORY_KEY), -max_store, -1)
 
 
 def _normalize_plugin_response_item(item: Any) -> Any:
@@ -8435,6 +8428,10 @@ async def _process_message(
         "user_id": user_name,
         "session_id": session_scope_id,
     }
+    identity = _current_account.get()
+    if identity:
+        origin.update({"person_id": identity["person_id"], "master_user_id": identity["person_id"],
+                       "user_id": identity["id"], "user": identity["display_name"]})
     if isinstance(input_artifacts, list) and input_artifacts:
         origin["input_artifacts"] = [dict(item) for item in input_artifacts if isinstance(item, dict)]
 
@@ -8812,6 +8809,13 @@ class ChatJobManager:
                     },
                 )
 
+    async def _worker_as_person(self, identity, **kwargs):
+        token = _current_account.set(identity)
+        try:
+            await self._worker(**kwargs)
+        finally:
+            _current_account.reset(token)
+
     def create_job(
         self,
         *,
@@ -8825,6 +8829,7 @@ class ChatJobManager:
             self._cleanup_locked()
             job = {
                 "id": job_id,
+                "person_id": (_current_account.get() or {}).get("person_id", ""),
                 "session_id": str(session_id or ""),
                 "user_name": str(user_name or "User"),
                 "message": str(message or ""),
@@ -8860,7 +8865,8 @@ class ChatJobManager:
 
         loop = self._ensure_async_loop()
         future = asyncio.run_coroutine_threadsafe(
-            self._worker(
+            self._worker_as_person(
+                _current_account.get(),
                 job_id=job_id,
                 user_name=user_name,
                 message=message,
@@ -8888,6 +8894,7 @@ class ChatJobManager:
                 return None
             return {
                 "job_id": str(job.get("id") or ""),
+                "person_id": str(job.get("person_id") or ""),
                 "session_id": str(job.get("session_id") or ""),
                 "status": str(job.get("status") or ""),
                 "task_name": str(job.get("task_name") or "").strip(),
@@ -10587,6 +10594,9 @@ def index() -> HTMLResponse:
 @app.middleware("http")
 async def _webui_auth_middleware(request: Request, call_next):
     path = str(request.url.path or "")
+    root_path = str(request.scope.get("root_path") or "").rstrip("/")
+    if root_path and path.startswith(root_path + "/"):
+        path = path[len(root_path):]
     if request.method.upper() == "OPTIONS" and _is_spud_link_path(path):
         return await call_next(request)
     if _is_spud_link_external_api_path(path):
@@ -10604,107 +10614,129 @@ async def _webui_auth_middleware(request: Request, call_next):
         # session token because Native satellites cannot send the WebUI cookie.
         return await call_next(request)
     if path.startswith("/api/tater/satellite/"):
-        return await call_next(request)
-    if path.startswith("/api/native/mascot/"):
+        # Only device downloads and endpoints with their own credentials are
+        # reachable here. Management actions use internal services or the UI.
+        if path in {
+            "/api/tater/satellite/v1/command",
+            "/api/tater/satellite/v1/trainer/wake-word",
+            "/api/tater/satellite/v1/trainer/link/claim",
+            "/api/tater/satellite/v1/trainer/link/unlink",
+        } or path.startswith((
+            "/api/tater/satellite/v1/firmware/",
+            "/api/tater/satellite/v1/wake-package/",
+            "/api/tater/satellite/v1/display-photo/",
+            "/api/tater/satellite/v1/tts/",
+            "/api/tater/satellite/v1/media/",
+        )):
+            return await call_next(request)
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
+    if path == "/api/native/mascot/status":
         return await call_next(request)
     path_parts = [part for part in path.strip("/").split("/") if part]
     if len(path_parts) == 5 and path_parts[0] == "api" and path_parts[1] == "cores" and path_parts[3] == "webhook":
-        return await call_next(request)
+        # Ecowitt stations cannot send browser cookies. Environment Core checks
+        # its configured PASSKEY; retain compatibility with keyless stations.
+        if path_parts[2:] == ["environment_core", "webhook", "ecowitt"] and request.method.upper() in {"GET", "POST"}:
+            return await call_next(request)
+        # Little Spud artwork can use its existing paired Music credential.
+        if path_parts[2:] == ["music_core", "webhook", "artwork"] and request.method.upper() == "GET" and _extract_spud_link_token(request):
+            try:
+                _require_little_spud_music_request(request)
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            return await call_next(request)
     if len(path_parts) >= 4 and path_parts[0] == "api" and path_parts[1] == "portals" and path_parts[3] in {"api", "webhook"}:
+        try:
+            require_portal_access(
+                request, portal_key=path_parts[2], surface=path_parts[3],
+                route="/".join(path_parts[4:]), redis_client=redis_client,
+                require_webui=_require_webui_session,
+            )
+        except HTTPException as exc:
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
         return await call_next(request)
-    if not path.startswith("/api/") or path.startswith("/api/auth/"):
+    if path in account_web.PUBLIC_AUTH_PATHS:
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    if not path.startswith("/api/") and path not in {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}:
         return await call_next(request)
 
     try:
-        password_set = _webui_password_is_set()
-    except RedisError:
-        # Let existing Redis error handling/reporting flows run when Redis is unavailable.
-        return await call_next(request)
+        identity = account_web.authorize_webui(request, path)
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
     except Exception:
-        password_set = False
-
-    if not password_set:
-        return await call_next(request)
-
-    token = request.cookies.get(WEBUI_AUTH_COOKIE_NAME)
+        return JSONResponse(status_code=503, content={"detail": "WebUI authentication is unavailable."})
+    context_token = _current_account.set(identity)
     try:
-        authenticated = _webui_session_is_valid(token)
-    except RedisError:
-        return await call_next(request)
-    except Exception:
-        authenticated = False
-
-    if not authenticated:
-        return JSONResponse(
-            status_code=401,
-            content={"detail": "WebUI login required.", "code": "webui_login_required"},
-        )
-
-    return await call_next(request)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Vary"] = "Cookie"
+        return response
+    finally:
+        _current_account.reset(context_token)
 
 
-@app.get("/api/auth/status")
-def webui_auth_status(
-    webui_session: Optional[str] = Cookie(default=None, alias=WEBUI_AUTH_COOKIE_NAME),
-) -> Dict[str, Any]:
-    authenticated = False
-    if _webui_password_is_set():
-        authenticated = _webui_session_is_valid(webui_session)
-    return _webui_auth_profile_payload(authenticated=authenticated)
+def _require_webui_session(request: Request) -> None:
+    """Global/device configuration is available only to signed-in admins."""
+    try:
+        account_web.require_webui_access(request, admin=True)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="WebUI authentication is unavailable.") from exc
 
 
-@app.post("/api/auth/setup")
-def webui_auth_setup(payload: WebUiAuthSetupRequest, response: Response) -> Dict[str, Any]:
-    if _webui_password_is_set():
-        raise HTTPException(status_code=409, detail="WebUI password is already configured.")
+@app.get("/api/settings/voice/bluetooth")
+def get_satellite_bluetooth(request: Request) -> Dict[str, Any]:
+    _require_webui_session(request)
+    from tater_voice import native_bluetooth
 
-    password = str(payload.password or "")
-    confirm_password = str(payload.confirm_password or "")
-    if len(password) < int(WEBUI_AUTH_PASSWORD_MIN_LENGTH):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Password must be at least {WEBUI_AUTH_PASSWORD_MIN_LENGTH} characters.",
-        )
-    if password != confirm_password:
-        raise HTTPException(status_code=400, detail="Passwords do not match.")
-
-    salt = secrets.token_bytes(16)
-    password_hash = _hash_webui_password(password, salt=salt)
-    redis_client.set(WEBUI_AUTH_PASSWORD_HASH_KEY, password_hash)
-    _clear_webui_sessions()
-
-    session_token = _new_webui_session_token()
-    _store_webui_session(session_token)
-    _issue_webui_auth_cookie(response, session_token)
-    return _webui_auth_profile_payload(authenticated=True)
+    return native_bluetooth.snapshot()
 
 
-@app.post("/api/auth/login")
-def webui_auth_login(payload: WebUiAuthLoginRequest, response: Response) -> Dict[str, Any]:
-    stored_hash = _load_webui_password_hash()
-    if not stored_hash:
-        raise HTTPException(status_code=409, detail="WebUI password has not been configured yet.")
+@app.post("/api/settings/voice/bluetooth/{action}")
+def satellite_bluetooth_action(action: str, body: Dict[str, Any], request: Request) -> Dict[str, Any]:
+    _require_webui_session(request)
+    from tater_voice import native_bluetooth
 
-    password = str(payload.password or "")
-    if not _verify_webui_password(password, stored_hash):
-        raise HTTPException(status_code=401, detail="Invalid password.")
+    selector = str(body.get("selector") or "")
+    try:
+        if action == "scan":
+            operation = native_bluetooth.scan(selector=selector, duration_s=body.get("duration_s", 15))
+        elif action == "stop":
+            operation = native_bluetooth.stop_scan(selector)
+        elif action == "pair":
+            operation = native_bluetooth.pair(selector, body.get("address"), body.get("pin"))
+        elif action == "unpair":
+            operation = native_bluetooth.unpair(selector, body.get("address"))
+        else:
+            raise ValueError("Unknown Bluetooth action")
+        # Scanning all satellites can await several acknowledgements; pairing
+        # can also include connect, authentication, and disconnect timeouts.
+        return native_satellite_module.run_on_runtime_loop(operation, timeout=300.0)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (RuntimeError, TimeoutError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    session_token = _new_webui_session_token()
-    _store_webui_session(session_token)
-    _issue_webui_auth_cookie(response, session_token)
-    return _webui_auth_profile_payload(authenticated=True)
 
 
-@app.post("/api/auth/logout")
-def webui_auth_logout(
-    response: Response,
-    webui_session: Optional[str] = Cookie(default=None, alias=WEBUI_AUTH_COOKIE_NAME),
-) -> Dict[str, Any]:
-    token = str(webui_session or "").strip()
-    if token:
-        redis_client.hdel(WEBUI_AUTH_SESSIONS_KEY, _webui_session_digest(token))
-    _clear_webui_auth_cookie(response)
-    return _webui_auth_profile_payload(authenticated=False)
+
+
+
+
+
+
+
+def _account_profile_extras() -> Dict[str, Any]:
+    version = current_tater_version()
+    return {"webui_theme": _normalize_webui_theme(redis_client.get(WEBUI_THEME_KEY)),
+            "app_version": version, "app_version_label": f"v{version}" if version else ""}
+
+
+account_web.install(app, redis_client, legacy_verify=_verify_webui_password, profile_extras=_account_profile_extras)
 
 
 _RUNTIME_PLATFORM_LABELS: Dict[str, str] = {
@@ -17254,8 +17286,10 @@ def spud_link_file(file_id: str, request: Request, mimetype: str = "application/
     blob = _load_file_blob_from_redis(file_id)
     if blob is None:
         raise HTTPException(status_code=404, detail="Attachment not found or expired.")
-    media_type = str(mimetype or "application/octet-stream").strip() or "application/octet-stream"
-    return _spud_link_media_bytes_response(blob, media_type, request)
+    media_type, headers = _attachment_response_details(mimetype)
+    response = _spud_link_media_bytes_response(blob, media_type, request)
+    response.headers.update(headers)
+    return response
 
 
 @app.post("/api/spudlink/v1/tater/chat")
@@ -18425,8 +18459,8 @@ def chat_profile() -> Dict[str, Any]:
     tater_last_name = str(redis_client.get("tater:last_name") or "Totterson").strip()
     tater_full_name = " ".join(part for part in [tater_first_name, tater_last_name] if part).strip() or "Tater Totterson"
     return {
-        "username": str(chat_settings.get("username") or "User"),
-        "user_avatar": _read_user_avatar_data_url(chat_settings),
+        "username": _webui_chat_identity()["display_name"],
+        "user_avatar": _avatar_data_url_from_b64(redis_client.hget(_webui_data_key("webui:profile"), "avatar")),
         "tater_avatar": _read_tater_avatar_data_url(),
         "tater_name": tater_first_name,
         "tater_first_name": tater_first_name,
@@ -18472,8 +18506,8 @@ def chat_file(file_id: str, mimetype: str = "application/octet-stream") -> Respo
     blob = _load_file_blob_from_redis(file_id)
     if blob is None:
         raise HTTPException(status_code=404, detail="Attachment not found or expired.")
-    media_type = str(mimetype or "application/octet-stream").strip() or "application/octet-stream"
-    return Response(content=blob, media_type=media_type)
+    media_type, headers = _attachment_response_details(mimetype)
+    return Response(content=blob, media_type=media_type, headers=headers)
 
 
 @app.get("/v1/models")
@@ -18535,8 +18569,8 @@ async def chat_send(payload: ChatRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Message or attachment is required.")
 
     settings = redis_client.hgetall("chat_settings") or {}
-    username = str(payload.username or settings.get("username") or "User").strip() or "User"
-    session_id = str(payload.session_id or "").strip() or str(uuid.uuid4())
+    username = _webui_chat_identity()["display_name"]
+    session_id = _webui_chat_session(payload.session_id)
 
     if message:
         _save_chat_message("user", username, message)
@@ -18592,8 +18626,8 @@ def create_chat_job(payload: ChatRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Message or attachment is required.")
 
     settings = redis_client.hgetall("chat_settings") or {}
-    username = str(payload.username or settings.get("username") or "User").strip() or "User"
-    session_id = str(payload.session_id or "").strip() or str(uuid.uuid4())
+    username = _webui_chat_identity()["display_name"]
+    session_id = _webui_chat_session(payload.session_id)
 
     if message:
         _save_chat_message("user", username, message)
@@ -18611,13 +18645,14 @@ def create_chat_job(payload: ChatRequest) -> Dict[str, Any]:
 @app.get("/api/chat/jobs/{job_id}")
 def chat_job_status(job_id: str) -> Dict[str, Any]:
     snapshot = chat_jobs.get_snapshot(job_id)
-    if snapshot is None:
+    if snapshot is None or snapshot.get("person_id") != _webui_chat_identity()["person_id"]:
         raise HTTPException(status_code=404, detail=f"Unknown chat job: {job_id}")
     return snapshot
 
 
 @app.get("/api/chat/jobs/{job_id}/events")
 async def chat_job_events(job_id: str, request: Request):
+    chat_job_status(job_id)
     event_queue = chat_jobs.get_event_queue(job_id)
     if event_queue is None:
         raise HTTPException(status_code=404, detail=f"Unknown chat job: {job_id}")
@@ -18665,8 +18700,8 @@ async def chat_job_events(job_id: str, request: Request):
 
 @app.post("/api/chat/clear")
 def clear_chat() -> Dict[str, Any]:
-    redis_client.delete(CHAT_HISTORY_KEY)
-    file_ids = redis_client.lrange(FILE_INDEX_KEY, 0, -1)
+    redis_client.delete(_webui_data_key(CHAT_HISTORY_KEY))
+    file_ids = redis_client.lrange(_webui_data_key(FILE_INDEX_KEY), 0, -1)
     if file_ids:
         for file_id in file_ids:
             token = str(file_id or "").strip()
@@ -18674,10 +18709,11 @@ def clear_chat() -> Dict[str, Any]:
                 continue
             try:
                 redis_blob_client.delete(f"{FILE_BLOB_KEY_PREFIX}{token}")
+                redis_client.delete(f"webui:file_owner:{token}")
             except Exception:
                 continue
-    redis_client.delete(FILE_INDEX_KEY)
-    redis_client.delete(LAST_LLM_STATS_KEY)
+    redis_client.delete(_webui_data_key(FILE_INDEX_KEY))
+    redis_client.delete(_webui_data_key(LAST_LLM_STATS_KEY))
     return {"ok": True}
 
 
@@ -20579,8 +20615,8 @@ def run_people_settings_action(payload: PeopleActionRequest) -> Dict[str, Any]:
 def _general_settings_payload() -> Dict[str, Any]:
     chat_settings = redis_client.hgetall("chat_settings") or {}
     return {
-        "username": chat_settings.get("username", "User"),
-        "user_avatar": _read_user_avatar_data_url(chat_settings),
+        "username": _webui_chat_identity()["display_name"],
+        "user_avatar": _avatar_data_url_from_b64(redis_client.hget(_webui_data_key("webui:profile"), "avatar")),
         "tater_avatar": _read_tater_avatar_data_url(),
         "show_speed_stats": _show_speed_stats_enabled(default=False),
         "webui_theme": _normalize_webui_theme(redis_client.get(WEBUI_THEME_KEY)),
@@ -20625,6 +20661,7 @@ def _advanced_settings_payload() -> Dict[str, Any]:
         "tater_api_key_set": bool(tater_api_settings.get("api_key_set")),
         "tater_api_mode": _normalize_tater_api_mode(tater_api_settings.get("mode")),
         "tater_api_hydra_tools_enabled": bool(tater_api_settings.get("hydra_tools_enabled")),
+        **satellite_developer_api.public_settings(redis_client),
     }
 
 
@@ -23007,6 +23044,8 @@ def test_aladdin_settings(payload: AladdinTestRequest) -> Dict[str, Any]:
 @app.post("/api/settings")
 def update_settings(payload: AppSettingsRequest, response: Response) -> Dict[str, Any]:
     updates = payload.model_dump(exclude_none=True)
+    if any(updates.get(key) for key in ("clear_webui_password", "webui_password", "webui_password_confirm")):
+        raise HTTPException(status_code=400, detail="Use Account → Security to change your personal password.")
     speech_warmup_result: Dict[str, Any] = {}
     hf_llm_warmup_result: Dict[str, Any] = {}
     stt_reload_result: Dict[str, Any] = {}
@@ -23488,46 +23527,17 @@ def update_settings(payload: AppSettingsRequest, response: Response) -> Dict[str
     _save_llama_cpp_slot_setting("hydra_llama_cpp_vision_slot", HYDRA_LLAMA_CPP_VISION_SLOT_KEY)
     username = updates.get("username")
     if isinstance(username, str):
-        redis_client.hset("chat_settings", "username", username.strip() or "User")
-
-    clear_webui_password = bool(updates.get("clear_webui_password"))
-    webui_password_raw = str(updates.get("webui_password") or "")
-    webui_password_present = "webui_password" in updates
-    webui_password_confirm = str(updates.get("webui_password_confirm") or "")
-    if not webui_password_present:
-        updates.pop("webui_password_confirm", None)
-
-    if clear_webui_password and webui_password_raw.strip():
-        raise HTTPException(status_code=400, detail="Set a WebUI password or clear it, not both.")
-
-    if clear_webui_password:
-        updates.pop("webui_password", None)
-        updates.pop("webui_password_confirm", None)
-        redis_client.delete(WEBUI_AUTH_PASSWORD_HASH_KEY)
-        _clear_webui_sessions()
-        _clear_webui_auth_cookie(response)
-    elif webui_password_present:
-        if webui_password_raw:
-            if len(webui_password_raw) < int(WEBUI_AUTH_PASSWORD_MIN_LENGTH):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"WebUI password must be at least {WEBUI_AUTH_PASSWORD_MIN_LENGTH} characters.",
-                )
-            if webui_password_raw != webui_password_confirm:
-                raise HTTPException(status_code=400, detail="WebUI password confirmation does not match.")
-            salt = secrets.token_bytes(16)
-            password_hash = _hash_webui_password(webui_password_raw, salt=salt)
-            redis_client.set(WEBUI_AUTH_PASSWORD_HASH_KEY, password_hash)
-            _clear_webui_sessions()
-            session_token = _new_webui_session_token()
-            _store_webui_session(session_token)
-            _issue_webui_auth_cookie(response, session_token)
+        identity = _current_account.get()
+        if identity:
+            try:
+                people_module.update_person(identity["person_id"], {"display_name": username.strip()[:160] or "User"}, redis_client)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         else:
-            updates.pop("webui_password", None)
-            updates.pop("webui_password_confirm", None)
+            redis_client.hset("chat_settings", "username", username.strip() or "User")
 
     if bool(updates.get("clear_user_avatar")):
-        redis_client.hdel("chat_settings", "avatar")
+        redis_client.hdel(_webui_data_key("webui:profile"), "avatar")
     elif "user_avatar" in updates:
         raw_avatar = str(updates.get("user_avatar") or "").strip()
         if raw_avatar:
@@ -23535,7 +23545,7 @@ def update_settings(payload: AppSettingsRequest, response: Response) -> Dict[str
                 normalized_avatar = _normalize_avatar_b64(raw_avatar)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=f"Invalid user avatar: {exc}") from exc
-            redis_client.hset("chat_settings", "avatar", normalized_avatar)
+            redis_client.hset(_webui_data_key("webui:profile"), "avatar", normalized_avatar)
 
     if bool(updates.get("clear_tater_avatar")):
         redis_client.delete("tater:avatar")
@@ -24547,8 +24557,16 @@ def update_misc_settings(payload: MiscSettingsRequest, response: Response) -> Di
 
 
 @app.post("/api/settings/advanced")
-def update_advanced_settings(payload: AdvancedSettingsRequest, response: Response) -> Dict[str, Any]:
+def update_advanced_settings(payload: AdvancedSettingsRequest, request: Request, response: Response) -> Dict[str, Any]:
     updates = payload.model_dump(exclude_none=True)
+    developer_updates = {
+        key: updates.pop(key)
+        for key in (satellite_developer_api.ENABLED_SETTING, satellite_developer_api.KEY_SETTING)
+        if key in updates
+    }
+    if developer_updates:
+        _require_webui_session(request)
+        satellite_developer_api.save_settings(developer_updates, redis_client)
     update_settings(AppSettingsRequest(**updates), response)
     return _advanced_settings_payload()
 

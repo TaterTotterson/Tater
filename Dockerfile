@@ -90,7 +90,8 @@ RUN set -eu; \
     rm -rf /tmp/shairport-sync.tar.gz /tmp/shairport-sync-source /tmp/shairport-sync-configured-port.patch
 
 # Copy the requirements file into the container.
-COPY requirements.txt .
+COPY requirements.txt requirements-security.txt ./
+COPY vendor/wheels/common/ ./vendor/wheels/common/
 
 # Upgrade pip and install Python dependencies.
 RUN python -m pip install --upgrade pip \
@@ -108,6 +109,8 @@ RUN git clone --depth 1 --filter=blob:none --no-checkout https://github.com/ggml
 
 # Copy the rest of your application code into the container.
 COPY . .
+RUN python scripts/install_redis_runtime.py --destination /opt/tater-redis
+ENV TATER_REDIS_SERVER_BIN=/opt/tater-redis/bin/redis-server
 
 # Expose HTML UI port.
 EXPOSE 8501

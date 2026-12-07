@@ -20,9 +20,12 @@ const draft = reactive({
   tater_api_enabled: false,
   tater_api_mode: "direct",
   tater_api_hydra_tools_enabled: false,
+  satellite_command_api_enabled: false,
 });
 const apiKey = ref("");
 const apiKeyVisible = ref(false);
+const developerKey = ref("");
+const developerKeyVisible = ref(false);
 const selectedAdmins = ref<string[]>([]);
 const saving = ref(false);
 const clearingChat = ref(false);
@@ -51,12 +54,15 @@ function syncFromSettings(settings: AdvancedSettings) {
     tater_api_enabled: Boolean(settings.tater_api_enabled),
     tater_api_mode: String(settings.tater_api_mode || "direct"),
     tater_api_hydra_tools_enabled: Boolean(settings.tater_api_hydra_tools_enabled),
+    satellite_command_api_enabled: Boolean(settings.satellite_command_api_enabled),
   });
   selectedAdmins.value = Array.isArray(settings.admin_only_plugins)
     ? settings.admin_only_plugins.map((value) => String(value || "").trim()).filter(Boolean)
     : [];
   apiKey.value = "";
   apiKeyVisible.value = false;
+  developerKey.value = "";
+  developerKeyVisible.value = false;
   dirty.value = false;
 }
 
@@ -82,6 +88,17 @@ function useAdminDefaults() {
   markDirty();
 }
 
+function generateDeveloperKey() {
+  if (!window.crypto?.getRandomValues) {
+    error.value = "Secure key generation is unavailable in this browser.";
+    return;
+  }
+  const bytes = window.crypto.getRandomValues(new Uint8Array(32));
+  developerKey.value = `tater-dev-${Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("")}`;
+  developerKeyVisible.value = true;
+  markDirty();
+}
+
 async function save() {
   saving.value = true;
   error.value = "";
@@ -93,6 +110,13 @@ async function save() {
     admin_only_plugins: [...selectedAdmins.value],
   };
   if (apiKey.value.trim()) payload.tater_api_key = apiKey.value.trim();
+  if (
+    Boolean(draft.satellite_command_api_enabled) !== Boolean(props.settings.satellite_command_api_enabled)
+    || developerKey.value.trim()
+  ) {
+    payload.satellite_command_api_enabled = Boolean(draft.satellite_command_api_enabled);
+    if (developerKey.value.trim()) payload.satellite_command_api_key = developerKey.value.trim();
+  }
   try {
     const next = await postJson<AdvancedSettings>(props.endpoint, payload);
     emit("saved", next);
@@ -207,6 +231,29 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
           <small>Kernel tools remain admin-only whenever at least one Person is marked as an administrator.</small>
         </label>
         <button class="tv-button" type="button" @click="useAdminDefaults">Reset to defaults</button>
+      </section>
+
+      <section class="tv-panel tset-form-card">
+        <header>
+          <span class="tv-eyebrow">Developer access</span>
+          <h2>Satellite command API</h2>
+          <p>Allow development tools to send raw commands to paired satellites. Configure this from an administrator account. Requests require a separate developer key.</p>
+        </header>
+        <div class="tv-form-grid">
+          <label class="tv-toggle">
+            <input v-model="draft.satellite_command_api_enabled" class="tv-checkbox" type="checkbox" @change="markDirty" />
+            <span><strong>Enable satellite command API</strong><small>Off by default, including after this security update. Enable only while needed for development.</small></span>
+          </label>
+          <label class="full">
+            Developer key
+            <div class="tset-input-action">
+              <input v-model="developerKey" :type="developerKeyVisible ? 'text' : 'password'" autocomplete="new-password" :placeholder="settings.satellite_command_api_key_set ? 'Leave blank to keep the saved key' : 'Generate a key before enabling developer access'" @input="markDirty" />
+              <button class="tv-button" type="button" @click="generateDeveloperKey">Generate</button>
+            </div>
+            <small>{{ developerKey ? 'Copy this key before saving. It will not be shown again.' : settings.satellite_command_api_key_set ? 'A developer key is saved.' : 'No developer key is saved.' }}</small>
+          </label>
+          <p class="full">Developer requests use <code>X-Tater-Token</code>. Normal voice, playback, and firmware updates work with this option off.</p>
+        </div>
       </section>
 
       <section class="tv-panel tset-form-card tset-danger-card">

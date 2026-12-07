@@ -37,6 +37,8 @@ export interface AdvancedSettings extends JsonRow {
   tater_api_key_set?: boolean;
   tater_api_mode?: string;
   tater_api_hydra_tools_enabled?: boolean;
+  satellite_command_api_enabled?: boolean;
+  satellite_command_api_key_set?: boolean;
 }
 
 export interface HydraSettings extends JsonRow {
@@ -124,6 +126,7 @@ export interface RedisEncryptionStatus extends JsonRow {
 }
 
 export interface SettingsMountOptions {
+  accountOnly?: boolean;
   initialPage?: string;
   onPageChange?: (page: string) => void;
   initialTab?: string;

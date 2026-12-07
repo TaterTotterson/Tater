@@ -3586,7 +3586,7 @@ def _browser_flash_artifact_id(context: Dict[str, Any]) -> str:
             _sanitize_token(context.get("selector")),
             _sanitize_token(context.get("template_key")),
             str(int(time.time())),
-            uuid.uuid4().hex[:8],
+            uuid.uuid4().hex,
         ]
         if part
     )

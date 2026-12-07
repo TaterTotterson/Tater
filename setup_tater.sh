@@ -732,10 +732,33 @@ install_airplay_runtime_dependencies() {
 
 ensure_linux_build_tools() {
   profile="$1"
-  if [ "${profile}" = "macos" ] || [ "${profile}" = "edge" ] || [ "$(uname -s 2>/dev/null || printf unknown)" != "Linux" ]; then
+  if [ "${profile}" = "macos" ] || [ "$(uname -s 2>/dev/null || printf unknown)" != "Linux" ]; then
     return
   fi
-  if [ "${TATER_SETUP_LLAMA_CPP_NATIVE:-1}" = "0" ]; then
+  if [ "${profile}" = "edge" ] || [ "${TATER_SETUP_LLAMA_CPP_NATIVE:-1}" = "0" ]; then
+    # Private Redis still needs a small C build even without local AI engines.
+    if command -v make >/dev/null 2>&1 && { command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1; }; then
+      return
+    fi
+    truthy_env "${TATER_SETUP_INSTALL_SYSTEM_DEPS:-1}" || fail "Private Redis needs make and a C compiler. Install them or enable TATER_SETUP_INSTALL_SYSTEM_DEPS."
+    if command -v apt-get >/dev/null 2>&1; then
+      run_privileged apt-get update
+      run_privileged apt-get install -y build-essential
+    elif command -v apk >/dev/null 2>&1; then
+      run_privileged apk add build-base
+    elif command -v dnf >/dev/null 2>&1; then
+      run_privileged dnf install -y gcc make
+    elif command -v yum >/dev/null 2>&1; then
+      run_privileged yum install -y gcc make
+    elif command -v pacman >/dev/null 2>&1; then
+      run_privileged pacman -S --needed --noconfirm base-devel
+    elif command -v zypper >/dev/null 2>&1; then
+      run_privileged zypper --non-interactive install -y gcc make
+    elif command -v xbps-install >/dev/null 2>&1; then
+      run_privileged xbps-install -Sy base-devel
+    else
+      fail "Private Redis needs make and a C compiler. Install your platform's build tools, then rerun setup."
+    fi
     return
   fi
 
@@ -1050,9 +1073,7 @@ install_macos_bundled_native_wheels() {
   if "${venv_python}" -m pip install \
     --find-links "${wheel_dir}" \
     --only-binary python-olm \
-    --only-binary redislite \
-    "python-olm==3.2.16" \
-    "redislite==6.2.912183"; then
+    "python-olm==3.2.16"; then
     ok "Bundled macOS native wheels installed"
   else
     warn "Bundled macOS native wheels did not install. Setup will try the normal requirements next."
@@ -1062,7 +1083,7 @@ install_macos_bundled_native_wheels() {
 install_base() {
   venv_python="$1"
   info "Upgrading pip tooling"
-  "${venv_python}" -m pip install --upgrade pip "setuptools<81" wheel
+  "${venv_python}" -m pip install --upgrade pip "setuptools>=84.1,<85" wheel
   cleanup_legacy_runtime "${venv_python}"
 }
 
@@ -1072,6 +1093,8 @@ cleanup_legacy_runtime() {
   # FunASR -> librosa -> scikit-learn requires narwhals and threadpoolctl.
   # Keep that active dependency chain while removing retired model engines.
   for package_name in \
+    redislite \
+    diskcache \
     aioesphomeapi \
     mlx \
     mlx-audio \
@@ -1151,8 +1174,18 @@ pip_install_requirements() {
   # python-olm 3.2.16 bundles a pre-CMake-3.5 project and must build from
   # source on Python 3.13+. CMake 4 supports this external compatibility
   # floor without modifying the third-party source.
-  CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}" \
-    "${venv_python}" -m pip install -r "${requirements_file}"
+  resolved_requirements="$(mktemp "${TMPDIR:-/tmp}/tater-resolved-requirements.XXXXXX")"
+  "${venv_python}" "${SCRIPT_DIR}/scripts/prepare_runtime_requirements.py" \
+    "${requirements_file}" "${resolved_requirements}" "${SCRIPT_DIR}/requirements-security.txt"
+  if CMAKE_POLICY_VERSION_MINIMUM="${CMAKE_POLICY_VERSION_MINIMUM:-3.5}" \
+    "${venv_python}" -m pip install --constraint "${SCRIPT_DIR}/requirements-security.txt" \
+      --find-links "${SCRIPT_DIR}/vendor/wheels/common" -r "${resolved_requirements}"; then
+    rm -f "${resolved_requirements}"
+  else
+    install_status="$?"
+    rm -f "${resolved_requirements}"
+    return "${install_status}"
+  fi
   if "${venv_python}" -m pip show speechbrain >/dev/null 2>&1; then
     info "Removing the retired SpeechBrain dependency"
     "${venv_python}" -m pip uninstall -y speechbrain
@@ -1432,7 +1465,7 @@ install_macos() {
       warn "Homebrew was not found. If native installs fail, install Homebrew packages: ffmpeg cmake."
     else
       warn "If native package builds fail, run: brew install ffmpeg cmake"
-      warn "Matrix encryption and embedded Redis use bundled Apple Silicon wheels; source fallback may still need native build tools."
+      warn "Matrix encryption uses a bundled Apple Silicon wheel; source fallback may still need native build tools."
     fi
   fi
   info "Installing Tater dependencies for macOS"
@@ -1628,12 +1661,11 @@ missing = [name for name in required if importlib.util.find_spec(name) is None]
 if missing:
     raise SystemExit("Missing required packages: " + ", ".join(missing))
 
-import shutil
-redis_server = shutil.which("redis-server")
-embedded_redis = importlib.util.find_spec("redislite") is not None
-if not redis_server and not embedded_redis:
-    raise SystemExit("Edge profile requires the operating system redis-server package")
-print(f"redis_runtime={'system:' + redis_server if redis_server else 'redislite'}")
+from tater.runtime.redis_private import executable_version, supported_version
+redis_server = Path(os.environ['TATER_RUNTIME_DIR']) / 'redis-server/bin/redis-server'
+if not supported_version(executable_version(str(redis_server))):
+    raise SystemExit("Tater's patched private Redis runtime is missing")
+print(f"redis_runtime=private:{redis_server}")
 
 print("core imports ok")
 
@@ -1831,6 +1863,8 @@ main() {
     jetson|thor) install_jetson_like "${venv_python}" "${profile}" ;;
   esac
 
+  info "Preparing Tater's patched private Redis runtime"
+  "${venv_python}" "${SCRIPT_DIR}/scripts/install_redis_runtime.py" --destination "${RUNTIME_DIR}/redis-server"
   install_airplay_runtime_dependencies "${profile}" "${venv_python}"
   write_profile_env "${profile}"
   verify_install "${venv_python}" "${profile}"

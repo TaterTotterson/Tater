@@ -17,6 +17,8 @@ from urllib.parse import quote, urlencode
 
 import requests
 
+from tater_voice.playback import play_sync as _play_satellite_audio
+
 from announcement_targets import split_announcement_targets
 from helpers import redis_client
 
@@ -117,22 +119,6 @@ def _main_app_port() -> int:
     if port < 1 or port > 65535:
         port = 8501
     return int(port)
-
-
-def _voice_core_base_url() -> str:
-    return f"http://127.0.0.1:{_main_app_port()}"
-
-
-def _voice_core_auth_headers() -> Dict[str, str]:
-    with contextlib.suppress(Exception):
-        settings = redis_client.hgetall("voice_core_settings") or {}
-        if isinstance(settings, dict):
-            enabled = _text(settings.get("API_AUTH_ENABLED")).lower()
-            token = _text(settings.get("API_AUTH_KEY"))
-            auth_enabled = enabled in {"1", "true", "yes", "on"} or (bool(token) and enabled == "")
-            if auth_enabled and token:
-                return {"X-Tater-Token": token}
-    return {}
 
 
 def _runtime_media_source_url(
@@ -738,8 +724,6 @@ def _voice_core_play_media_sync(
     media_session_fallback_count = 0
     media_session_warnings: List[str] = []
     voice_core_sessions: List[Dict[str, Any]] = []
-    base_url = _voice_core_base_url().rstrip("/")
-    headers = _voice_core_auth_headers()
 
     if len(clean_selectors) > 1 or int(start_lead_ms or 0) > 0:
         group_payload = dict(payload_template)
@@ -774,18 +758,8 @@ def _voice_core_play_media_sync(
             min(5000, int(start_lead_ms or NATIVE_GROUP_START_LEAD_MS)),
         )
         try:
-            response = requests.post(
-                f"{base_url}/api/tater/satellite/v1/play-group",
-                json=group_payload,
-                headers=headers,
-                timeout=180,
-            )
-            response_payload: Dict[str, Any] = {}
-            with contextlib.suppress(Exception):
-                parsed = response.json()
-                if isinstance(parsed, dict):
-                    response_payload = parsed
-            if response.status_code < 400 and bool(response_payload.get("media_session_started")):
+            response_payload = _play_satellite_audio(group_payload, group=True, timeout=180)
+            if response_payload.get("ok") and response_payload.get("media_session_started"):
                 session_id = _text(response_payload.get("session_id"))
                 members = [
                     _text(row.get("selector"))
@@ -838,12 +812,11 @@ def _voice_core_play_media_sync(
                     ]
                 return finish_handoff(result)
             detail = _text(response_payload.get("detail") or response_payload.get("error"))
-            if response.status_code not in {404, 405}:
-                return {
-                    "ok": False,
-                    "sent_count": 0,
-                    "error": detail or f"Synchronized satellite playback failed (HTTP {response.status_code}).",
-                }
+            return {
+                "ok": False,
+                "sent_count": 0,
+                "error": detail or "Synchronized satellite playback failed.",
+            }
         except Exception as exc:
             return {"ok": False, "sent_count": 0, "error": f"Synchronized satellite playback failed: {exc}"}
 
@@ -856,19 +829,9 @@ def _voice_core_play_media_sync(
             min(1000, int(_target_setting(target_sync_offset_ms, selector, default=0))),
         )
         try:
-            response = requests.post(
-                f"{base_url}/api/tater/satellite/v1/play",
-                json=payload,
-                headers=headers,
-                timeout=90,
-            )
-            if response.status_code < 400:
+            response_payload = _play_satellite_audio(payload, timeout=90)
+            if response_payload.get("ok"):
                 sent_count += 1
-                response_payload: Dict[str, Any] = {}
-                with contextlib.suppress(Exception):
-                    parsed = response.json()
-                    if isinstance(parsed, dict):
-                        response_payload = parsed
                 if bool(response_payload.get("media_session_started")):
                     media_session_sent_count += 1
                     message = (
@@ -903,11 +866,8 @@ def _voice_core_play_media_sync(
                     if reason:
                         media_session_warnings.append(f"{selector} ({reason})")
                 continue
-            detail = ""
-            with contextlib.suppress(Exception):
-                parsed = response.json()
-                detail = _text(parsed.get("detail"))
-            failures.append(f"{selector} ({detail or f'HTTP {response.status_code}'})")
+            detail = _text(response_payload.get("detail") or response_payload.get("error"))
+            failures.append(f"{selector} ({detail or 'Satellite playback failed'})")
         except Exception as exc:
             failures.append(f"{selector} ({exc})")
 

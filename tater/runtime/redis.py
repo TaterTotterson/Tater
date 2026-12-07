@@ -23,6 +23,7 @@ import redis
 from redis.exceptions import RedisError
 
 from tater_paths import agent_lab_dir, runtime_dir
+from tater.runtime import redis_private
 
 
 logger = logging.getLogger("redis_runtime")
@@ -56,10 +57,14 @@ _REDIS_ENCRYPTION_PREFIX_BYTES = _REDIS_ENCRYPTION_PREFIX_TEXT.encode("ascii")
 _REDIS_MODE_INTERNAL = "internal"
 _REDIS_MODE_EXTERNAL = "external"
 
-# Counter keys must remain plaintext for atomic INCR/INCRBY operations.
+# Counters and opaque mutex values must remain plaintext for atomic Redis
+# operations. Account records, session records, and one-time tokens encrypt
+# normally; only these non-credential operational values are excluded.
 _NUMERIC_PLAINTEXT_KEY_PREFIXES = (
     "tater:hydra:metrics:",
     "tater:conversation_artifact_seq:",
+    "tater:accounts:rate:",
+    "tater:accounts:mutation-lock",
 )
 
 
@@ -532,21 +537,24 @@ def _resolve_internal_redis_data_path(value: Any = None) -> Path:
 def _internal_redis_paths(config: Dict[str, Any]) -> Dict[str, Path]:
     data_path = _resolve_internal_redis_data_path(config.get("data_path"))
     data_dir = data_path.parent
+    private = redis_private.security_paths(data_path, _RUNTIME_DIR)
+    control_dir = private["auth_path"].parent
     socket_raw = str(os.getenv("TATER_REDIS_SOCKET_PATH", "") or "").strip()
     if socket_raw:
         socket_path = Path(socket_raw).expanduser()
         if not socket_path.is_absolute():
             socket_path = (data_dir / socket_path).resolve()
     else:
-        socket_path = (data_dir / "redis.sock").resolve()
+        socket_path = private["socket_path"]
     return {
         "data_path": data_path,
         "data_dir": data_dir.resolve(),
-        "config_path": (data_dir / "redis.conf").resolve(),
-        "log_path": (data_dir / "redis.log").resolve(),
-        "pid_path": (data_dir / "redis.pid").resolve(),
-        "port_path": (data_dir / "redis.port").resolve(),
-        "socket_path": socket_path.resolve(),
+        "config_path": control_dir / "redis.conf",
+        "log_path": control_dir / "redis.log",
+        "pid_path": control_dir / "redis.pid",
+        "port_path": control_dir / "redis.port",
+        "socket_path": socket_path.absolute(),
+        "auth_path": private["auth_path"],
     }
 
 
@@ -761,34 +769,34 @@ def _tail_text(path: Path, *, max_bytes: int = 4000) -> str:
 def _find_internal_redis_server_executable() -> Tuple[str, str]:
     raw = str(os.getenv("TATER_REDIS_SERVER_BIN", "") or os.getenv("TATER_INTERNAL_REDIS_SERVER_BIN", "") or "").strip()
     if raw:
-        return str(Path(raw).expanduser()), "env"
+        path = str(Path(raw).expanduser())
+        if not redis_private.supported_version(redis_private.executable_version(path)):
+            raise RedisNotConfiguredError("The configured internal Redis executable needs security updates. Rerun Tater setup.")
+        return path, "env"
 
-    try:
-        import redislite  # type: ignore
-
-        path = str(getattr(redislite, "__redis_executable__", "") or "").strip()
-        if path:
-            return path, "redislite"
-    except Exception:
-        pass
-
-    try:
-        import redis_server  # type: ignore
-
-        path = str(getattr(redis_server, "REDIS_SERVER_PATH", "") or "").strip()
-        if path:
-            return path, "redis_server"
-    except Exception:
-        pass
-
-    path = shutil.which("redis-server") or ""
-    if path:
-        return path, "path"
+    candidates = []
+    resources = str(os.getenv("TATER_APP_RESOURCES_DIR") or "").strip()
+    if resources:
+        candidates.append((str(Path(resources) / "Native/redis/bin/redis-server"), "bundled"))
+    candidates.append((str(_RUNTIME_DIR / "redis-server/bin/redis-server"), "private_runtime"))
+    system = shutil.which("redis-server")
+    if system:
+        candidates.append((system, "path"))
+    for path, source in candidates:
+        if redis_private.supported_version(redis_private.executable_version(path)):
+            return path, source
     return "", ""
 
 
+def _internal_auth(paths: Dict[str, Path]) -> Dict[str, Any]:
+    auth_path = paths.get("auth_path") or redis_private.security_paths(paths["data_path"], _RUNTIME_DIR)["auth_path"]
+    # RESP2 avoids redis-py 8's TCP maintenance-notification negotiation on a
+    # Unix socket. Tater's managed Redis does not use Redis Cloud maintenance.
+    return {**redis_private.credentials(auth_path), "protocol": 2}
+
+
 def _internal_redis_use_unix_socket() -> bool:
-    token = str(os.getenv("TATER_REDIS_USE_UNIX_SOCKET", "false") or "").strip().lower()
+    token = str(os.getenv("TATER_REDIS_USE_UNIX_SOCKET", "true") or "").strip().lower()
     return token in {"1", "true", "yes", "on", "enabled"}
 
 
@@ -823,6 +831,7 @@ def _internal_redis_existing_ping(
     port: int = 0,
     db: int = 0,
     timeout_seconds: float = 0.25,
+    auth: Optional[Dict[str, str]] = None,
 ) -> Tuple[bool, str]:
     kwargs: Dict[str, Any] = {
         "db": int(db),
@@ -831,6 +840,7 @@ def _internal_redis_existing_ping(
         "socket_connect_timeout": float(timeout_seconds),
         "health_check_interval": 30,
     }
+    kwargs.update(auth or {})
     if socket_path is not None:
         if not socket_path.exists():
             return False, "socket not found"
@@ -877,6 +887,7 @@ def _internal_redis_process_id(
     port: int = 0,
     db: int = 0,
     timeout_seconds: float = 0.35,
+    auth: Optional[Dict[str, str]] = None,
 ) -> int:
     kwargs: Dict[str, Any] = {
         "db": int(db),
@@ -885,6 +896,7 @@ def _internal_redis_process_id(
         "socket_connect_timeout": float(timeout_seconds),
         "health_check_interval": 30,
     }
+    kwargs.update(auth or {})
     if socket_path is not None:
         if not socket_path.exists():
             return 0
@@ -900,6 +912,8 @@ def _internal_redis_process_id(
         client = redis.Redis(**kwargs)
         info = client.info("server")
         if isinstance(info, dict):
+            if not redis_private.supported_version(str(info.get("redis_version") or "")):
+                return 0
             return _to_int(info.get("process_id"), default=0, min_value=0)
     except Exception:
         return 0
@@ -921,9 +935,9 @@ def _internal_existing_redis_pid(
         return 0
 
     if use_unix_socket:
-        server_pid = _internal_redis_process_id(socket_path=paths["socket_path"], db=db)
+        server_pid = _internal_redis_process_id(socket_path=paths["socket_path"], db=db, auth=_internal_auth(paths))
     else:
-        server_pid = _internal_redis_process_id(host=host, port=port, db=db)
+        server_pid = _internal_redis_process_id(host=host, port=port, db=db, auth=_internal_auth(paths))
 
     if server_pid > 0 and server_pid == pidfile_pid and _pid_is_running(pidfile_pid):
         return int(pidfile_pid)
@@ -946,13 +960,16 @@ def _discover_internal_redis_instances(paths: Dict[str, Path], *, db: int) -> Li
     target_data_path = paths["data_path"].resolve()
     found: Dict[int, Dict[str, Any]] = {}
     try:
-        processes = psutil.process_iter(["pid", "name", "exe", "cmdline", "create_time"])
+        processes = psutil.process_iter(["pid", "name", "exe", "cmdline", "create_time", "uids"])
     except Exception:
         return []
 
     for proc in processes:
         try:
             info = proc.info or {}
+            uids = info.get("uids")
+            if uids is None or int(uids.real) != os.getuid():
+                continue
             pid = _to_int(info.get("pid"), default=0, min_value=0)
             if pid <= 0:
                 continue
@@ -997,9 +1014,20 @@ def _discover_internal_redis_instances(paths: Dict[str, Path], *, db: int) -> Li
                         decode_responses=True,
                         socket_timeout=0.35,
                         socket_connect_timeout=0.35,
+                        **_internal_auth(paths),
                     )
-                    server = client.info("server") or {}
+                    legacy_unauthenticated = False
+                    try:
+                        server = client.info("server") or {}
+                    except redis.exceptions.AuthenticationError:
+                        _close_client(client)
+                        client = redis.Redis(host="127.0.0.1", port=port, db=int(db), decode_responses=True, protocol=2,
+                                             socket_timeout=0.35, socket_connect_timeout=0.35)
+                        server = client.info("server") or {}
+                        legacy_unauthenticated = True
                     if _to_int(server.get("process_id"), default=0, min_value=0) != pid:
+                        continue
+                    if not legacy_unauthenticated and not redis_private.supported_version(str(server.get("redis_version") or "")):
                         continue
                     directory = str((client.config_get("dir") or {}).get("dir") or "").strip()
                     filename = str((client.config_get("dbfilename") or {}).get("dbfilename") or "").strip()
@@ -1015,6 +1043,8 @@ def _discover_internal_redis_instances(paths: Dict[str, Path], *, db: int) -> Li
                         "host": "127.0.0.1",
                         "started_at": float(info.get("create_time") or 0.0),
                         "server_path": executable,
+                        "auth_path": "" if legacy_unauthenticated else str(paths["auth_path"]),
+                        "legacy_unauthenticated": legacy_unauthenticated,
                         "rdb_bgsave_in_progress": bool(int(persistence.get("rdb_bgsave_in_progress") or 0)),
                     }
                     break
@@ -1054,12 +1084,15 @@ def _stop_discovered_internal_redis(instance: Dict[str, Any], *, timeout_seconds
         return False
     client: Optional[redis.Redis] = None
     try:
+        auth = redis_private.credentials(Path(instance["auth_path"])) if instance.get("auth_path") else {}
         client = redis.Redis(
             host="127.0.0.1",
             port=port,
+            protocol=2,
             decode_responses=True,
             socket_timeout=1.0,
             socket_connect_timeout=1.0,
+            **auth,
         )
         try:
             # AOF is fsynced independently. A full RDB snapshot here can take
@@ -1152,12 +1185,16 @@ def _internal_redis_state_key(config: Dict[str, Any]) -> str:
 
 def _internal_redis_config_text(paths: Dict[str, Path], *, port: int, use_unix_socket: bool) -> str:
     data_path = paths["data_path"]
+    auth = _internal_auth(paths)
+    password_hash = hashlib.sha256(auth["password"].encode()).hexdigest()
     lines = [
         "# Generated by Tater. Do not edit while Tater is running.",
         "daemonize no",
         "supervised no",
         "protected-mode yes",
         "bind 127.0.0.1",
+        "user default off",
+        f"user {auth['username']} on #{password_hash} ~* &* +@all -acl -module -debug -replicaof -slaveof -migrate",
         f"port {0 if use_unix_socket else int(port)}",
     ]
     if use_unix_socket:
@@ -1212,6 +1249,7 @@ def _schedule_internal_aof_maintenance(info: Dict[str, Any]) -> None:
 
             kwargs: Dict[str, Any] = {
                 "db": 0,
+                "protocol": 2,
                 "decode_responses": True,
                 "socket_timeout": 5.0,
                 "socket_connect_timeout": 2.0,
@@ -1221,6 +1259,8 @@ def _schedule_internal_aof_maintenance(info: Dict[str, Any]) -> None:
             else:
                 kwargs["host"] = str(info.get("host") or "127.0.0.1")
                 kwargs["port"] = int(info.get("port") or 0)
+            if info.get("auth_path"):
+                kwargs.update(redis_private.credentials(Path(str(info["auth_path"]))))
             client = redis.Redis(**kwargs)
             persistence = client.info("persistence") or {}
             if bool(int(persistence.get("aof_rewrite_in_progress") or 0)):
@@ -1307,6 +1347,7 @@ def _stop_internal_redis_locked() -> None:
             else:
                 client = redis.Redis(
                     unix_socket_path=socket_path,
+                    protocol=2,
                     decode_responses=True,
                     socket_timeout=1.0,
                     socket_connect_timeout=1.0,
@@ -1322,6 +1363,8 @@ def _stop_internal_redis_locked() -> None:
                     socket_connect_timeout=1.0,
                 )
         if client is not None:
+            if info.get("auth_path"):
+                client.connection_pool.connection_kwargs.update(redis_private.credentials(Path(str(info["auth_path"]))))
             try:
                 # AOF is already fsynced every second. Asking Redis for a final
                 # RDB snapshot made shutdown proportional to the entire live DB;
@@ -1379,6 +1422,7 @@ def _ensure_internal_redis_server_locked(config: Dict[str, Any]) -> Dict[str, An
     db = int(config.get("db") or 0)
     use_unix_socket = _internal_redis_use_unix_socket()
     host = "127.0.0.1"
+    auth = _internal_auth(paths)
 
     if _INTERNAL_REDIS_INFO.get("state_key") == state_key:
         proc = _INTERNAL_REDIS_PROCESS
@@ -1388,12 +1432,13 @@ def _ensure_internal_redis_server_locked(config: Dict[str, Any]) -> Dict[str, An
         ping_error = ""
         for attempt in range(3):
             if bool(_INTERNAL_REDIS_INFO.get("use_unix_socket")):
-                ping_ok, ping_error = _internal_redis_existing_ping(socket_path=paths["socket_path"], db=db)
+                ping_ok, ping_error = _internal_redis_existing_ping(socket_path=paths["socket_path"], db=db, auth=auth)
             else:
                 ping_ok, ping_error = _internal_redis_existing_ping(
                     host=str(_INTERNAL_REDIS_INFO.get("host") or host),
                     port=int(_INTERNAL_REDIS_INFO.get("port") or 0),
                     db=db,
+                    auth=auth,
                 )
             if ping_ok:
                 break
@@ -1414,11 +1459,16 @@ def _ensure_internal_redis_server_locked(config: Dict[str, Any]) -> Dict[str, An
         _stop_internal_redis_locked()
 
     paths["data_dir"].mkdir(parents=True, exist_ok=True)
+    if use_unix_socket:
+        redis_private.private_directory(paths["socket_path"].parent)
+        for previous in _discover_internal_redis_instances(paths, db=db):
+            if not _stop_discovered_internal_redis(previous):
+                raise RedisNotConfiguredError("Could not stop the previous Tater Redis safely. Quit the other Tater instance before continuing.")
     existing_port = _read_internal_redis_port(paths["port_path"])
     if use_unix_socket:
-        ping_ok, _ping_error = _internal_redis_existing_ping(socket_path=paths["socket_path"], db=db)
+        ping_ok, _ping_error = _internal_redis_existing_ping(socket_path=paths["socket_path"], db=db, auth=auth)
     else:
-        ping_ok, _ping_error = _internal_redis_existing_ping(host=host, port=existing_port, db=db)
+        ping_ok, _ping_error = _internal_redis_existing_ping(host=host, port=existing_port, db=db, auth=auth)
     existing_pid = 0
     if ping_ok:
         existing_pid = _internal_existing_redis_pid(
@@ -1433,6 +1483,8 @@ def _ensure_internal_redis_server_locked(config: Dict[str, Any]) -> Dict[str, An
         if ping_ok and existing_pid > 0:
             info = {
                 "mode": _REDIS_MODE_INTERNAL,
+                "auth_path": str(paths["auth_path"]),
+                "authentication_enabled": True,
                 "managed": True,
                 "adopted": True,
                 "pid": int(existing_pid),
@@ -1469,6 +1521,10 @@ def _ensure_internal_redis_server_locked(config: Dict[str, Any]) -> Dict[str, An
                     "rdb_bgsave_in_progress": False,
                 }
             )
+        for previous in [row for row in instances if row.get("legacy_unauthenticated")]:
+            if not _stop_discovered_internal_redis(previous):
+                raise RedisNotConfiguredError("Could not stop the previous unprotected Tater Redis safely.")
+        instances = [row for row in instances if not row.get("legacy_unauthenticated")]
         selected = _select_internal_redis_instance(
             instances,
             preferred_port=int(existing_port),
@@ -1494,6 +1550,8 @@ def _ensure_internal_redis_server_locked(config: Dict[str, Any]) -> Dict[str, An
             _write_internal_redis_port(paths["port_path"], selected_port)
             info = {
                 "mode": _REDIS_MODE_INTERNAL,
+                "auth_path": str(paths["auth_path"]),
+                "authentication_enabled": True,
                 "managed": True,
                 "adopted": True,
                 "pid": selected_pid,
@@ -1515,6 +1573,10 @@ def _ensure_internal_redis_server_locked(config: Dict[str, Any]) -> Dict[str, An
             _schedule_internal_aof_maintenance(info)
             return dict(info)
 
+    stale_pid = _read_internal_redis_pid(paths["pid_path"])
+    if stale_pid > 0 and _pid_is_running(stale_pid):
+        raise RedisNotConfiguredError("Another Redis process still owns Tater's data. Quit the older Tater instance before restarting.")
+
     for cleanup_path in (paths["socket_path"], paths["pid_path"], paths["port_path"]):
         try:
             if cleanup_path.exists() or cleanup_path.is_symlink():
@@ -1525,8 +1587,7 @@ def _ensure_internal_redis_server_locked(config: Dict[str, Any]) -> Dict[str, An
     server_path, server_source = _find_internal_redis_server_executable()
     if not server_path:
         raise RedisNotConfiguredError(
-            "Internal Redis requires the `redislite` package, the `redis-server` Python package, "
-            "or a redis-server binary on PATH."
+            "A patched private Redis runtime is missing. Rerun Tater setup to install it."
         )
 
     port = 0 if use_unix_socket else _allocate_loopback_port()
@@ -1566,6 +1627,7 @@ def _ensure_internal_redis_server_locked(config: Dict[str, Any]) -> Dict[str, An
                 socket_path=paths["socket_path"],
                 db=db,
                 timeout_seconds=0.35,
+                auth=auth,
             )
         else:
             ping_ok, ping_error = _internal_redis_existing_ping(
@@ -1573,12 +1635,15 @@ def _ensure_internal_redis_server_locked(config: Dict[str, Any]) -> Dict[str, An
                 port=port,
                 db=db,
                 timeout_seconds=0.35,
+                auth=auth,
             )
         if ping_ok:
             if not use_unix_socket:
                 _write_internal_redis_port(paths["port_path"], port)
             info = {
                 "mode": _REDIS_MODE_INTERNAL,
+                "auth_path": str(paths["auth_path"]),
+                "authentication_enabled": True,
                 "managed": True,
                 "pid": int(proc.pid or 0),
                 "state_key": state_key,
@@ -1616,6 +1681,7 @@ def _ensure_internal_redis_server_locked(config: Dict[str, Any]) -> Dict[str, An
 
 def _internal_client_kwargs(config: Dict[str, Any], *, decode_responses: bool) -> Dict[str, Any]:
     info = _ensure_internal_redis_server_locked(config)
+    auth = _internal_auth(_internal_redis_paths(config))
     kwargs: Dict[str, Any] = {
         "db": int(config.get("db") or 0),
         "decode_responses": bool(decode_responses),
@@ -1623,6 +1689,7 @@ def _internal_client_kwargs(config: Dict[str, Any], *, decode_responses: bool) -
         "socket_connect_timeout": 5.0,
         "health_check_interval": 30,
     }
+    kwargs.update(auth)
     if bool(info.get("use_unix_socket")):
         kwargs["unix_socket_path"] = str(info.get("socket_path") or "")
     else:
@@ -2036,6 +2103,7 @@ def get_redis_connection_status() -> Dict[str, Any]:
                 "redis_adopted": bool(info.get("adopted")),
                 "redis_server_path": str(info.get("server_path") or ""),
                 "redis_server_source": str(info.get("server_source") or ""),
+                "internal_authentication_enabled": bool(info.get("authentication_enabled")),
             }
         )
     return status

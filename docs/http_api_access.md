@@ -1,0 +1,64 @@
+# HTTP API access
+
+Tater's WebUI requires individual accounts linked to People. The first-run or
+migration wizard creates the first administrator before private views load.
+Administrator-only APIs check the linked Person's current permissions; member
+accounts can use their own chat and account controls. See [local accounts](accounts.md).
+Authentication-store failures deny access rather than allowing the request.
+The API documentation and OpenAPI schema also require an administrator login.
+
+Tater's own backend uses internal services for satellite playback and control.
+Unused satellite HTTP control wrappers have been removed. The optional raw
+satellite command API is off on upgrade and requires its own developer key
+when enabled in Advanced settings. See [satellite access](native_satellite_access.md).
+
+Some HTTP and WebSocket interfaces are required by external clients:
+
+| Interface | Access |
+| --- | --- |
+| Satellite WebSocket | Paired satellite credentials; pairing has its own authorization flow |
+| Satellite trainer uploads and linking | Trainer credentials or pairing codes |
+| Satellite firmware, wake packages, photos and audio | Scoped opaque download identifiers; audio URLs have expiry where supported |
+| Spud Link | Pairing codes or paired node tokens, with per-route roles and grants |
+| OpenAI-compatible `/v1/*` | Explicitly enabled API plus API key, or an authorized paired Tater OpenWebUI client |
+| Native mascot status | Launcher token; this exemption covers only the status route |
+| Runtime/shared audio and media downloads | Scoped identifiers or short-lived session tokens |
+| Siri/HomeKit and Xbox Portal APIs | Existing Portal API authentication settings and `X-Tater-Token` |
+| Ecowitt weather upload | Environment Core's configured `ECOWITT_PASSKEY`, when set |
+| Music Core artwork | Administrator login or an authorized paired Little Spud Music credential |
+
+Core and Portal gateways no longer grant anonymous access to arbitrary
+extension routes. Unknown Core webhooks require administrator login. Portal calls
+require a configured Portal token or administrator login, except for the specific
+legacy client routes below. Checks happen before extension import/invocation.
+Configured Portal credentials are enforced at the gateway as well as by the
+Portal handler. Store errors and enabled authentication without a key deny
+access.
+
+## Compatibility exceptions
+
+Existing Siri and Xbox installations may have Portal API authentication off.
+To avoid breaking them, tokenless access is preserved for these routes only:
+
+- HomeKit: `POST /tater-homekit/v1/message`.
+- Xbox: `GET /tater-xbmc/v1/health`, `/weather`, `/skin/latest`,
+  `/skin/latest.zip`, `/bgvideo.avi`; `POST /tater-xbmc/v1/message`, `/tts.wav`.
+
+These paths are served under `/api/portals/{portal_key}/api/`. Other paths,
+including a Portal's API documentation, do not inherit the legacy exemption.
+Xbox background video is a fixed public release asset and remains accessible
+without a token even when Portal authentication is enabled, because the video
+client does not send credentials.
+
+Ecowitt's exact `/api/cores/environment_core/webhook/ecowitt` GET/POST upload
+route retains its existing optional passkey behavior so weather stations keep
+working. The handler still validates the passkey when configured. No other
+Core webhook inherits this exemption.
+
+**An installation using tokenless Siri/Xbox controls or keyless Ecowitt uploads
+still has those intentional anonymous interfaces.** These integrations are not
+made private by setting a WebUI password. To authenticate them, enable Portal
+API authentication and configure the key on both Tater and its client, or set
+the Ecowitt passkey on both Tater
+and the weather station. This update does not change existing integration
+credentials or disable those clients.

@@ -71,13 +71,9 @@ def is_admin_only_plugin(plugin_id: str) -> bool:
 
 
 def admin_gate_enabled(redis_client=None) -> bool:
-    people_module = _load_people_module()
-    if people_module is None:
-        return False
-    try:
-        return bool(people_module.admin_people(redis_client or _redis_client))
-    except Exception:
-        return False
+    # First-admin setup is mandatory. Privileged tools must not become
+    # public while no administrator exists or identity storage is unavailable.
+    return True
 
 
 def _text(value: Any) -> str:
@@ -143,6 +139,11 @@ def resolve_admin_status(
 ) -> Dict[str, Any]:
     rc = redis_client or _redis_client
     origin_payload = origin if isinstance(origin, dict) else {}
+    from tater.identity.accounts import current_identity
+    account = current_identity.get()
+    if account:
+        # Model/tool arguments cannot replace the authenticated browser user.
+        origin_payload = {"person_id": account["person_id"], "display_name": account["display_name"]}
     resolved_platform = _platform(platform or origin_payload.get("platform"))
     people_module = _load_people_module()
 
@@ -180,6 +181,11 @@ def origin_is_admin(platform: str, origin: Optional[Dict[str, Any]], redis_clien
 
 def origin_has_full_tool_access(platform: str, origin: Optional[Dict[str, Any]], redis_client=None) -> bool:
     del redis_client
+    from tater.identity.accounts import current_identity
+    if current_identity.get():
+        # An account-bearing request must pass the People permission check,
+        # even if a tool argument invents an AI-task scope or platform.
+        return False
     origin_payload = origin if isinstance(origin, dict) else {}
     resolved_platform = _platform(platform or origin_payload.get("platform"))
     if resolved_platform in FULL_ACCESS_PLATFORMS:

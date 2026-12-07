@@ -25,6 +25,8 @@ from urllib.parse import quote, urlparse
 
 import requests
 
+from tater_voice.playback import play_sync as _play_satellite_audio
+
 from announcement_targets import split_announcement_targets
 from helpers import redis_client
 from runtime_executors import run_background, run_tts
@@ -811,22 +813,6 @@ def _ensure_tts_backend_model_root(backend: str) -> str:
     with contextlib.suppress(Exception):
         os.makedirs(root, exist_ok=True)
     return root
-
-
-def _voice_core_base_url() -> str:
-    return f"http://127.0.0.1:{_main_app_port()}"
-
-
-def _voice_core_auth_headers() -> Dict[str, str]:
-    with contextlib.suppress(Exception):
-        settings = redis_client.hgetall("voice_core_settings") or {}
-        if isinstance(settings, dict):
-            enabled = str(settings.get("API_AUTH_ENABLED") or "").strip().lower()
-            token = _text(settings.get("API_AUTH_KEY"))
-            auth_enabled = enabled in {"1", "true", "yes", "on"} or (bool(token) and enabled == "")
-            if auth_enabled and token:
-                return {"X-Tater-Token": token}
-    return {}
 
 
 def _patch_kokoro_ssmd_parser() -> None:
@@ -2253,10 +2239,8 @@ def _voice_core_play_media_sync(
     if not clean_selectors:
         return {"ok": False, "sent_count": 0, "error": "No Tater satellites selected."}
 
-    base_url = _voice_core_base_url().rstrip("/")
     logger.info(
-        "[speech_tts] Tater satellite play start base=%s selectors=%s has_source_url=%s inline_bytes=%s media_type=%s",
-        base_url,
+        "[speech_tts] Tater satellite internal play start selectors=%s has_source_url=%s inline_bytes=%s media_type=%s",
         len(clean_selectors),
         bool(_text(source_url)),
         len(bytes(audio_bytes or b"")) if isinstance(audio_bytes, (bytes, bytearray)) else 0,
@@ -2294,27 +2278,17 @@ def _voice_core_play_media_sync(
         group_payload = dict(payload_template)
         group_payload["selectors"] = list(clean_selectors)
         try:
-            response = requests.post(
-                f"{base_url}/api/tater/satellite/v1/play-group",
-                json=group_payload,
-                headers=_voice_core_auth_headers(),
+            response_payload = _play_satellite_audio(
+                group_payload,
+                group=True,
                 timeout=(
                     max(90.0, min(615.0, float(timeout_s or 180.0) + 15.0))
                     if wait_for_completion
                     else 90
                 ),
             )
-            logger.info(
-                "[speech_tts] Tater satellite group announcement attempt selectors=%s status=%s",
-                len(clean_selectors),
-                int(getattr(response, "status_code", 0) or 0),
-            )
-            if response.status_code < 400:
-                response_payload: Dict[str, Any] = {}
-                with contextlib.suppress(Exception):
-                    parsed_response = response.json()
-                    if isinstance(parsed_response, dict):
-                        response_payload = parsed_response
+            logger.info("[speech_tts] internal group announcement selectors=%s", len(clean_selectors))
+            if response_payload.get("ok"):
                 raw_played_selectors = response_payload.get("played_selectors")
                 played_selectors = (
                     [
@@ -2347,15 +2321,10 @@ def _voice_core_play_media_sync(
                 if bool(response_payload.get("playback_completed")):
                     playback_completed_count += len(played_selectors)
             else:
-                detail = ""
-                with contextlib.suppress(Exception):
-                    parsed = response.json()
-                    detail = _text(parsed.get("detail"))
+                detail = _text(response_payload.get("detail") or response_payload.get("error"))
                 logger.warning(
-                    "[speech_tts] synchronized group announcement unavailable; "
-                    "using per-destination fallback status=%s error=%s",
-                    int(getattr(response, "status_code", 0) or 0),
-                    detail or "request rejected",
+                    "[speech_tts] synchronized group announcement unavailable; using per-destination fallback error=%s",
+                    detail or "playback rejected",
                 )
         except Exception as exc:
             logger.warning(
@@ -2368,28 +2337,18 @@ def _voice_core_play_media_sync(
         payload = dict(payload_template)
         payload["selector"] = selector
         try:
-            response = requests.post(
-                f"{base_url}/api/tater/satellite/v1/play",
-                json=payload,
-                headers=_voice_core_auth_headers(),
+            response_payload = _play_satellite_audio(
+                payload,
+                group=False,
                 timeout=(
                     max(90.0, min(615.0, float(timeout_s or 180.0) + 15.0))
                     if wait_for_completion
                     else 90
                 ),
             )
-            logger.info(
-                "[speech_tts] Tater satellite play attempt selector=%s status=%s",
-                selector,
-                int(getattr(response, "status_code", 0) or 0),
-            )
-            if response.status_code < 400:
+            logger.info("[speech_tts] internal satellite play selector=%s", selector)
+            if response_payload.get("ok"):
                 sent_count += 1
-                response_payload: Dict[str, Any] = {}
-                with contextlib.suppress(Exception):
-                    parsed_response = response.json()
-                    if isinstance(parsed_response, dict):
-                        response_payload = parsed_response
                 if bool(response_payload.get("audio_scene_started")):
                     audio_scene_sent_count += 1
                 elif isinstance(audio_scene, dict) and audio_scene:
@@ -2400,11 +2359,8 @@ def _voice_core_play_media_sync(
                 if bool(response_payload.get("playback_completed")):
                     playback_completed_count += 1
                 continue
-            detail = ""
-            with contextlib.suppress(Exception):
-                parsed = response.json()
-                detail = _text(parsed.get("detail"))
-            failures.append(f"{selector} ({detail or f'HTTP {response.status_code}'})")
+            detail = _text(response_payload.get("detail") or response_payload.get("error"))
+            failures.append(f"{selector} ({detail or 'Satellite playback failed'})")
         except Exception as exc:
             logger.warning("[speech_tts] Tater satellite play exception selector=%s error=%s", selector, exc)
             failures.append(f"{selector} ({exc})")

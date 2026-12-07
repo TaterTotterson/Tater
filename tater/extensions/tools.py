@@ -62,6 +62,7 @@ from spud_link_models import allow_local_fallback as spud_link_allow_local_fallb
 from spud_link_models import request_media as spud_link_request_media
 from spud_link_models import should_use_hub as spud_link_should_use_hub
 from tater_paths import agent_lab_dir
+from tater.runtime.public_http import download_public_file, public_get
 
 
 BASE_DIR = APP_ROOT
@@ -842,7 +843,6 @@ def _fetch_webpage(
     last_error = ""
 
     for user_agent in WEBPAGE_USER_AGENTS:
-        session = requests.Session()
         response = None
         attempt: Dict[str, Any] = {
             "user_agent": user_agent,
@@ -851,12 +851,12 @@ def _fetch_webpage(
             "error": "",
         }
         try:
-            response = session.get(
+            response = public_get(
                 normalized_url,
                 headers=_webpage_request_headers(user_agent),
-                timeout=(8, timeout_val),
-                allow_redirects=True,
-                stream=True,
+                timeout=timeout_val,
+                max_bytes=byte_limit + 65536,
+                check_content_length=False,
             )
             attempt["status_code"] = int(response.status_code or 0)
             content_type = str(response.headers.get("Content-Type") or "")
@@ -941,10 +941,6 @@ def _fetch_webpage(
             try:
                 if response is not None:
                     response.close()
-            except Exception:
-                pass
-            try:
-                session.close()
             except Exception:
                 pass
 
@@ -4072,41 +4068,16 @@ def download_file(
     safe_name = _sanitize_filename(filename or default_name) or "download.bin"
     dest = target_dir / safe_name
 
-    import hashlib
-
-    hasher = hashlib.sha256()
-    size = 0
-    content_type = ""
     try:
-        req = urllib.request.Request(normalized_url, headers={"User-Agent": "Tater/1.0"})
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            content_type = resp.headers.get("Content-Type", "") or ""
-            final_url = resp.geturl() or normalized_url
-            with dest.open("wb") as f:
-                while True:
-                    chunk = resp.read(8192)
-                    if not chunk:
-                        break
-                    size += len(chunk)
-                    f.write(chunk)
-                    hasher.update(chunk)
-    except Exception as e:
-        try:
-            if dest.exists():
-                dest.unlink()
-        except Exception:
-            pass
-        return {"tool": "download_file", "ok": False, "error": str(e)}
+        downloaded = download_public_file(normalized_url, dest, timeout=timeout_sec, max_bytes=max_bytes)
+    except Exception as exc:
+        return {"tool": "download_file", "ok": False, "error": str(exc)}
 
+    size = downloaded["bytes"]
+    content_type = downloaded["content_type"]
     _log_write("download_file", dest, size)
     out: Dict[str, Any] = {
-        "tool": "download_file",
-        "ok": True,
-        "url": final_url,
-        "path": _display_workspace_path(dest),
-        "bytes": size,
-        "sha256": hasher.hexdigest(),
-        "content_type": content_type,
+        "tool": "download_file", "ok": True, "path": _display_workspace_path(dest), **downloaded,
     }
 
     media_type, detected_mime = _download_file_detect_media(dest, content_type)

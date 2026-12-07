@@ -137,7 +137,24 @@ function withBasePath(path) {
   return `${APP_BASE_PATH}${normalized}`;
 }
 
-const SETTINGS_TAB_KEYS = ["general", "people", "models", "hydra", "esphome", "redis", "spudhub", "misc", "advanced", "system", "logs"];
+// Cover the shared API helpers and components that stream/upload with fetch
+// directly. Never attach the browser CSRF proof to an external origin.
+const originalTaterFetch = window.fetch.bind(window);
+window.fetch = (input, options = {}) => {
+  const request = input instanceof Request ? input : null;
+  const target = new URL(request ? request.url : String(input), window.location.href);
+  const method = String(options.method || request?.method || "GET").toUpperCase();
+  if (target.origin === window.location.origin && !["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const cookie = document.cookie.split(";").map(part => part.trim()).find(part => part.startsWith("tater_webui_csrf="));
+    const headers = new Headers(request?.headers);
+    new Headers(options.headers).forEach((value, key) => headers.set(key, value));
+    if (cookie) headers.set("X-Tater-CSRF", decodeURIComponent(cookie.slice(cookie.indexOf("=") + 1)));
+    options = { ...options, headers };
+  }
+  return originalTaterFetch(input, options);
+};
+
+const SETTINGS_TAB_KEYS = ["account", "general", "people", "models", "hydra", "esphome", "redis", "spudhub", "misc", "advanced", "system", "logs"];
 
 const POPUP_EFFECT_STYLE_CHOICES = ["disabled", "fade", "scale", "slide", "tilt", "fold"];
 const POPUP_EFFECT_STYLE_ALIASES = { flame: "scale", dust: "fade", glitch: "tilt", portal: "fold", melt: "slide" };
@@ -239,8 +256,13 @@ function _setWebuiAuthStatus(raw, themeRevision = webuiThemeRevision) {
   if (themeRevision === webuiThemeRevision && Object.prototype.hasOwnProperty.call(next, "webui_theme")) applyWebuiTheme(next.webui_theme);
   const passwordSet = Boolean(next.password_set);
   const authenticated = Boolean(next.authenticated);
+  if (String(next.account?.person_id || "") !== String(state.auth.personId || "")) {
+    state.activeChatJobs = {};
+    state.sessionId = createSessionId();
+    safeStorageSet("tater_tateros_session_id", state.sessionId);
+  }
   const modeToken = String(next.mode || "").trim().toLowerCase();
-  const mode = modeToken || (authenticated || !passwordSet ? "ready" : "login");
+  const mode = modeToken || (authenticated ? "ready" : passwordSet ? "login" : "setup");
   const appVersion = String(next.app_version || "").trim().replace(/^v/i, "");
   const appVersionLabel = String(next.app_version_label || "").trim();
   state.auth = {
@@ -252,6 +274,13 @@ function _setWebuiAuthStatus(raw, themeRevision = webuiThemeRevision) {
     userAvatar: String(next.user_avatar || ""),
     appVersion,
     appVersionLabel,
+    isAdmin: Boolean(next.is_admin),
+    personId: String(next.account?.person_id || ""),
+    accountsInitialized: Boolean(next.accounts_initialized),
+    recoveryCodes: Array.isArray(next.recovery_codes) ? next.recovery_codes : [],
+    mailConfigured: Boolean(next.mail_configured),
+    publicUrl: String(next.public_url || ""),
+    setupCodeRequired: Boolean(next.setup_code_required),
   };
   _renderTaterBuildVersion(appVersion, appVersionLabel);
   state.appShellController?.updateAuth?.(appShellAuthState(state.auth));
@@ -261,13 +290,20 @@ function _setWebuiAuthStatus(raw, themeRevision = webuiThemeRevision) {
 function appShellAuthState(auth = state.auth, message = "") {
   const current = auth && typeof auth === "object" ? auth : {};
   return {
-    required: Boolean(current.passwordSet && !current.authenticated),
+    required: !current.authenticated,
     passwordSet: Boolean(current.passwordSet),
     authenticated: Boolean(current.authenticated),
     mode: String(current.mode || "ready"),
     username: String(current.username || "User"),
     userAvatar: String(current.userAvatar || ""),
     message: String(message || ""),
+    isAdmin: Boolean(current.isAdmin),
+    personId: String(current.personId || ""),
+    accountsInitialized: Boolean(current.accountsInitialized),
+    recoveryCodes: current.recoveryCodes || [],
+    mailConfigured: Boolean(current.mailConfigured),
+    publicUrl: String(current.publicUrl || ""),
+    setupCodeRequired: Boolean(current.setupCodeRequired),
   };
 }
 
@@ -311,7 +347,7 @@ async function promptWebuiAuthRecovery(reason = "", { force = false } = {}) {
     } catch {
       // Fall back to current state if status refresh fails.
     }
-    if (!auth.passwordSet || auth.authenticated) return;
+    if (auth.authenticated) return;
     state.appShellController?.requireAuth?.(
       appShellAuthState(auth),
       String(reason || "Session expired. Please log in again.")
@@ -564,6 +600,7 @@ function setRuntimeSummaryHealth(health, tone = "normal") {
 }
 
 async function refreshHealth() {
+  if (state.auth.authenticated && state.auth.isAdmin === false) return null;
   if (healthRefreshPromise) {
     return healthRefreshPromise;
   }
@@ -974,7 +1011,7 @@ function createSettingsVueDescriptor(settings, redisStatus, redisEncryptionStatu
       modelsCloneAudio: withBasePath("/api/settings/speech/clone-audio"),
       voiceRuntime: withBasePath("/api/settings/voice/runtime"),
       voiceAction: withBasePath("/api/settings/voice/runtime/action"),
-      voiceBluetooth: withBasePath("/api/tater/satellite/v1/bluetooth"),
+      voiceBluetooth: withBasePath("/api/settings/voice/bluetooth"),
       redisStatus: withBasePath("/api/redis/status"),
       redisConfigure: withBasePath("/api/redis/configure"),
       redisMigrateInternal: withBasePath("/api/redis/migrate/internal"),
@@ -1126,6 +1163,11 @@ async function loadVueShellView(viewName) {
     return createSpudexVueDescriptor(payload);
   }
   if (view === "settings") {
+    if (state.auth.isAdmin === false) {
+      const descriptor = createSettingsVueDescriptor({}, { connected: true }, {});
+      Object.assign(descriptor.options, { accountOnly: true, initialPage: "account", initialTab: "account" });
+      return descriptor;
+    }
     const [redisStatusPayload, redisEncryptionPayload, settings] = await Promise.all([
       api("/api/redis/status", { _skipRedisRecovery: true, _timeoutMs: REDIS_STATUS_TIMEOUT_MS }),
       api("/api/redis/encryption/status", { _skipRedisRecovery: true, _timeoutMs: HEALTH_REQUEST_TIMEOUT_MS }),
@@ -1166,8 +1208,8 @@ async function mountVueAppShell() {
     brandLogoUrl: withBasePath("/static/device-images/tater-logo-primary.png"),
     brandLogoLightUrl: withBasePath("/static/device-images/tater-logo-light.png"),
     initialRuntimeState: {
-      text: state.auth.passwordSet && !state.auth.authenticated ? "Login required" : "Checking system…",
-      tone: state.auth.passwordSet && !state.auth.authenticated ? "offline" : "normal",
+      text: !state.auth.authenticated ? "Login required" : "Checking system…",
+      tone: !state.auth.authenticated ? "offline" : "normal",
     },
     initialAuthState: appShellAuthState(state.auth),
     authenticate: authenticateWebui,
@@ -1179,7 +1221,7 @@ async function mountVueAppShell() {
       state.sidebarCollapsed = Boolean(collapsed);
       safeStorageSet("tater_tateros_sidebar_collapsed", state.sidebarCollapsed ? "true" : "false");
     },
-    onAuthenticated: () => finishAuthenticatedBootstrap(),
+    onAuthenticated: () => { state.auth.recoveryCodes = []; return finishAuthenticatedBootstrap(); },
   });
   state.appShellController = controller;
   markTaterUiReady();
@@ -1195,10 +1237,16 @@ function markTaterUiReady() {
 
 async function authenticateWebui(request = {}) {
   const setup = Boolean(request.setup);
-  const payload = setup
-    ? { password: String(request.password || ""), confirm_password: String(request.confirmPassword || "") }
-    : { password: String(request.password || "") };
-  const status = await api(setup ? "/api/auth/setup" : "/api/auth/login", {
+  const payload = request.action === "passkey"
+    ? { ticket: request.ticket, credential: request.credential }
+    : request.action === "invite"
+      ? { token: request.token, password: String(request.password || ""), confirm_password: String(request.confirmPassword || "") }
+      : setup
+        ? { username: request.username, email: request.email, person_id: request.personId, display_name: request.displayName,
+            setup_code: request.setupCode, password: String(request.password || ""), confirm_password: String(request.confirmPassword || "") }
+        : { username: String(request.username || ""), password: String(request.password || "") };
+  const endpoint = request.action === "passkey" ? "/api/auth/passkeys/verify" : request.action === "invite" ? "/api/auth/invite/accept" : setup ? "/api/auth/setup" : "/api/auth/login";
+  const status = await api(endpoint, {
     method: "POST",
     body: JSON.stringify(payload),
     _skipRedisRecovery: true,
@@ -1208,6 +1256,9 @@ async function authenticateWebui(request = {}) {
 }
 
 async function finishAuthenticatedBootstrap() {
+  // Start private health checks only after setup or login. A stalled Redis
+  // health request must still not delay rendering the shell.
+  if (state.auth.isAdmin !== false) void ensureRedisSetup();
   await refreshBranding();
   await refreshHealth();
   _scheduleHealthRefresh(HEALTH_POLL_CONNECTED_MS);
@@ -1256,12 +1307,11 @@ async function init() {
   state.settingsTab = normalizeSettingsTab(state.settingsTab || "general");
   // Redis health does not gate rendering. Fetch auth and the bundle together,
   // while still checking auth before mounting any application views.
-  void ensureRedisSetup();
   await Promise.all([fetchWebuiAuthStatus(), loadCoreVueModule()]);
   if (!(await mountVueAppShell())) {
     throw new Error("The Vue application bundle did not provide the application shell.");
   }
-  if (!state.auth.passwordSet || state.auth.authenticated) await finishAuthenticatedBootstrap();
+  if (state.auth.authenticated) await finishAuthenticatedBootstrap();
 }
 
 window.addEventListener("beforeunload", () => {

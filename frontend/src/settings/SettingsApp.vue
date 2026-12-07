@@ -7,6 +7,7 @@ import { provideSettingsWorkspace } from "./focusedWorkspace";
 import PopupTransition from "../shared/PopupTransition.vue";
 import AdvancedSettingsPanel from "./components/AdvancedSettings.vue";
 import GeneralSettingsPanel from "./components/GeneralSettings.vue";
+import AccountPanel from "../accounts/AccountPanel.vue";
 import HydraSettingsPanel from "./components/HydraSettings.vue";
 import LogsSettingsPanel from "./components/LogsSettings.vue";
 import MiscSettingsPanel from "./components/MiscSettings.vue";
@@ -38,15 +39,17 @@ function legacyPage(tab: unknown, childTab = "") {
   return settingsPageForLegacy(key, child);
 }
 
-const activePage = ref<SettingsPage>(settingsPages.find(page => page.id === props.options.initialPage) || legacyPage(props.options.initialTab));
+const availablePages = computed(() => props.options.accountOnly ? settingsPages.filter(page => page.id === "account") : settingsPages);
+const availableCategories = computed(() => settingsCategories.filter(category => availablePages.value.some(page => page.category === category.id)));
+const activePage = ref<SettingsPage>(props.options.accountOnly ? availablePages.value[0] : settingsPages.find(page => page.id === props.options.initialPage) || legacyPage(props.options.initialTab));
 const activeTab = computed(() => activePage.value.panel);
 const activeCategory = computed(() => settingsCategories.find(category => category.id === activePage.value.category)!);
-const categoryPages = computed(() => settingsPages.filter(page => page.category === activeCategory.value.id));
+const categoryPages = computed(() => availablePages.value.filter(page => page.category === activeCategory.value.id));
 const sections = computed(() => categoryPages.value.filter((page, index, pages) => pages.findIndex(item => item.section === page.section) === index));
 const sectionPages = computed(() => categoryPages.value.filter(page => page.section === activePage.value.section));
 const visited = new Map<SettingsCategory, SettingsPage>();
 const searchQuery = ref("");
-const searchResults = computed(() => searchSettings(searchQuery.value));
+const searchResults = computed(() => searchSettings(searchQuery.value).filter(page => availablePages.value.includes(page)));
 const summary = computed(() => props.state.summary || {});
 const activePanel = ref<{ hasUnsavedChanges?: () => boolean } | null>(null);
 const panelRevision = ref(0);
@@ -55,11 +58,15 @@ const focusedWorkspace = provideSettingsWorkspace();
 const { target: workspaceTarget, active: activeWorkspace } = focusedWorkspace;
 
 function selectPage(page: SettingsPage, notify = true) {
-  if (page.id !== activePage.value.id && activePanel.value?.hasUnsavedChanges?.()) {
-    pendingNavigation.value = { page, notify };
+  // Remembered pages can be Vue proxies; authorize by stable ID and use the
+  // current allowed page rather than relying on object identity.
+  const target = availablePages.value.find(candidate => candidate.id === page.id);
+  if (!target) return;
+  if (target.id !== activePage.value.id && activePanel.value?.hasUnsavedChanges?.()) {
+    pendingNavigation.value = { page: target, notify };
     return;
   }
-  commitPage(page, notify);
+  commitPage(target, notify);
 }
 
 function commitPage(page: SettingsPage, notify: boolean) {
@@ -93,7 +100,8 @@ function select(tab: string, notify = false, childTab = "") {
 }
 
 function selectCategory(category: SettingsCategory) {
-  selectPage(visited.get(category) || settingsPages.find(page => page.category === category)!);
+  const page = visited.get(category) || availablePages.value.find(page => page.category === category);
+  if (page) selectPage(page);
 }
 
 function modelsTabChanged(child: string) {
@@ -163,9 +171,9 @@ defineExpose({ select: (tab: string, childTab = "") => select(tab, false, childT
       <button v-if="options.onExitSettings" class="tset-back" type="button" @click="options.onExitSettings()"><SettingsIcon name="back" />Back to {{ state.general.tater_first_name || 'Tater' }}</button>
       <div class="tset-sidebar-label">Your {{ state.general.tater_first_name || 'Tater' }}</div>
       <nav class="tset-category-nav" aria-label="Settings categories">
-        <button v-for="category in settingsCategories" :key="category.id" type="button" :aria-current="activeCategory.id === category.id ? 'page' : undefined" @click="selectCategory(category.id)"><SettingsIcon :name="category.icon" /><span>{{ category.label }}</span></button>
+        <button v-for="category in availableCategories" :key="category.id" type="button" :aria-current="activeCategory.id === category.id ? 'page' : undefined" @click="selectCategory(category.id)"><SettingsIcon :name="category.icon" /><span>{{ category.label }}</span></button>
       </nav>
-      <div class="tset-service-summary">
+      <div v-if="!options.accountOnly" class="tset-service-summary">
         <button type="button" :class="{ warning: !summary.redisConnected }" @click="selectPage(settingsPageForLegacy('redis'))"><SettingsIcon name="check" />{{ summary.redisConnected ? 'Services connected' : 'Redis needs attention' }}</button>
         <span>Diagnostics live in System</span>
       </div>
@@ -181,7 +189,7 @@ defineExpose({ select: (tab: string, childTab = "") => select(tab, false, childT
         <p v-else class="tv-empty">Try a setting name such as “wake word,” “password,” “Hydra,” or “Redis.”</p>
       </section>
       <div v-show="!searchQuery.trim()" class="tset-page-content">
-        <header class="tset-page-heading"><h1>{{ activeCategory.label }}</h1><p>{{ activeCategory.description }}</p></header>
+        <header class="tset-page-heading"><h1>{{ options.accountOnly ? 'Your settings' : activeCategory.label }}</h1><p>{{ options.accountOnly ? 'Manage your account, sign-in methods, and recovery options.' : activeCategory.description }}</p></header>
         <nav v-if="sections.length > 1" class="tset-section-nav" :aria-label="`${activeCategory.label} sections`">
           <button v-for="section in sections" :key="section.section" type="button" :aria-current="activePage.section === section.section ? 'page' : undefined" :data-settings-vue-tab="section.panel" @click="selectPage(section)">{{ section.sectionLabel }}</button>
         </nav>
@@ -189,11 +197,18 @@ defineExpose({ select: (tab: string, childTab = "") => select(tab, false, childT
           <button v-for="page in sectionPages" :key="page.id" type="button" :aria-current="activePage.id === page.id ? 'page' : undefined" @click="selectPage(page)">{{ page.label }}</button>
         </nav>
         <div :key="panelRevision" class="tset-active-panel">
+            <AccountPanel
+              v-if="activeTab === 'account'"
+              :key="activePage.id"
+              ref="activePanel"
+              :section="activePage.child === 'management' ? 'management' : 'personal'"
+              @navigate="select($event, true)"
+            />
+
             <GeneralSettingsPanel
-              v-if="activeTab === 'general'"
+              v-else-if="activeTab === 'general'"
               ref="activePanel"
               :settings="state.general"
-              :section="activePage.id === 'login' ? 'login' : 'general'"
               :endpoint="options.endpoints.general"
               :on-theme-change="options.onThemeChange"
               @saved="applyGeneral"
@@ -235,6 +250,7 @@ defineExpose({ select: (tab: string, childTab = "") => select(tab, false, childT
               @tab-change="options.onPeopleTabChange?.($event)"
               @sort-change="options.onPeopleSortChange?.($event)"
               @notify="notify"
+              @accounts="select('accounts', true)"
             />
 
             <SpudLinkSettingsPanel

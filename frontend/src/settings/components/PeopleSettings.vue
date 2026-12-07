@@ -26,6 +26,7 @@ const emit = defineEmits<{
   notify: [message: string, tone?: string];
   tabChange: [tab: string];
   sortChange: [sort: string];
+  accounts: [];
 }>();
 
 const data = ref<PeopleSettingsPayload>(props.payload || {});
@@ -534,7 +535,7 @@ onBeforeUnmount(stopCamera);
     <section class="tv-panel tpeople-overview">
       <header>
         <div><span class="tv-eyebrow">Identity directory</span><h2>Everyone Tater knows</h2><p>Bring faces, portal users, and voice speakers together as the same person.</p></div>
-        <button class="tv-button" type="button" :disabled="loading" @click="refresh">{{ loading ? "Refreshing…" : "Refresh" }}</button>
+        <div class="tv-heading-actions"><button class="tv-button" type="button" @click="emit('accounts')">Login accounts</button><button class="tv-button" type="button" :disabled="loading" @click="refresh">{{ loading ? "Refreshing…" : "Refresh" }}</button></div>
       </header>
       <div class="tv-metrics tpeople-metrics"><div v-for="metric in summaryMetrics" :key="metric.label"><span>{{ metric.label }}</span><strong>{{ Number(metric.value || 0) }}</strong></div></div>
     </section>

@@ -21,24 +21,26 @@ manual discovery. This does not restore Tater room presence or movement tracking
 HA integrations can consume the forwarded advertisements independently.
 
 
-## HTTP API
+## WebUI access
 
-Requests follow Tater's existing voice API authentication settings
-(`X-Tater-Token`). These are separate from the browser's WebUI password.
-See [satellite access](native_satellite_access.md).
+Bluetooth controls require a configured WebUI password and a valid browser
+session. The UI calls internal Bluetooth functions through these protected
+routes. The former `/api/tater/satellite/v1/bluetooth` routes are removed; voice
+API and developer keys do not bypass the browser login. See
+[satellite access](native_satellite_access.md).
 
-- `GET /api/tater/satellite/v1/bluetooth` returns connected scanners, recent
+- `GET /api/settings/voice/bluetooth` returns connected scanners, recent
   discovery results, saved bond metadata, and scan status. It never starts a scan.
-- `POST /api/tater/satellite/v1/bluetooth/scan` accepts `selector` (optional; blank
+- `POST /api/settings/voice/bluetooth/scan` accepts `selector` (optional; blank
   scans through all capable connected satellites) and integer `duration_s` (5–60,
   default 15).
-- `POST /api/tater/satellite/v1/bluetooth/stop` accepts optional `selector` and
+- `POST /api/settings/voice/bluetooth/stop` accepts optional `selector` and
   stops discovery on that satellite or all satellites with a discovery lease.
-- `POST /api/tater/satellite/v1/bluetooth/pair` accepts `selector`, `address`, and
+- `POST /api/settings/voice/bluetooth/pair` accepts `selector`, `address`, and
   the device's six ASCII digit `pin`. Discover the device through that satellite
   first. Pairing verifies an authenticated, encrypted bond and does not close a
   connection another consumer was already using.
-- `POST /api/tater/satellite/v1/bluetooth/unpair` accepts `selector` and `address`.
+- `POST /api/settings/voice/bluetooth/unpair` accepts `selector` and `address`.
   An offline or failed unpair retains the local bond record for a retry.
 
 Discovery results stay in bounded memory and expire. Bond metadata is stored in

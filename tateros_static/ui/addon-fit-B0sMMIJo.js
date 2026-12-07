@@ -1,4 +1,4 @@
-//#region node_modules/@xterm/addon-fit/lib/addon-fit.mjs
+// node_modules/@xterm/addon-fit/lib/addon-fit.mjs
 var e = class {
 	activate(e) {
 		this._terminal = e;
@@ -26,5 +26,4 @@ var e = class {
 		};
 	}
 };
-//#endregion
 export { e as FitAddon };

@@ -120,13 +120,14 @@ RUN set -eu; \
     shairport-sync -h 2>&1 | grep -q -- "stdout"; \
     rm -rf /tmp/shairport-sync.tar.gz /tmp/shairport-sync-source /tmp/shairport-sync-configured-port.patch
 
-COPY requirements.txt .
+COPY requirements.txt requirements-security.txt ./
+COPY vendor/wheels/common/ ./vendor/wheels/common/
 
 RUN python -m pip install --upgrade pip \
- && grep -Ev '^[[:space:]]*(torch|torchaudio|torchvision)([[:space:]=<>!~]|$)' requirements.txt > /tmp/requirements.nvidia.txt \
+ && grep -Ev '^(-c requirements-security.txt|--find-links vendor/wheels/common)$|^[[:space:]]*(torch|torchaudio|torchvision)([[:space:]=<>!~]|$)' requirements.txt > /tmp/requirements.nvidia.txt \
  && python -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchaudio \
  && python -m pip install "nvidia-cublas-cu12" "nvidia-cudnn-cu12==9.*" \
- && python -m pip install -r /tmp/requirements.nvidia.txt \
+ && python -m pip install -c /app/requirements-security.txt --find-links /app/vendor/wheels/common -r /tmp/requirements.nvidia.txt \
  && python -c "import importlib.util; required=('cv2','numpy','torch','transformers','huggingface_hub','pychromecast'); missing=[name for name in required if importlib.util.find_spec(name) is None]; assert not missing, missing" \
  && python -c "import cv2, numpy; assert callable(cv2.FaceDetectorYN.create) and callable(cv2.FaceRecognizerSF.create); print('Face ID ready: YuNet + SFace, OpenCV ' + cv2.__version__)" \
  && python -m pip uninstall -y onnxruntime \
@@ -140,6 +141,8 @@ RUN test -x "$TATER_LLAMA_CPP_SERVER_BIN" \
  && ldd "$TATER_LLAMA_CPP_SERVER_BIN" | grep -E 'libnccl\.so\.2 => /usr/local/lib/python3\.11/site-packages/nvidia/nccl/lib/'
 
 COPY . .
+RUN python scripts/install_redis_runtime.py --destination /opt/tater-redis
+ENV TATER_REDIS_SERVER_BIN=/opt/tater-redis/bin/redis-server
 
 EXPOSE 8501
 

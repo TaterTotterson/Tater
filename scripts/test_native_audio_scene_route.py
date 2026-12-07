@@ -164,7 +164,7 @@ def _load_route_functions(fake_vp):
         Path(__file__).resolve().parents[1]
         / "tater_voice"
         / "voice_pipeline"
-        / "routes.py"
+        / "playback.py"
     )
     wanted = {
         "_native_audio_scene_payload",
@@ -460,7 +460,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
         }
 
     def test_single_satellite_audio_scene_plays_one_rendered_file(self) -> None:
-        result = asyncio.run(self.routes.native_satellite_play(self._payload(), None))
+        result = asyncio.run(self.routes.native_satellite_play(self._payload()))
 
         self.assertTrue(result["audio_scene_started"])
         self.assertFalse(result["media_session_started"])
@@ -489,7 +489,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
         self.capabilities["media_playhead_telemetry"] = False
         self.capabilities["media_drift_correction"] = False
 
-        result = asyncio.run(self.routes.native_satellite_play(self._payload(), None))
+        result = asyncio.run(self.routes.native_satellite_play(self._payload()))
 
         self.assertTrue(result["audio_scene_started"])
         self.assertFalse(result["media_session_started"])
@@ -504,7 +504,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
         payload = self._payload()
         payload["audio_scene"]["foreground"] = {"start_delay_ms": 45000}
 
-        asyncio.run(self.routes.native_satellite_play(payload, None))
+        asyncio.run(self.routes.native_satellite_play(payload))
 
         self.assertEqual(self.vp.rendered[0]["start_delay_ms"], 30000)
         self.assertEqual(self.commands[0][1], "play.url")
@@ -513,7 +513,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
         self.vp.render_scene_error = RuntimeError("render rejected")
 
         with self.assertRaises(FakeHttpException) as raised:
-            asyncio.run(self.routes.native_satellite_play(self._payload(), None))
+            asyncio.run(self.routes.native_satellite_play(self._payload()))
 
         self.assertEqual(raised.exception.status_code, 409)
         self.assertIn("Rendered audio scene failed", raised.exception.detail)
@@ -531,7 +531,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             "start_lead_ms": 1125,
         }
 
-        result = asyncio.run(self.routes.native_satellite_play_group(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play_group(payload))
 
         self.assertTrue(result["media_session_started"])
         self.assertEqual(result["playback_mode"], "synchronized_group")
@@ -575,7 +575,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             },
         }
 
-        result = asyncio.run(self.routes.native_satellite_play_group(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play_group(payload))
 
         self.assertTrue(result["audio_scene_started"])
         self.assertTrue(result["rendered_audio_scene_started"])
@@ -615,7 +615,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             "filename": "song.sync.wav",
         }
 
-        result = asyncio.run(self.routes.native_satellite_play_group(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play_group(payload))
 
         self.assertTrue(result["source_passthrough"])
         self.assertEqual(result["playback_url"], source_url)
@@ -634,7 +634,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             "start_position_ms": 30000,
         }
 
-        result = asyncio.run(self.routes.native_satellite_play_group(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play_group(payload))
 
         self.assertFalse(result["source_passthrough"])
         self.assertEqual(self.vp.downloaded, [source_url])
@@ -654,7 +654,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             },
         }
 
-        asyncio.run(self.routes.native_satellite_play_group(payload, None))
+        asyncio.run(self.routes.native_satellite_play_group(payload))
 
         members, _kwargs = self.group_calls[0]
         by_selector = {row["selector"]: row for row in members}
@@ -684,7 +684,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             },
         }
 
-        asyncio.run(self.routes.native_satellite_play_group(payload, None))
+        asyncio.run(self.routes.native_satellite_play_group(payload))
 
         _stream_id, targets, _source_url, _options = self.sendspin_group_calls[0]
         by_selector = {row["selector"]: row for row in targets}
@@ -708,7 +708,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             },
         }
 
-        result = asyncio.run(self.routes.native_satellite_play_group(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play_group(payload))
 
         self.assertEqual(result["played_selectors"], ["native:kitchen"])
         self.assertEqual(result["skipped_destinations"][0]["selector"], "native:office")
@@ -726,7 +726,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             "filename": "song.mp3",
         }
 
-        result = asyncio.run(self.routes.native_satellite_play_group(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play_group(payload))
 
         members, _kwargs = self.group_calls[0]
         self.assertEqual([row["selector"] for row in members], ["native:kitchen"])
@@ -750,7 +750,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             "filename": "song.mp3",
         }
 
-        result = asyncio.run(self.routes.native_satellite_play_group(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play_group(payload))
 
         members, _kwargs = self.group_calls[0]
         self.assertEqual([row["selector"] for row in members], ["native:kitchen"])
@@ -759,7 +759,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
 
     def test_single_scene_with_no_sync_capability_still_plays_rendered_file(self) -> None:
         self.capabilities["synchronized_media_sessions"] = False
-        result = asyncio.run(self.routes.native_satellite_play(self._payload(), None))
+        result = asyncio.run(self.routes.native_satellite_play(self._payload()))
 
         self.assertTrue(result["audio_scene_started"])
         self.assertTrue(result["rendered_audio_scene_started"])
@@ -778,7 +778,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             "start_position_ms": 37500,
             "respect_reply_playback": False,
         }
-        result = asyncio.run(self.routes.native_satellite_play(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play(payload))
 
         self.assertTrue(result["media_session_started"])
         self.assertEqual(self.commands[0][1], "media.session.start")
@@ -800,7 +800,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             "respect_reply_playback": False,
         }
 
-        result = asyncio.run(self.routes.native_satellite_play(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play(payload))
 
         self.assertTrue(result["source_passthrough"])
         self.assertEqual(result["playback_url"], source_url)
@@ -822,7 +822,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
                 "release_ms": 420,
             },
         }
-        result = asyncio.run(self.routes.native_satellite_play(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play(payload))
 
         self.assertTrue(result["audio_overlay_started"])
         self.assertEqual(self.commands[0][1], "audio.overlay.start")
@@ -846,7 +846,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             "timeout_s": 42,
         }
 
-        result = asyncio.run(self.routes.native_satellite_play(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play(payload))
 
         self.assertTrue(result["sendspin_playback_started"])
         self.assertFalse(result["audio_overlay_started"])
@@ -874,7 +874,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             "respect_reply_playback": False,
         }
 
-        result = asyncio.run(self.routes.native_satellite_play(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play(payload))
 
         self.assertTrue(result["media_session_started"])
         self.assertEqual(self.stereo_calls[0][0], "media")
@@ -902,7 +902,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
             "timeout_s": 42,
         }
 
-        result = asyncio.run(self.routes.native_satellite_play(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play(payload))
 
         self.assertTrue(result["sendspin_playback_started"])
         self.assertFalse(result["media_session_started"])
@@ -928,7 +928,7 @@ class NativeAudioSceneRouteTests(unittest.TestCase):
         payload["selector"] = "stereo:bedroom12"
         payload["audio_scene"]["foreground"] = {"start_delay_ms": 2500}
 
-        result = asyncio.run(self.routes.native_satellite_play(payload, None))
+        result = asyncio.run(self.routes.native_satellite_play(payload))
 
         self.assertTrue(result["audio_scene_started"])
         self.assertFalse(result["media_session_started"])

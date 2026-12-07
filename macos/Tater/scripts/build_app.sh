@@ -399,6 +399,10 @@ verify_macos_deployment_targets() {
 
 prepare_bundled_llama_cpp_runtime
 prepare_bundled_airplay_runtime
+if [ "${TATER_BUNDLE_REDIS_RUNTIME:-1}" != "0" ]; then
+  /usr/bin/python3 "${REPO_ROOT}/scripts/install_redis_runtime.py" \
+    --destination "${NATIVE_RESOURCES_DIR}/redis" --build
+fi
 verify_macos_deployment_targets
 
 chmod +x "${MACOS_DIR}/TaterAssistant"

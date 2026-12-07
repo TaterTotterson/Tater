@@ -36,6 +36,8 @@ If a selected external drive is unavailable, Tater reports the missing data loca
 
 If Python 3.11 is not already available, the launcher installs a standalone CPython 3.11 build under `~/.taterassistant/python/cpython-3.11` and uses that interpreter to create the private venv.
 
+Internal Redis uses a patched bundled executable, a private Unix socket, and automatically generated credentials. See [Redis security](../../docs/redis-security.md) for transport, backup, and migration details.
+
 The app bundle contains a source snapshot at `Contents/Resources/TaterSource`. It also bundles the pinned Shairport Sync receiver and AirPlay sender so a clean Mac does not need Homebrew for Music Core's AirPlay support. Downloaded cores, Verba modules, portals, and integrations are intentionally stored under `~/.taterassistant/agent_lab` instead of inside the app bundle or source checkout.
 
 ## Build

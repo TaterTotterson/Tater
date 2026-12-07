@@ -831,6 +831,12 @@ private final class BackendManager {
     }
 
     private func pinnedRuntimeDependenciesReady(using python: URL) -> Bool {
+        let redisRoot = runtimeDir.appendingPathComponent("redis-server", isDirectory: true)
+        let redisVersion = (try? String(contentsOf: redisRoot.appendingPathComponent("VERSION"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard FileManager.default.isExecutableFile(atPath: redisRoot.appendingPathComponent("bin/redis-server").path), redisVersion == "6.2.24" else {
+            appendLog("Private runtime needs the patched Redis server.\n")
+            return false
+        }
         guard let expected = sourceRequirementsFingerprint() else {
             appendLog("Private runtime could not fingerprint \(sourceRoot.appendingPathComponent("requirements.txt").path).\n")
             return false
@@ -856,6 +862,8 @@ private final class BackendManager {
         // FunASR needs scikit-learn and its helper packages through librosa.
         // They are current model dependencies, not retired Face ID leftovers.
         let obsoletePackages = [
+            "redislite",
+            "diskcache",
             "aioesphomeapi",
             "mlx",
             "mlx-audio",
@@ -907,9 +915,12 @@ private final class BackendManager {
 
     private func sourceRequirementsFingerprint() -> String? {
         let requirementsURL = sourceRoot.appendingPathComponent("requirements.txt")
-        guard let data = try? Data(contentsOf: requirementsURL) else {
+        guard var data = try? Data(contentsOf: requirementsURL),
+              let security = try? Data(contentsOf: sourceRoot.appendingPathComponent("requirements-security.txt")) else {
             return nil
         }
+        data.append(Data("\nTater security constraints\n".utf8))
+        data.append(security)
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 

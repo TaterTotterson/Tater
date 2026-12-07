@@ -129,7 +129,7 @@ class TaterBuildVersionTests(unittest.TestCase):
         shell = (REPO_ROOT / "frontend" / "src" / "shell" / "AppShell.vue").read_text(encoding="utf-8")
         styles = (REPO_ROOT / "frontend" / "src" / "base.css").read_text(encoding="utf-8")
 
-        self.assertIn('"app_version": app_version', backend)
+        self.assertIn('"app_version": version', backend)
         self.assertIn('id="tater-build-version"', shell)
         self.assertIn("_renderTaterBuildVersion(appVersion, appVersionLabel)", app_js)
         self.assertIn(".sidebar-build-version {\n  margin-top: auto;", styles)

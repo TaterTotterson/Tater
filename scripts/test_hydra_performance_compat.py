@@ -467,6 +467,12 @@ class LocalLlmSchedulerTests(unittest.TestCase):
 
 
 class LlamaCppPerformanceTests(unittest.TestCase):
+    def setUp(self):
+        # These tests construct argv; they must not bind a real host port.
+        patcher = mock.patch.object(helpers, "_llama_cpp_native_free_port", return_value=18765)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_default_slot_layout_uses_one_shared_context(self):
         self.assertEqual(helpers.DEFAULT_LLAMA_CPP_SLOT_COUNT, 1)
 
@@ -2682,6 +2688,13 @@ class HydraRoleRoutingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PromptCacheLayoutTests(unittest.TestCase):
+    def setUp(self):
+        # Prompt layout does not depend on the host's live Redis profile.
+        for name, value in (("get_tater_name", ("Tater", "Totterson")), ("get_tater_personality", "")):
+            patcher = mock.patch.object(hydra_runtime, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_native_tool_schema_is_inferred_from_legacy_usage(self):
         tool = hydra_tool_index.native_function_tool(
             tool_id="send_message",

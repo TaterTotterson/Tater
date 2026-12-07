@@ -87,9 +87,7 @@ class StereoTtsCompletionTests(unittest.IsolatedAsyncioTestCase):
 
     def test_voice_core_request_propagates_completion_wait(self) -> None:
         with (
-            mock.patch.object(speech_tts, "_voice_core_base_url", return_value="http://127.0.0.1:8501"),
-            mock.patch.object(speech_tts, "_voice_core_auth_headers", return_value={}),
-            mock.patch.object(speech_tts.requests, "post", return_value=_CompletedResponse()) as post,
+            mock.patch.object(speech_tts, "_play_satellite_audio", return_value=_CompletedResponse().json()) as post,
         ):
             result = speech_tts._voice_core_play_media_sync(
                 selectors=["stereo:office12"],
@@ -101,7 +99,7 @@ class StereoTtsCompletionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result["playback_completed"])
         self.assertEqual(result["playback_completed_count"], 1)
-        self.assertTrue(post.call_args.kwargs["json"]["wait_for_completion"])
+        self.assertTrue(post.call_args.args[0]["wait_for_completion"])
         self.assertEqual(post.call_args.kwargs["timeout"], 195.0)
 
     def test_multi_destination_audio_scene_uses_one_synchronized_group_request(self) -> None:
@@ -110,12 +108,10 @@ class StereoTtsCompletionTests(unittest.IsolatedAsyncioTestCase):
             "foreground": {"start_delay_ms": 2000},
         }
         with (
-            mock.patch.object(speech_tts, "_voice_core_base_url", return_value="http://127.0.0.1:8501"),
-            mock.patch.object(speech_tts, "_voice_core_auth_headers", return_value={}),
             mock.patch.object(
-                speech_tts.requests,
-                "post",
-                return_value=_GroupCompletedResponse(),
+                speech_tts,
+                "_play_satellite_audio",
+                return_value=_GroupCompletedResponse().json(),
             ) as post,
         ):
             result = speech_tts._voice_core_play_media_sync(
@@ -128,12 +124,12 @@ class StereoTtsCompletionTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(post.call_count, 1)
-        self.assertTrue(post.call_args.args[0].endswith("/api/tater/satellite/v1/play-group"))
+        self.assertTrue(post.call_args.kwargs.get("group"))
         self.assertEqual(
-            post.call_args.kwargs["json"]["selectors"],
+            post.call_args.args[0]["selectors"],
             ["native:kitchen", "stereo:office12"],
         )
-        self.assertEqual(post.call_args.kwargs["json"]["audio_scene"], audio_scene)
+        self.assertEqual(post.call_args.args[0]["audio_scene"], audio_scene)
         self.assertEqual(result["sent_count"], 2)
         self.assertEqual(result["audio_scene_sent_count"], 2)
         self.assertTrue(result["playback_completed"])

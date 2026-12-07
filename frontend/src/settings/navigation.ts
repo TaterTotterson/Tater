@@ -1,16 +1,16 @@
 /** Presentation routes only. Panel IDs and child IDs retain the existing settings contract. */
 export const settingsCategories = [
   { id: "general", label: "General", icon: "sliders", description: "Appearance, personality, avatars, and everyday behavior." },
-  { id: "people", label: "People & recognition", icon: "users", description: "People, linked identities, and voice and face recognition." },
+  { id: "people", label: "People & accounts", icon: "users", description: "Your account, the people Tater knows, and how it recognizes them." },
   { id: "intelligence", label: "Models & intelligence", icon: "brain", description: "Local models, chat routing, vision, media, and Hydra behavior." },
   { id: "voice", label: "Voice & devices", icon: "mic", description: "How Tater hears you, responds, and connects to your rooms." },
   { id: "connections", label: "Connections", icon: "plug", description: "Pair the Tater App, a Spud Hub, a Spudlet, or a coding workspace." },
-  { id: "access", label: "Privacy & access", icon: "shield", description: "WebUI login, application access, and administrator permissions." },
+  { id: "access", label: "Privacy & access", icon: "shield", description: "Application access and administrator tool permissions." },
   { id: "system", label: "System", icon: "server", description: "Storage, encryption, background tasks, and diagnostics." },
 ] as const;
 
 export type SettingsCategory = typeof settingsCategories[number]["id"];
-export type SettingsPanel = "general" | "people" | "models" | "hydra" | "esphome" | "redis" | "spudhub" | "misc" | "advanced" | "system" | "logs";
+export type SettingsPanel = "account" | "general" | "people" | "models" | "hydra" | "esphome" | "redis" | "spudhub" | "misc" | "advanced" | "system" | "logs";
 export interface SettingsPage {
   id: string;
   category: SettingsCategory;
@@ -26,7 +26,9 @@ export interface SettingsPage {
 export const settingsPages: SettingsPage[] = [
   { id: "general", category: "general", section: "general", sectionLabel: "Appearance & identity", panel: "general", label: "Appearance & identity", description: "Color theme, names, personality, chat avatars, and speed statistics.", keywords: "theme color colour blueberry mint grape strawberry username tokens second stats tater first last name style avatar upload" },
   { id: "misc", category: "general", section: "misc", sectionLabel: "Motion & reactions", panel: "misc", label: "Motion & reactions", description: "Popup animations and Discord reaction behavior.", keywords: "misc compotato popup effects animation reduced motion emoji automatic reaction chain cooldown chance minimum message length" },
+  { id: "account", category: "people", section: "account", sectionLabel: "Your account", panel: "account", label: "Your account", description: "Your profile, password, passkeys, recovery email, and signed-in devices.", keywords: "user personal settings login authentication security apple google password email recovery codes session sign out" },
   { id: "people", category: "people", section: "people", sectionLabel: "People", panel: "people", label: "People & identities", description: "People, administrator status, instructions, linked identities, and the face gallery.", keywords: "directory face gallery enrollment camera photo capture merge person portal user identity admin instructions" },
+  { id: "accounts", category: "people", section: "accounts", sectionLabel: "Login accounts", panel: "account", child: "management", label: "Login accounts", description: "Invite people, manage login access, and configure email recovery.", keywords: "users invitations activate enable disable admin member smtp outgoing mail server public url https legacy shared chat history" },
   { id: "speakerid", category: "people", section: "speakerid", sectionLabel: "Voice profiles", panel: "models", child: "speakerid", label: "Voice profiles", description: "Speaker ID enrollment, recognition, and runtime settings.", keywords: "speaker id voice identity profile enroll threshold recognition model" },
   { id: "emotionid", category: "people", section: "emotionid", sectionLabel: "Emotion ID", panel: "models", child: "emotionid", label: "Emotion ID", description: "Voice-tone classification and prompt hints.", keywords: "emotion id voice tone model classifier confidence runtime" },
   { id: "faceid", category: "people", section: "faceid", sectionLabel: "Face recognition", panel: "models", child: "faceid", label: "Face recognition", description: "Face ID and processing status.", keywords: "face id yunet sface enabled recognition" },
@@ -46,7 +48,6 @@ export const settingsPages: SettingsPage[] = [
   { id: "stats", category: "voice", section: "diagnostics", sectionLabel: "Diagnostics", panel: "esphome", child: "stats", label: "Voice quality", description: "Live voice quality, latency, fallbacks, and per-satellite outcomes.", keywords: "stats statistics diagnostics latency quality fallback outcomes performance" },
   { id: "bluetooth", category: "voice", section: "devices", sectionLabel: "Devices", panel: "esphome", child: "bluetooth", label: "Bluetooth", description: "Discover and pair Bluetooth devices through your satellites.", keywords: "bluetooth ble proxy pairing meshtastic devices" },
   { id: "spudhub", category: "connections", section: "spudhub", sectionLabel: "Spud Link", panel: "spudhub", label: "Spud Link", description: "Pair the Tater App and manage linked devices, model routes, and connection policy.", keywords: "spud link hub spudlet little spud tater app iphone ipad android phone mobile qr pair token node coding workspace webui telemetry request preview technical endpoint model routing policy" },
-  { id: "login", category: "access", section: "login", sectionLabel: "WebUI login", panel: "general", child: "login", label: "WebUI login", description: "Set, replace, or remove the WebUI password.", keywords: "password login authentication security access repeat confirm" },
   { id: "advanced", category: "access", section: "advanced", sectionLabel: "Applications & tools", panel: "advanced", label: "Application access & tool permissions", description: "Local API access, administrator tool gating, and chat history cleanup.", keywords: "advanced api key generate local application enable default mode direct base hydra tools admin plugin verba gate permission clear delete chat history attachments" },
   { id: "redis", category: "system", section: "redis", sectionLabel: "Storage", panel: "redis", label: "Storage & encryption", description: "Redis connection, internal migration, encryption, recovery, and storage health.", keywords: "redis database storage server host port username password ssl tls internal external migrate encryption encrypt decrypt recovery health" },
   { id: "system", category: "system", section: "system", sectionLabel: "Background tasks", panel: "system", label: "Background tasks", description: "Live snapshots, scheduled maintenance, process health, and run history.", keywords: "system tasks schedule maintenance process health background run history core snapshots" },
@@ -56,6 +57,7 @@ export const settingsPages: SettingsPage[] = [
 export function settingsPageForLegacy(panel: unknown, child: unknown = ""): SettingsPage {
   const key = String(panel || "").trim().toLowerCase();
   const sub = String(child || "").trim().toLowerCase();
+  if (key === "login" || (key === "general" && sub === "login")) return settingsPages.find(page => page.id === "account")!;
   return settingsPages.find(page => page.panel === key && (page.child || "") === sub)
     || settingsPages.find(page => page.panel === key && page.id === key)
     || settingsPages.find(page => page.panel === key)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -429,6 +430,7 @@ class SetupTaterVenvTests(unittest.TestCase):
             fake_python = Path(temp_dir) / "python"
             fake_python.write_text(
                 "#!/bin/sh\n"
+                'case "$1" in */prepare_runtime_requirements.py) exec "${TEST_REAL_PYTHON}" "$@" ;; esac\n'
                 "if [ \"$1 $2 $3\" = '-m pip show' ]; then exit 1; fi\n"
                 "printf '%s\\n' \"${CMAKE_POLICY_VERSION_MINIMUM:-}\" \"$*\" > \"${TEST_LOG}\"\n",
                 encoding="utf-8",
@@ -447,13 +449,15 @@ class SetupTaterVenvTests(unittest.TestCase):
                     "TEST_LOG": str(log_path),
                     "TEST_PYTHON": str(fake_python),
                     "TEST_REQUIREMENTS": str(requirements),
+                    "TEST_REAL_PYTHON": sys.executable,
                 },
             )
             output = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
 
         self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
         self.assertEqual(output.splitlines()[0], "3.5")
-        self.assertIn(f"-m pip install -r {requirements}", output)
+        self.assertIn("-m pip install --constraint ", output)
+        self.assertIn("requirements-security.txt", output)
 
     def test_speechbrain_is_removed_only_after_successful_dependency_update(self) -> None:
         for installed, install_status in (("1", "0"), ("0", "0"), ("1", "7")):
@@ -462,6 +466,7 @@ class SetupTaterVenvTests(unittest.TestCase):
                 python = root / "python"
                 python.write_text(
                     "#!/bin/sh\n"
+                    'case "$1" in */prepare_runtime_requirements.py) exec "${TEST_REAL_PYTHON}" "$@" ;; esac\n'
                     "printf '%s\\n' \"$*\" >> \"${TEST_LOG}\"\n"
                     "case \"$1 $2 $3\" in\n"
                     "  '-m pip install') exit \"${TEST_INSTALL_STATUS}\" ;;\n"
@@ -473,14 +478,17 @@ class SetupTaterVenvTests(unittest.TestCase):
                 )
                 python.chmod(0o755)
                 log = root / "pip.log"
+                requirements = root / "requirements.txt"
+                requirements.write_text("example\n")
                 completed = run_setup_functions(
-                    'pip_install_requirements "${TEST_PYTHON}" /test/requirements.txt',
+                    'pip_install_requirements "${TEST_PYTHON}" "${TEST_REQUIREMENTS}"',
                     environ={"TEST_PYTHON": str(python), "TEST_LOG": str(log),
-                             "TEST_INSTALLED": installed, "TEST_INSTALL_STATUS": install_status},
+                             "TEST_INSTALLED": installed, "TEST_INSTALL_STATUS": install_status,
+                             "TEST_REQUIREMENTS": str(requirements), "TEST_REAL_PYTHON": sys.executable},
                 )
                 calls = log.read_text().splitlines()
                 self.assertEqual(completed.returncode, int(install_status), completed.stderr)
-                self.assertEqual(calls[0], "-m pip install -r /test/requirements.txt")
+                self.assertTrue(calls[0].startswith("-m pip install --constraint "))
                 if install_status != "0":
                     self.assertEqual(len(calls), 1)
                 elif installed == "1":
@@ -489,7 +497,7 @@ class SetupTaterVenvTests(unittest.TestCase):
                     self.assertNotIn("-m pip uninstall -y speechbrain", calls)
 
     def test_all_requirement_files_use_the_compatibility_helper(self) -> None:
-        self.assertEqual(SETUP_LIBRARY.count('-m pip install -r'), 1)
+        self.assertEqual(SETUP_LIBRARY.count('-m pip install --constraint'), 1)
 
     def test_missing_ensurepip_is_repaired_for_every_linux_profile(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

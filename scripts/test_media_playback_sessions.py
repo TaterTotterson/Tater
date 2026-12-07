@@ -272,9 +272,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
 
     def test_voice_core_music_request_declares_persistent_media_role(self) -> None:
         with (
-            mock.patch.object(media_playback, "_voice_core_base_url", return_value="http://127.0.0.1:8501"),
-            mock.patch.object(media_playback, "_voice_core_auth_headers", return_value={}),
-            mock.patch.object(media_playback.requests, "post", return_value=_Response()) as post,
+            mock.patch.object(media_playback, "_play_satellite_audio", return_value=_Response().json()) as post,
         ):
             result = media_playback._voice_core_play_media_sync(
                 selectors=["native:kitchen"],
@@ -300,7 +298,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
                 }
             ],
         )
-        payload = post.call_args.kwargs["json"]
+        payload = post.call_args.args[0]
         self.assertEqual(payload["playback_role"], "media")
         self.assertEqual(payload["media_content_type"], "music")
         self.assertEqual(payload["volume_percent"], 64)
@@ -311,9 +309,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
 
     def test_multiple_satellites_use_one_synchronized_group_request(self) -> None:
         with (
-            mock.patch.object(media_playback, "_voice_core_base_url", return_value="http://127.0.0.1:8501"),
-            mock.patch.object(media_playback, "_voice_core_auth_headers", return_value={}),
-            mock.patch.object(media_playback.requests, "post", return_value=_GroupResponse()) as post,
+            mock.patch.object(media_playback, "_play_satellite_audio", return_value=_GroupResponse().json()) as post,
         ):
             result = media_playback._voice_core_play_media_sync(
                 selectors=["native:kitchen", "native:office"],
@@ -336,8 +332,8 @@ class MediaPlaybackSessionTests(unittest.TestCase):
         self.assertTrue(result["synchronized_group"])
         self.assertEqual(result["sent_count"], 2)
         self.assertEqual(result["start_unix_ms"], 2000000000000)
-        self.assertTrue(post.call_args.args[0].endswith("/api/tater/satellite/v1/play-group"))
-        payload = post.call_args.kwargs["json"]
+        self.assertTrue(post.call_args.kwargs.get("group"))
+        payload = post.call_args.args[0]
         self.assertEqual(payload["selectors"], ["native:kitchen", "native:office"])
         self.assertEqual(payload["start_lead_ms"], 750)
         self.assertEqual(
@@ -377,9 +373,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
                 "_voice_core_fade_in_media_sync",
                 return_value={"ok": True},
             ) as fade_in,
-            mock.patch.object(media_playback, "_voice_core_base_url", return_value="http://127.0.0.1:8501"),
-            mock.patch.object(media_playback, "_voice_core_auth_headers", return_value={}),
-            mock.patch.object(media_playback.requests, "post", return_value=_GroupResponse()) as post,
+            mock.patch.object(media_playback, "_play_satellite_audio", return_value=_GroupResponse().json()) as post,
         ):
             result = media_playback._voice_core_play_media_sync(
                 selectors=["native:kitchen", "native:office"],
@@ -392,7 +386,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
                 start_lead_ms=750,
             )
 
-        settings = post.call_args.kwargs["json"]["player_settings"]
+        settings = post.call_args.args[0]["player_settings"]
         self.assertEqual(settings["native:kitchen"]["volume_percent"], 0)
         self.assertEqual(settings["native:office"]["volume_percent"], 73)
         fade_in.assert_called_once_with(
@@ -411,9 +405,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
 
     def test_synchronized_group_reports_only_online_destinations_as_sent(self) -> None:
         with (
-            mock.patch.object(media_playback, "_voice_core_base_url", return_value="http://127.0.0.1:8501"),
-            mock.patch.object(media_playback, "_voice_core_auth_headers", return_value={}),
-            mock.patch.object(media_playback.requests, "post", return_value=_PartialGroupResponse()),
+            mock.patch.object(media_playback, "_play_satellite_audio", return_value=_PartialGroupResponse().json()),
         ):
             result = media_playback._voice_core_play_media_sync(
                 selectors=["native:kitchen", "native:office"],

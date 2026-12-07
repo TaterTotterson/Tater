@@ -21,6 +21,11 @@ from tater_voice.voice_pipeline import routes as voice_routes  # noqa: E402
 
 class NativePublicBaseUrlTests(unittest.TestCase):
     def setUp(self) -> None:
+        # URL/asset tests must not discover or start a real Redis instance just
+        # to obtain the unrelated stream lifetime setting.
+        ttl = mock.patch.object(vp, "_tts_url_ttl_s", return_value=180.0)
+        ttl.start()
+        self.addCleanup(ttl.stop)
         with vp._tts_url_store_lock:
             vp._tts_url_store.clear()
 

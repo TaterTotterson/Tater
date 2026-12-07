@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import unittest
+import threading
 
 import people
 
 
 class FakeRedis:
     def __init__(self):
+        self.account_lock = threading.RLock()
         self.values = {}
         self.hashes = {}
         self.lists = {}
+
+    def lock(self, *args, **kwargs):
+        return self.account_lock
 
     def get(self, key):
         return self.values.get(key)

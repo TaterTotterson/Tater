@@ -1,16 +1,19 @@
-# Tater v3.0.16
+# Tater v3.0.17
 
 ## What's Changed
 
-- **On-device wake verification.** See each satellite's verifier status, accepted and rejected wakes, last score and timing. A bundle without a verifier reports **Off**.
-- **Wake word setup.** Choose a built-in model, a catalog model, an uploaded model, or a JSON URL. The picker previews the available detectors, wake boundary and verifier before you save. Legacy microWakeWord manifests and current Trainer wake bundles are supported.
-- **Live voice settings.** Wake Word is the first Voice tab. Saved satellite settings and verifier status refresh live in the app.
-- **Speaker Focus (experimental).** With the local extractor installed and a voice enrolled, Tater can follow the selected speaker and end listening when they stop. Automatic mode can use the wake phrase to choose a voice when Best Match is enabled. Tater uses regular listening when the model, enrollment or a clear match is unavailable. See the [Speaker Focus setup](https://github.com/TaterTotterson/Tater/blob/main/docs/voice-identity-models.md#speaker-focus-experiment).
+- **Personal accounts linked to People.** Create administrator and member logins with personal chat history, passwords, compatible Apple/Google/Windows passkeys, recovery codes, and optional email recovery. Tater manages accounts locally.
+- **People & accounts settings.** The Account button opens your account settings. Administrators can invite people, manage access, configure recovery email delivery, and view previous shared conversations. The settings navigation now opens the correct account section reliably.
+- **Stronger access protection.** Management controls require the appropriate signed-in account, and authorization failures deny access. Sessions expire, sensitive changes require verification, and login and recovery attempts are throttled.
+- **Private internal Redis.** Tater upgrades its managed Redis, generates a private login automatically, and uses an owner-only local socket with no TCP listener. Existing saved data and settings are preserved.
+- **Safer satellite controls.** Built-in playback and control use internal services. Unused HTTP control routes are removed. The optional developer command API is off after updating and requires its own key when enabled. Paired satellites, Spud Link, and existing Portal connections retain their supported access.
+- **Updated dependencies and download protections.** Coordinated Python and WebUI dependency updates include voice, image, video, PDF, and encryption components. Public downloads validate redirects and DNS destinations and enforce size limits.
 
-### Using the on-device verifier
+### Updating to this release
 
-- **Satellite firmware.** On-device wake verification runs on supported satellites with [Tater Native 0.9.0](https://github.com/TaterTotterson/Tater-Native-Firmware/releases/tag/native-0.9.0) or [Tater Echo 5.1.0](https://github.com/TaterTotterson/Tater-Echo-Firmware/releases/tag/v5.1.0). The firmware can check built-in Hey Tater or a compatible custom wake bundle after the wake detector triggers.
-- **Train a custom verifier.** [WakeWord Trainer for Apple Silicon](https://github.com/TaterTotterson/microWakeWord-Trainer-AppleSilicon/releases/tag/v49.1) and [WakeWord Trainer for NVIDIA Docker](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/releases/tag/v49.2) can include a verifier profile and wake boundary in an English microWakeWord training bundle. Paste the bundle JSON URL from the Trainer, GitHub, or another reachable host.
-- **Offloaded STT wake check.** Keep the existing check enabled until the satellite shows **Enforcing** under **On-device wake verification** in Tater or the Home Assistant bridge. You can then disable the offloaded check to run wake verification entirely on the satellite.
+- **Existing installations:** sign in with your previous WebUI password, then link the first administrator login to an existing Person or create a Person. Existing People and satellite settings are preserved. Previous shared chat history remains available to administrators separately from personal conversations.
+- **New installations:** create the first administrator account during setup. Setup from another device requires the one-time code from the Tater host.
+- **Local password login works over HTTP.** Open Tater's local IP address as before; certificates and a reverse proxy are optional for password login. HTTP traffic is unencrypted, so use HTTPS or a secure VPN for access outside your trusted network. Passkeys require a trusted HTTPS hostname, with a localhost exception for browser testing. Email recovery requires configured outgoing mail and a verified email address; recovery codes work without email. See the [account setup guide](https://github.com/TaterTotterson/Tater/blob/v3.0.17/docs/accounts.md).
+- Back up your data and private runtime before updating, and close the previous Tater version. Avoid running an older version against migrated account data. Terminal permissions and existing external Redis and Portal authentication settings are preserved. See the [Redis migration and backup guide](https://github.com/TaterTotterson/Tater/blob/v3.0.17/docs/redis-security.md).
 
-**Full Changelog**: [v3.0.15...v3.0.16](https://github.com/TaterTotterson/Tater/compare/v3.0.15...v3.0.16)
+**Full Changelog**: [v3.0.16...v3.0.17](https://github.com/TaterTotterson/Tater/compare/v3.0.16...v3.0.17)

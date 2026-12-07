@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -65,15 +66,16 @@ class EdgeProfileTests(unittest.TestCase):
         env = os.environ.copy()
         env["TATER_SETUP_PROFILE"] = "edge"
         env["TATER_REMOTE_ONLY"] = "1"
-        env["TATER_RUNTIME_DIR"] = str(ROOT / ".runtime-edge-test")
-        completed = subprocess.run(
-            [sys.executable, "-c", script],
-            cwd=ROOT,
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="tater-edge-profile-") as temporary:
+            env["TATER_RUNTIME_DIR"] = str(Path(temporary) / "runtime")
+            completed = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=ROOT,
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stdout.strip(), "wyoming wyoming webrtc")
 

@@ -24,12 +24,29 @@ export interface AppShellAuthState {
   username: string;
   userAvatar: string;
   message?: string;
+  isAdmin?: boolean;
+  personId?: string;
+  accountsInitialized?: boolean;
+  recoveryCodes?: string[];
+  mailConfigured?: boolean;
+  publicUrl?: string;
+  setupCodeRequired?: boolean;
 }
 
 export interface AppShellAuthRequest {
   password: string;
   confirmPassword?: string;
   setup?: boolean;
+  username?: string;
+  email?: string;
+  personId?: string;
+  displayName?: string;
+  setupCode?: string;
+  passkey?: boolean;
+  action?: "passkey" | "invite";
+  ticket?: string;
+  token?: string;
+  credential?: Record<string, any>;
 }
 
 export interface AppShellMountOptions {

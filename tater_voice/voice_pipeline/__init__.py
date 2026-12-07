@@ -1947,28 +1947,6 @@ async def _response_is_followup_question(text: str) -> bool:
     return False
 
 
-def _require_api_auth(x_tater_token: Optional[str]) -> None:
-    settings = _voice_settings()
-    if not _as_bool(settings.get("API_AUTH_ENABLED"), False):
-        return
-    expected = _text(settings.get("API_AUTH_KEY"))
-    if not expected:
-        raise HTTPException(status_code=503, detail="API auth enabled but API_AUTH_KEY is not configured")
-    got = _text(x_tater_token)
-    if got != expected:
-        raise HTTPException(status_code=401, detail="Invalid or missing X-Tater-Token")
-
-
-def _require_configured_api_auth(x_tater_token: Optional[str]) -> None:
-    settings = _voice_settings()
-    if not _as_bool(settings.get("API_AUTH_ENABLED"), False):
-        raise HTTPException(
-            status_code=403,
-            detail="Unauthenticated satellite settings writes are disabled.",
-        )
-    _require_api_auth(x_tater_token)
-
-
 def _invalidate_voice_config_cache() -> None:
     global _voice_settings_cache
     global _voice_settings_cache_loaded

@@ -49,8 +49,17 @@ export async function postJson<T>(endpoint: string, body: unknown = {}): Promise
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
+        ...csrfHeaders(),
       },
       body: JSON.stringify(body),
     }),
   );
+}
+export function appEndpoint(path: string): string {
+  return `${window.location.pathname.replace(/\/+$/, "")}${path}`;
+}
+
+export function csrfHeaders(): Record<string, string> {
+  const value = document.cookie.split(";").map(part => part.trim()).find(part => part.startsWith("tater_webui_csrf="));
+  return value ? { "X-Tater-CSRF": decodeURIComponent(value.slice(value.indexOf("=") + 1)) } : {};
 }

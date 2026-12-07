@@ -543,6 +543,8 @@ class AdvancedSettingsRequest(BaseModel):
     clear_tater_api_key: Optional[bool] = None
     tater_api_mode: Optional[str] = None
     tater_api_hydra_tools_enabled: Optional[bool] = None
+    satellite_command_api_enabled: Optional[bool] = None
+    satellite_command_api_key: Optional[str] = None
 
 
 class HydraSettingsRequest(BaseModel):

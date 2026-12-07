@@ -7,7 +7,6 @@ const props = defineProps<{
   settings: GeneralSettings;
   endpoint: string;
   onThemeChange: (theme: string) => Promise<string>;
-  section?: "general" | "login";
 }>();
 
 const emit = defineEmits<{
@@ -22,9 +21,6 @@ const draft = reactive({
   tater_last_name: "Totterson",
   tater_personality: "",
 });
-const password = ref("");
-const passwordConfirm = ref("");
-const clearPassword = ref(false);
 const userAvatar = ref("");
 const taterAvatar = ref("");
 const userAvatarUpload = ref("");
@@ -50,14 +46,6 @@ const themes = [
   { id: "strawberry", name: "Strawberry", description: "Warm rose accents with berry-toned surfaces.", colors: ["#e75f91", "#ff8fb6", "#30202a"] },
 ] as const;
 
-const passwordSet = computed(() => Boolean(props.settings.webui_password_set));
-const passwordStatus = computed(() => {
-  if (clearPassword.value) return "WebUI password will be removed when you save.";
-  if (password.value || passwordConfirm.value) return "The new WebUI password will be applied when you save.";
-  return passwordSet.value
-    ? "WebUI password is enabled. Login is required."
-    : "No WebUI password is set. Login is not required.";
-});
 
 function text(value: unknown, fallback = ""): string {
   return String(value ?? "").trim() || fallback;
@@ -81,9 +69,6 @@ function syncFromSettings(settings: GeneralSettings) {
   taterAvatarUpload.value = "";
   clearUserAvatar.value = false;
   clearTaterAvatar.value = false;
-  clearPassword.value = false;
-  password.value = "";
-  passwordConfirm.value = "";
   if (userAvatarInput.value) userAvatarInput.value.value = "";
   if (taterAvatarInput.value) taterAvatarInput.value.value = "";
   dirty.value = false;
@@ -106,18 +91,6 @@ function markDirty() {
   dirty.value = true;
   notice.value = "";
   error.value = "";
-}
-
-function onPasswordInput() {
-  if (password.value || passwordConfirm.value) clearPassword.value = false;
-  markDirty();
-}
-
-function queuePasswordRemoval() {
-  password.value = "";
-  passwordConfirm.value = "";
-  clearPassword.value = true;
-  markDirty();
 }
 
 function readFile(file: File): Promise<string> {
@@ -168,16 +141,6 @@ function clearAvatar(kind: "user" | "tater") {
 async function save() {
   error.value = "";
   notice.value = "";
-  if (password.value || passwordConfirm.value) {
-    if (password.value.length < 4) {
-      error.value = "WebUI password must be at least 4 characters.";
-      return;
-    }
-    if (password.value !== passwordConfirm.value) {
-      error.value = "WebUI password confirmation does not match.";
-      return;
-    }
-  }
 
   const payload: Record<string, unknown> = {
     username: text(draft.username, "User"),
@@ -186,11 +149,6 @@ async function save() {
     tater_last_name: text(draft.tater_last_name, "Totterson"),
     tater_personality: draft.tater_personality,
   };
-  if (clearPassword.value) payload.clear_webui_password = true;
-  else if (password.value) {
-    payload.webui_password = password.value;
-    payload.webui_password_confirm = passwordConfirm.value;
-  }
   if (clearUserAvatar.value) payload.clear_user_avatar = true;
   else if (userAvatarUpload.value) payload.user_avatar = userAvatarUpload.value;
   if (clearTaterAvatar.value) payload.clear_tater_avatar = true;
@@ -238,7 +196,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="tset-general-grid">
-      <section v-show="section !== 'login'" class="tv-panel tset-form-card tset-theme-section">
+      <section class="tv-panel tset-form-card tset-theme-section">
         <header>
           <span class="tv-eyebrow">Appearance</span>
           <h2>Color theme</h2>
@@ -267,7 +225,7 @@ onBeforeUnmount(() => {
         <p v-else-if="pendingTheme" role="status">Saving theme…</p>
       </section>
 
-      <section v-show="section !== 'login'" class="tv-panel tset-form-card">
+      <section class="tv-panel tset-form-card">
         <header>
           <span class="tv-eyebrow">Identity</span>
           <h2>Names and personality</h2>
@@ -275,8 +233,8 @@ onBeforeUnmount(() => {
         </header>
         <div class="tv-form-grid">
           <label>
-            WebUI username
-            <input v-model="draft.username" type="text" autocomplete="username" @input="markDirty" />
+            Your display name
+            <input v-model="draft.username" type="text" autocomplete="nickname" @input="markDirty" />
           </label>
           <label class="tv-toggle tset-inline-toggle">
             <input v-model="draft.show_speed_stats" class="tv-checkbox" type="checkbox" @change="markDirty" />
@@ -297,31 +255,7 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section v-show="!section || section === 'login'" class="tv-panel tset-form-card">
-        <header>
-          <span class="tv-eyebrow">Access</span>
-          <h2>WebUI login</h2>
-          <p>Leave both password fields blank to keep the current login setting.</p>
-        </header>
-        <div class="tv-form-grid">
-          <label>
-            New password
-            <input v-model="password" type="password" autocomplete="new-password" @input="onPasswordInput" />
-          </label>
-          <label>
-            Repeat password
-            <input v-model="passwordConfirm" type="password" autocomplete="new-password" @input="onPasswordInput" />
-          </label>
-        </div>
-        <div class="tset-password-row">
-          <button class="tv-button danger" type="button" :disabled="!passwordSet || Boolean(password || passwordConfirm)" @click="queuePasswordRemoval">
-            Remove password
-          </button>
-          <span>{{ passwordStatus }}</span>
-        </div>
-      </section>
-
-      <section v-show="section !== 'login'" class="tv-panel tset-form-card tset-avatar-section">
+      <section class="tv-panel tset-form-card tset-avatar-section">
         <header>
           <span class="tv-eyebrow">Appearance</span>
           <h2>Chat avatars</h2>
@@ -349,10 +283,10 @@ onBeforeUnmount(() => {
     <footer class="tset-save-bar">
       <div>
         <strong>{{ dirty ? "Unsaved changes" : "No unsaved changes" }}</strong>
-        <span>{{ section === 'login' ? 'Save changes to your WebUI login.' : 'Save changes to names, personality, chat stats, and avatars.' }}</span>
+        <span>Save changes to names, personality, chat stats, and avatars.</span>
       </div>
       <button class="tv-button primary" type="button" :disabled="saving || !dirty" @click="save">
-        {{ saving ? "Saving…" : section === 'login' ? "Save login settings" : "Save identity and avatars" }}
+        {{ saving ? "Saving…" : "Save identity and avatars" }}
       </button>
     </footer>
   </section>

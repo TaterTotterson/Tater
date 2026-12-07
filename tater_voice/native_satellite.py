@@ -902,6 +902,7 @@ def _load_credentials_unlocked() -> Dict[str, Any]:
     path = _credentials_path()
     try:
         raw = path.read_text(encoding="utf-8")
+        path.chmod(0o600)
         data = json.loads(raw)
     except FileNotFoundError:
         return {"version": 1, "devices": {}}
@@ -924,7 +925,10 @@ def _save_credentials_unlocked(data: Dict[str, Any]) -> None:
         "updated_ts": _now(),
         "devices": data.get("devices") if isinstance(data.get("devices"), dict) else {},
     }
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        json.dump(payload, stream, indent=2, sort_keys=True)
     os.replace(tmp, path)
 
 

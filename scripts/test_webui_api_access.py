@@ -1,0 +1,222 @@
+"""Exercise HTTP boundaries without starting models, hardware, or live Redis."""
+
+from __future__ import annotations
+
+import ast
+import copy
+import hmac
+import logging
+from pathlib import Path
+import secrets
+import time
+from types import SimpleNamespace
+from typing import Any, Dict, Optional
+import unittest
+from unittest import mock
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+import httpx
+
+from tater.web.external_access import require_portal_access
+from tater.identity.accounts import current_identity
+from scripts.account_test_fixture import browser_auth_fixture
+
+
+SOURCE = Path(__file__).resolve().parents[1] / "tater/web/application.py"
+TREE = ast.parse(SOURCE.read_text())
+COOKIE = "tater_webui_session"
+
+
+def load(names, scope):
+    nodes = [copy.deepcopy(n) for n in TREE.body
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
+    for node in nodes:
+        node.decorator_list = []
+    future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[])), str(SOURCE), "exec"), scope)
+    return scope
+
+
+class ApiAccessTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.settings = {}
+        self.redis = mock.Mock()
+        self.redis.hgetall.side_effect = lambda key: self.settings.get(key, {})
+        self.password_set = mock.Mock(return_value=True)
+        self.session_valid = mock.Mock(side_effect=lambda token: token == "valid")
+        self.reached = mock.Mock(return_value={"ok": True})
+        self.runtime = SimpleNamespace(_import_module=mock.Mock(return_value=SimpleNamespace(app=object())))
+        self.scope = load({"_webui_auth_middleware", "_require_webui_session", "run_portal_api", "run_portal_webhook", "run_core_webhook"}, {
+            **globals(), "redis_client": self.redis, "WEBUI_AUTH_COOKIE_NAME": COOKIE,
+            "_webui_password_is_set": self.password_set, "_webui_session_is_valid": self.session_valid,
+            "_is_spud_link_path": lambda path: path.startswith("/api/spudlink/"),
+            "_is_spud_link_external_api_path": lambda path: path == "/api/spudlink/status",
+            "_extract_spud_link_token": lambda request: request.headers.get("x-spudlink-token"),
+            "_require_little_spud_music_request": mock.Mock(),
+            "portal_runtime": self.runtime, "core_runtime": self.runtime, "logger": logging.getLogger(__name__),
+            "_call_portal_asgi_app": mock.AsyncMock(side_effect=lambda *_: self.reached()),
+            "_surface_request_payload": mock.AsyncMock(return_value=({}, "")),
+            "_call_surface_handler": mock.AsyncMock(side_effect=lambda *_args, **_kwargs: self.reached()),
+            "_coerce_surface_result": lambda value: value,
+            "_current_account": current_identity,
+            "account_web": browser_auth_fixture(self.password_set, self.session_valid, COOKIE),
+        })
+        self.app = FastAPI()
+        self.app.middleware("http")(self.scope["_webui_auth_middleware"])
+        for path in ("/api/settings", "/api/redis/status", "/api/terminal/run", "/api/auth/unknown", "/api/native/mascot/unknown"):
+            self.app.add_api_route(path, self.private, methods=["GET", "POST"], include_in_schema=False)
+        for path in ("/", "/api/auth/status", "/api/auth/setup", "/api/auth/login", "/api/auth/logout", "/api/native/mascot/status", "/api/spudlink/status", "/v1/models", "/api/media/shared/opaque-token"):
+            self.app.add_api_route(path, self.private, methods=["GET", "POST"], include_in_schema=False)
+        self.app.add_api_route("/api/portals/{portal_key}/api/{api_path:path}", self.scope["run_portal_api"], methods=["GET", "POST", "DELETE"], include_in_schema=False)
+        self.app.add_api_route("/api/portals/{portal_key}/webhook/{webhook_name}", self.scope["run_portal_webhook"], methods=["GET", "POST"], include_in_schema=False)
+        self.app.add_api_route("/api/cores/{core_key}/webhook/{webhook_name}", self.scope["run_core_webhook"], methods=["GET", "POST"], include_in_schema=False)
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://tater.test")
+        self.addAsyncCleanup(self.client.aclose)
+
+    async def private(self):
+        return self.reached()
+
+    async def test_all_private_api_families_and_docs_require_login_even_before_password_setup(self):
+        paths = ("/api/settings", "/api/redis/status", "/api/terminal/run", "/api/auth/unknown", "/api/native/mascot/unknown", "/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect")
+        for password_set in (False, True):
+            self.password_set.return_value = password_set
+            for path in paths:
+                response = await self.client.get(path)
+                self.assertEqual(response.status_code, 401, (path, password_set))
+        self.reached.assert_not_called()
+        self.client.cookies.set(COOKIE, "valid")
+        for path in paths:
+            self.assertEqual((await self.client.get(path)).status_code, 200, path)
+
+    async def test_setup_and_independently_authenticated_integrations_keep_their_own_boundary(self):
+        self.password_set.side_effect = RuntimeError("must not consult WebUI auth")
+        # Fixtures prove middleware delegation only; these handlers retain
+        # their own token/pairing/asset checks in the production application.
+        for path in ("/", "/api/auth/status", "/api/auth/setup", "/api/auth/login", "/api/auth/logout", "/api/native/mascot/status", "/api/spudlink/status", "/v1/models", "/api/media/shared/opaque-token"):
+            self.assertEqual((await self.client.get(path)).status_code, 200, path)
+
+    async def test_unknown_extension_calls_and_music_artwork_cannot_import_modules_anonymously(self):
+        for path in ("/api/cores/unknown/webhook/run", "/api/cores/music_core/webhook/artwork", "/api/portals/unknown/api/run", "/api/portals/unknown/webhook/run", "/api/portals/homekit_portal/api/docs"):
+            self.assertEqual((await self.client.get(path)).status_code, 401, path)
+        self.runtime._import_module.assert_not_called()
+        self.reached.assert_not_called()
+
+    async def test_legacy_siri_and_xbox_routes_remain_available_without_browser_cookies(self):
+        for method, path in (("POST", "homekit_portal/api/tater-homekit/v1/message"), ("POST", "xbmc_portal/api/tater-xbmc/v1/message"), ("POST", "xbmc_portal/api/tater-xbmc/v1/tts.wav"), *(("GET", f"xbmc_portal/api/tater-xbmc/v1/{route}") for route in ("health", "weather", "skin/latest", "skin/latest.zip", "bgvideo.avi"))):
+            self.assertEqual((await self.client.request(method, f"/api/portals/{path}")).status_code, 200, path)
+        count = self.runtime._import_module.call_count
+        # An unauthenticated caller cannot use a legacy Portal's other routes
+        # or apply a different method to a permitted route.
+        for path in ("/api/portals/xbmc_portal/api/docs", "/api/portals/xbmc_portal/api/tater-xbmc/v1/message"):
+            self.assertEqual((await self.client.get(path)).status_code, 401)
+        self.assertEqual(self.runtime._import_module.call_count, count)
+
+    async def test_configured_portal_tokens_are_enforced_before_import_or_handler(self):
+        path = "/api/portals/homekit_portal/api/tater-homekit/v1/message"
+        for flag in (None, "", "true"):
+            self.settings["homekit_portal_settings"] = {"API_AUTH_KEY": "portal-secret"}
+            if flag is not None:
+                self.settings["homekit_portal_settings"]["API_AUTH_ENABLED"] = flag
+            for supplied in (None, "wrong"):
+                response = await self.client.post(path, headers={"X-Tater-Token": supplied} if supplied else {})
+                self.assertEqual(response.status_code, 401)
+        self.runtime._import_module.assert_not_called()
+        self.assertEqual((await self.client.post(path, headers={"X-Tater-Token": "portal-secret"})).status_code, 200)
+
+    async def test_disabled_legacy_auth_and_public_xbox_video_keep_existing_compatibility(self):
+        self.settings["homekit_portal_settings"] = {"API_AUTH_ENABLED": "false", "API_AUTH_KEY": "old-key"}
+        self.assertEqual((await self.client.post("/api/portals/homekit_portal/api/tater-homekit/v1/message")).status_code, 200)
+        self.settings["xbmc_portal_settings"] = {"API_AUTH_ENABLED": "true", "API_AUTH_KEY": "video-client-does-not-send-this"}
+        self.assertEqual((await self.client.get("/api/portals/xbmc_portal/api/tater-xbmc/v1/bgvideo.avi")).status_code, 200)
+        self.assertEqual((await self.client.get("/api/portals/xbmc_portal/api/tater-xbmc/v1/weather")).status_code, 401)
+
+    async def test_homekit_legacy_token_and_custom_portal_keys_still_work(self):
+        self.settings["homekit_portal_settings"] = {"AUTH_TOKEN": "legacy-siri-key"}
+        path = "/api/portals/homekit_portal/api/tater-homekit/v1/message"
+        self.assertEqual((await self.client.post(path)).status_code, 401)
+        self.assertEqual((await self.client.post(path, headers={"X-Tater-Token": "legacy-siri-key"})).status_code, 200)
+        self.settings["custom_portal_settings"] = {"API_AUTH_ENABLED": "true", "API_AUTH_KEY": "custom-client-key"}
+        path = "/api/portals/custom_portal/api/custom/v1/message"
+        self.assertEqual((await self.client.post(path)).status_code, 401)
+        self.assertEqual((await self.client.post(path, headers={"X-Tater-Token": "custom-client-key"})).status_code, 200)
+
+    async def test_portal_auth_errors_and_missing_keys_fail_closed(self):
+        path = "/api/portals/homekit_portal/api/tater-homekit/v1/message"
+        self.settings["homekit_portal_settings"] = {"API_AUTH_ENABLED": "true"}
+        self.assertEqual((await self.client.post(path)).status_code, 503)
+        self.redis.hgetall.side_effect = RuntimeError("offline")
+        self.assertEqual((await self.client.post(path)).status_code, 503)
+        self.runtime._import_module.assert_not_called()
+
+    async def test_ecowitt_is_the_only_anonymous_core_webhook_and_keeps_its_handler_check(self):
+        self.runtime._import_module.return_value = SimpleNamespace(handle_core_webhook=mock.Mock())
+        path = "/api/cores/environment_core/webhook/ecowitt"
+        for method in ("GET", "POST"):
+            self.assertEqual((await self.client.request(method, path)).status_code, 200)
+        self.assertEqual(self.runtime._import_module.call_count, 2)
+        self.client.cookies.set(COOKIE, "valid")
+        self.assertEqual((await self.client.get("/api/cores/music_core/webhook/artwork")).status_code, 200)
+
+    async def test_music_artwork_also_accepts_existing_authorized_little_spud_token(self):
+        self.runtime._import_module.return_value = SimpleNamespace(handle_core_webhook=mock.Mock())
+        path = "/api/cores/music_core/webhook/artwork"
+        self.assertEqual((await self.client.get(path, headers={"X-Spudlink-Token": "paired"})).status_code, 200)
+        self.scope["_require_little_spud_music_request"].assert_called_once()
+        self.scope["_require_little_spud_music_request"].side_effect = HTTPException(403, "Wrong role")
+        self.assertEqual((await self.client.get(path, headers={"X-Spudlink-Token": "wrong-role"})).status_code, 403)
+        self.assertEqual(self.runtime._import_module.call_count, 1)
+
+    async def test_reverse_proxy_mount_keeps_gateway_and_docs_access_rules(self):
+        outer = FastAPI()
+        outer.mount("/tater", self.app)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=outer), base_url="http://tater.test") as client:
+            self.assertEqual((await client.get("/tater/openapi.json")).status_code, 401)
+            self.assertEqual((await client.get("/tater/api/portals/homekit_portal/api/docs")).status_code, 401)
+            self.assertEqual((await client.post("/tater/api/portals/homekit_portal/api/tater-homekit/v1/message")).status_code, 200)
+
+
+class WebuiSetupTests(unittest.TestCase):
+
+
+    def test_password_removal_rejected_before_any_other_settings_writes(self):
+        redis = mock.Mock()
+        scope = load({"update_settings"}, {**globals(), "redis_client": redis})
+        payload = SimpleNamespace(model_dump=lambda **kwargs: {"clear_webui_password": True, "username": "ignored"})
+        with self.assertRaises(HTTPException) as result:
+            scope["update_settings"](payload, Response())
+        self.assertEqual(result.exception.status_code, 400)
+        self.assertEqual(redis.mock_calls, [])
+
+
+class OpenAiApiCompatibilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_openai_clients_keep_their_key_and_paired_link_authentication(self):
+        settings = {"enabled": True, "api_key": "openai-secret"}
+        scope = load({"_extract_tater_api_token", "_require_tater_api_request"}, {
+            **globals(), "_load_tater_api_settings": lambda **kwargs: dict(settings),
+            "_require_spud_link_server_enabled": lambda: {},
+            "_find_spud_link_node_by_token": lambda token: {"role": "webui" if token == "paired-webui" else "other"},
+            "_normalize_spud_link_mode": lambda value, **kwargs: value,
+            "SPUD_LINK_MODE_DISABLED": "disabled", "SPUD_LINK_MODE_TATER_OPEN_WEBUI": "webui",
+            "_spud_link_touch_node_from_request": mock.Mock(), "_spud_link_store_node": mock.Mock(),
+            "_spud_link_sanitize_activity": lambda activity, **kwargs: activity,
+        })
+        app = FastAPI()
+
+        @app.get("/v1/models")
+        def models(request: Request):
+            scope["_require_tater_api_request"](request)
+            return {"ok": True}
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://tater.test") as client:
+            client.cookies.set(COOKIE, "valid")
+            self.assertEqual((await client.get("/v1/models")).status_code, 401)
+            self.assertEqual((await client.get("/v1/models", headers={"Authorization": "Bearer wrong"})).status_code, 401)
+            self.assertEqual((await client.get("/v1/models", headers={"Authorization": "Bearer openai-secret"})).status_code, 200)
+            settings["enabled"] = False
+            self.assertEqual((await client.get("/v1/models", headers={"Authorization": "Bearer openai-secret"})).status_code, 404)
+            self.assertEqual((await client.get("/v1/models", headers={"Authorization": "Bearer paired-webui"})).status_code, 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

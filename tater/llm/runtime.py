@@ -70,7 +70,6 @@ _INTERNAL_PORTAL_AUTH_TARGETS = (
     ("homekit_portal_settings", 8501, "/api/portals/homekit_portal/api/tater-homekit/v1", "AUTH_TOKEN"),
     ("xbmc_portal_settings", 8501, "/api/portals/xbmc_portal/api/tater-xbmc/v1", None),
     ("macos_portal_settings", 8501, "/api/portals/macos_portal/api/macos", "AUTH_TOKEN"),
-    ("voice_core_settings", 8501, "/tater-ha/v1/voice", None),
 )
 _INTERNAL_PORTAL_AUTH_CACHE_TTL_SECONDS = max(
     1.0,

@@ -1,0 +1,27 @@
+# Security floors shared by desktop, Linux, accelerator, and edge installs.
+# Constraints only affect packages required by the selected profile.
+aiohttp>=3.14.4,<3.15
+Pillow>=13.0.0,<14
+moviepy==2.2.1+tater.1
+cryptography>=50.0.0,<52
+pypdf>=6.21.4,<7
+urllib3>=2.8.0,<3
+Brotli>=1.2.1,<2
+certifi>=2026.10.18
+filelock>=4.3.0,<5
+fsspec>=2026.6.0
+h2>=4.4.1,<5
+hpack>=4.2.0,<5
+multidict>=6.9.1,<7
+py7zr>=1.1.3,<2
+soupsieve>=4.0.0,<5
+Werkzeug>=3.1.9,<4
+setuptools>=84.1.0,<85
+pip>=26.2,<27
+torch>=2.13.0,<2.14
+torchaudio>=2.11.1,<2.12
+# Preserve the binary pairing on installations that already use TorchVision.
+torchvision==0.28.0
+transformers>=5.10.0,<5.11
+accelerate>=1.16.0,<2
+datasets>=5.2.0,<6

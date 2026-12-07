@@ -1,3 +1,5 @@
+-c requirements-security.txt
+--find-links vendor/wheels/common
 aiohttp
 aiohomekit
 zeroconf
@@ -12,13 +14,12 @@ discord.py
 feedparser
 openai
 Pillow
-moviepy
+moviepy==2.2.1+tater.1
 python-dotenv
 requests
 qrcode
 youtube-transcript-api
 redis
-redislite
 nest_asyncio
 websocket-client
 websockets>=15.0
@@ -26,6 +27,9 @@ aioftp
 irc3
 pyyaml
 fastapi
+pwdlib[argon2]>=0.3,<1
+webauthn>=2.7,<3
+email-validator>=2.3,<3
 # Keep native media backpressure and ping/pong out of the legacy WS writer.
 uvicorn>=0.49.0
 wsproto>=1.3.0,<2
@@ -51,10 +55,10 @@ matplotlib
 psutil
 # Face ID uses OpenCV's YuNet + SFace ONNX pipeline. Weights download on enable.
 opencv-python>=4.12.0.88,<5
-funasr==1.3.1
+funasr>=1.4.29,<2
 torchaudio
 huggingface-hub
-transformers>=4.57.1,<5
+transformers>=5.10.0,<5.11
 accelerate
 esptool==5.3.1
 faster-whisper
