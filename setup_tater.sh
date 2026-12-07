@@ -1199,7 +1199,8 @@ install_cpu() {
   filtered_requirements "${tmp_req}"
 
   info "Installing CPU PyTorch wheels"
-  "${venv_python}" -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+  "${venv_python}" -m pip install --constraint "${SCRIPT_DIR}/requirements-security.txt" \
+    --extra-index-url https://download.pytorch.org/whl/cpu "torch==2.13.0+cpu" "torchaudio==2.11.1+cpu"
   info "Installing Tater dependencies"
   pip_install_requirements "${venv_python}" "${tmp_req}"
   install_llama_cpp_native cpu
@@ -1483,7 +1484,8 @@ install_nvidia() {
   filtered_nvidia_requirements "${tmp_req}"
 
   info "Installing NVIDIA PyTorch CUDA wheels"
-  "${venv_python}" -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchaudio
+  "${venv_python}" -m pip install --constraint "${SCRIPT_DIR}/requirements-security.txt" \
+    --extra-index-url https://download.pytorch.org/whl/cu126 "torch==2.13.0+cu126" "torchaudio==2.11.0+cu126"
   info "Installing CUDA runtime Python packages"
   "${venv_python}" -m pip install "nvidia-cublas-cu12" "nvidia-cudnn-cu12==9.*"
   info "Installing Tater dependencies"

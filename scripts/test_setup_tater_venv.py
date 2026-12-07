@@ -497,7 +497,11 @@ class SetupTaterVenvTests(unittest.TestCase):
                     self.assertNotIn("-m pip uninstall -y speechbrain", calls)
 
     def test_all_requirement_files_use_the_compatibility_helper(self) -> None:
-        self.assertEqual(SETUP_LIBRARY.count('-m pip install --constraint'), 1)
+        commands = SETUP_LIBRARY.replace('\\\n', ' ').splitlines()
+        requirements_installs = [command for command in commands if '-m pip install' in command and ' -r ' in command]
+        self.assertEqual(len(requirements_installs), 1)
+        self.assertIn('--constraint "${SCRIPT_DIR}/requirements-security.txt"', requirements_installs[0])
+        self.assertIn('-r "${resolved_requirements}"', requirements_installs[0])
 
     def test_missing_ensurepip_is_repaired_for_every_linux_profile(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

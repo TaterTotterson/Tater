@@ -125,7 +125,7 @@ COPY vendor/wheels/common/ ./vendor/wheels/common/
 
 RUN python -m pip install --upgrade pip \
  && grep -Ev '^(-c requirements-security.txt|--find-links vendor/wheels/common)$|^[[:space:]]*(torch|torchaudio|torchvision)([[:space:]=<>!~]|$)' requirements.txt > /tmp/requirements.nvidia.txt \
- && python -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchaudio \
+ && python -m pip install -c /app/requirements-security.txt --extra-index-url https://download.pytorch.org/whl/cu126 "torch==2.13.0+cu126" "torchaudio==2.11.0+cu126" \
  && python -m pip install "nvidia-cublas-cu12" "nvidia-cudnn-cu12==9.*" \
  && python -m pip install -c /app/requirements-security.txt --find-links /app/vendor/wheels/common -r /tmp/requirements.nvidia.txt \
  && python -c "import importlib.util; required=('cv2','numpy','torch','transformers','huggingface_hub','pychromecast'); missing=[name for name in required if importlib.util.find_spec(name) is None]; assert not missing, missing" \
@@ -133,7 +133,7 @@ RUN python -m pip install --upgrade pip \
  && python -m pip uninstall -y onnxruntime \
  && python -m pip install "onnxruntime-gpu[cuda,cudnn]<1.27" \
  && python -c "import pathlib; libraries=sorted(pathlib.Path('/usr/local/lib/python3.11/site-packages/nvidia/nccl/lib').glob('libnccl.so.2*')); assert libraries, 'PyTorch did not install the NCCL runtime'; print('nccl_runtime', libraries[0])" \
- && python -c "from google.protobuf import runtime_version; import onnx_asr, onnxruntime as ort, torch, torchaudio, transformers, webrtcvad; providers=ort.get_available_providers(); assert 'CUDAExecutionProvider' in providers, providers; print('protobuf_runtime', runtime_version.__name__, 'torch', torch.__version__, 'cuda', torch.version.cuda, 'torchaudio', torchaudio.__version__, 'transformers', transformers.__version__, 'webrtcvad', webrtcvad.__name__, 'onnx_providers', ','.join(providers))"
+ && python -c "from google.protobuf import runtime_version; import onnx_asr, onnxruntime as ort, torch, torchaudio, transformers, webrtcvad; providers=ort.get_available_providers(); assert 'CUDAExecutionProvider' in providers, providers; assert torch.version.cuda == '12.6', torch.version.cuda; assert torchaudio.functional.resample(torch.zeros(160), 16000, 8000).numel() == 80; print('protobuf_runtime', runtime_version.__name__, 'torch', torch.__version__, 'cuda', torch.version.cuda, 'torchaudio', torchaudio.__version__, 'transformers', transformers.__version__, 'webrtcvad', webrtcvad.__name__, 'onnx_providers', ','.join(providers))"
 
 COPY --from=llama_cpp_builder /opt/llama.cpp /opt/llama.cpp
 

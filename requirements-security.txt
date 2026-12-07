@@ -19,7 +19,8 @@ Werkzeug>=3.1.9,<4
 setuptools>=84.1.0,<85
 pip>=26.2,<27
 torch>=2.13.0,<2.14
-torchaudio>=2.11.1,<2.12
+# TorchAudio's stable ABI supports Torch 2.13; retain audited CUDA 12 wheels.
+torchaudio>=2.11.0,<2.12
 # Preserve the binary pairing on installations that already use TorchVision.
 torchvision==0.28.0
 transformers>=5.10.0,<5.11

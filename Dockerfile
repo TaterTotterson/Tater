@@ -95,9 +95,11 @@ COPY vendor/wheels/common/ ./vendor/wheels/common/
 
 # Upgrade pip and install Python dependencies.
 RUN python -m pip install --upgrade pip \
+ && python -m pip install -c requirements-security.txt --extra-index-url https://download.pytorch.org/whl/cpu "torch==2.13.0+cpu" "torchaudio==2.11.1+cpu" \
  && python -m pip install -r requirements.txt \
  && python -c "import importlib.util; required=('cv2','numpy','torch','transformers','huggingface_hub','pychromecast'); missing=[name for name in required if importlib.util.find_spec(name) is None]; assert not missing, missing" \
  && python -c "import cv2, numpy; assert callable(cv2.FaceDetectorYN.create) and callable(cv2.FaceRecognizerSF.create); print('Face ID ready: YuNet + SFace, OpenCV ' + cv2.__version__)" \
+ && python -c "import torch, torchaudio; assert torch.version.cuda is None; assert torchaudio.functional.resample(torch.zeros(160), 16000, 8000).numel() == 80; print('CPU audio ready:', torch.__version__, torchaudio.__version__)" \
  && python -c "import onnx_asr, onnxruntime as ort; providers=ort.get_available_providers(); assert 'CPUExecutionProvider' in providers, providers; print('onnx-asr ready providers=' + ','.join(providers))"
 
 RUN git clone --depth 1 --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp.git /opt/llama.cpp \
