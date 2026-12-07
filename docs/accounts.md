@@ -20,7 +20,7 @@ do not run them alongside the new version or downgrade against migrated data.
 
 On a new installation, the first-admin wizard is mandatory. Open Tater in its
 desktop app or from another device on your network and create the administrator
-account directly. No setup code, container shell, or host-file access is needed.
+account directly.
 Password setup and login work over HTTP on your local network. HTTP traffic is
 not encrypted; use HTTPS or a secure VPN when accessing Tater outside your home.
 
