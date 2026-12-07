@@ -280,7 +280,6 @@ function _setWebuiAuthStatus(raw, themeRevision = webuiThemeRevision) {
     recoveryCodes: Array.isArray(next.recovery_codes) ? next.recovery_codes : [],
     mailConfigured: Boolean(next.mail_configured),
     publicUrl: String(next.public_url || ""),
-    setupCodeRequired: Boolean(next.setup_code_required),
   };
   _renderTaterBuildVersion(appVersion, appVersionLabel);
   state.appShellController?.updateAuth?.(appShellAuthState(state.auth));
@@ -303,7 +302,6 @@ function appShellAuthState(auth = state.auth, message = "") {
     recoveryCodes: current.recoveryCodes || [],
     mailConfigured: Boolean(current.mailConfigured),
     publicUrl: String(current.publicUrl || ""),
-    setupCodeRequired: Boolean(current.setupCodeRequired),
   };
 }
 
@@ -1243,7 +1241,7 @@ async function authenticateWebui(request = {}) {
       ? { token: request.token, password: String(request.password || ""), confirm_password: String(request.confirmPassword || "") }
       : setup
         ? { username: request.username, email: request.email, person_id: request.personId, display_name: request.displayName,
-            setup_code: request.setupCode, password: String(request.password || ""), confirm_password: String(request.confirmPassword || "") }
+            password: String(request.password || ""), confirm_password: String(request.confirmPassword || "") }
         : { username: String(request.username || ""), password: String(request.password || "") };
   const endpoint = request.action === "passkey" ? "/api/auth/passkeys/verify" : request.action === "invite" ? "/api/auth/invite/accept" : setup ? "/api/auth/setup" : "/api/auth/login";
   const status = await api(endpoint, {

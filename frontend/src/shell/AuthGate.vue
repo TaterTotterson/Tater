@@ -13,7 +13,6 @@ const password = ref("");
 const confirmPassword = ref("");
 const displayName = ref("");
 const personId = ref("");
-const setupCode = ref("");
 const recoveryCode = ref("");
 const people = ref<Array<{ id: string; display_name: string }>>([]);
 const busy = ref(false);
@@ -55,11 +54,11 @@ if (incoming && ["reset", "invite", "verify"].includes(action || "")) {
 async function loadPeople() {
   try {
     const result = await responseJson<{ people: typeof people.value }>(await fetch(appEndpoint("/api/auth/bootstrap"), {
-      credentials: "same-origin", headers: setupCode.value ? { "X-Tater-Setup-Code": setupCode.value } : {},
+      credentials: "same-origin",
     }));
     people.value = result.people;
   } catch (reason) {
-    if (!props.state.setupCodeRequired) error.value = reason instanceof Error ? reason.message : "Could not load People.";
+    error.value = reason instanceof Error ? reason.message : "Could not load People.";
   }
 }
 watch(setupMode, value => { if (value) void loadPeople(); }, { immediate: true });
@@ -106,7 +105,7 @@ async function submit() {
     if (!password.value) throw new Error("Password is required.");
     const next = await props.authenticate({
       username: username.value, email: email.value, password: password.value, confirmPassword: confirmPassword.value,
-      setup: setupMode.value, personId: personId.value, displayName: displayName.value, setupCode: setupCode.value,
+      setup: setupMode.value, personId: personId.value, displayName: displayName.value,
       ...(screen.value === "invite" ? { action: "invite", token: token.value } : {}),
     });
     if (wasMigration && next.mode === "setup") password.value = "";
@@ -184,7 +183,6 @@ async function copyCodes() {
         <p v-if="migrationMode" class="small">Enter your current WebUI password. Next, create your administrator account and link it to a Person.</p>
         <template v-if="setupMode">
           <p class="small">This account will be the first administrator. Existing People do not automatically receive login accounts.</p>
-          <label v-if="state.setupCodeRequired">One-time host setup code<input v-model="setupCode" autocomplete="off" :disabled="busy" /><button class="inline-btn" type="button" @click="loadPeople">Load People</button></label>
           <label>Link to a Person<select v-model="personId" :disabled="busy"><option value="">Create a new Person</option><option v-for="person in people" :key="person.id" :value="person.id">{{ person.display_name }}</option></select></label>
           <label v-if="!personId">Your name<input v-model="displayName" autocomplete="name" maxlength="160" required :disabled="busy" /></label>
           <label>Recovery email (optional)<input v-model="email" type="email" autocomplete="email" maxlength="254" :disabled="busy" /><small>Email recovery needs verification and configured outgoing mail.</small></label>

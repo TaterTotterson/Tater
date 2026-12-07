@@ -4,8 +4,6 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
-import logging
-import os
 import secrets
 from urllib.parse import urlsplit
 
@@ -14,7 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from tater.identity.accounts import Accounts, COOKIE, CSRF_COOKIE, SESSION_SECONDS, STATE_KEY, LEGACY_PASSWORD_KEY, LEGACY_SESSIONS_KEY, digest
 
-logger = logging.getLogger(__name__)
 PUBLIC_AUTH_PATHS = {
     "/api/auth/status", "/api/auth/bootstrap", "/api/auth/setup", "/api/auth/login", "/api/auth/logout",
     "/api/auth/forgot-password", "/api/auth/recover", "/api/auth/verify-email", "/api/auth/invite/accept",
@@ -67,7 +64,8 @@ class AccountInput(BaseModel):
     current_password: str = Field(default="", max_length=128)
     person_id: str = Field(default="", max_length=100)
     display_name: str = Field(default="", max_length=160)
-    setup_code: str = Field(default="", max_length=256)
+    # Ignore the retired setup-code field from cached v3.0.17 clients.
+    setup_code: str = Field(default="", max_length=256, exclude=True)
     token: str = Field(default="", max_length=256)
     code: str = Field(default="", max_length=128)
     ticket: str = Field(default="", max_length=256)
@@ -170,34 +168,13 @@ def _legacy_session(request):
         return False
 
 
-def _bootstrap_code(accounts):
-    key = "tater:accounts:bootstrap-code"
-    if accounts.client.get(key):
-        return
-    code = secrets.token_urlsafe(24)
-    if accounts.client.set(key, digest(code), nx=True, ex=3600):
-        from tater_paths import runtime_dir
-        folder = runtime_dir()
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / "first-admin-setup-code.txt"
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        with os.fdopen(fd, "w") as stream:
-            os.fchmod(stream.fileno(), 0o600)
-            stream.write(code + "\n")
-        logger.warning("First-admin setup from another device requires the one-time code in %s", path)
-
-
-def require_bootstrap(request, code=""):
+def require_bootstrap(request):
     accounts = service(request)
     if accounts.state()["initialized"]:
         raise HTTPException(409, "The first administrator is already configured.")
     if accounts.client.get(LEGACY_PASSWORD_KEY):
         if not _legacy_session(request):
             raise HTTPException(401, "Sign in with the existing WebUI password before setting up accounts.")
-    elif not local_request(request):
-        expected = accounts.client.get("tater:accounts:bootstrap-code")
-        if not expected or not code or not hmac.compare_digest(str(expected), digest(code)):
-            raise HTTPException(403, "Enter the one-time setup code from the Tater host.")
 
 
 def _issue(request, response, account_id, *, expected_epoch=None):
@@ -215,14 +192,14 @@ def _profile(request, identity=None):
     state = accounts.state()
     configured = bool(state["initialized"])
     legacy_password = bool(accounts.client.get(LEGACY_PASSWORD_KEY)) if not configured else False
-    authorized_setup = not configured and (_legacy_session(request) if legacy_password else local_request(request))
-    mode = "ready" if identity else ("login" if configured else "setup" if authorized_setup or not legacy_password else "migration_login")
+    authorized_setup = not configured and (not legacy_password or _legacy_session(request))
+    mode = "ready" if identity else ("login" if configured else "setup" if authorized_setup else "migration_login")
     public = {k: v for k, v in (identity or {}).items() if k != "session"}
     result = {"authenticated": bool(identity), "password_set": configured or legacy_password,
               "accounts_initialized": configured, "mode": mode, "account": public,
               "username": public.get("display_name", "User"), "user_avatar": "", "is_admin": bool(public.get("is_admin")),
               "password_min_length": 15, "mail_configured": accounts.mail_configured(state["settings"]),
-              "public_url": state["settings"].get("public_url", ""), "setup_code_required": not configured and not legacy_password and not local_request(request)}
+              "public_url": state["settings"].get("public_url", "")}
     result.update(request.app.state.account_profile_extras())
     return result
 
@@ -236,20 +213,17 @@ def install(app: FastAPI, client, *, legacy_verify, profile_extras):
     @router.get("/api/auth/status")
     def status(request: Request, response: Response):
         response.headers["Cache-Control"] = "no-store"
-        accounts = service(request)
-        if not accounts.state()["initialized"] and not accounts.client.get(LEGACY_PASSWORD_KEY):
-            _bootstrap_code(accounts)
-        return _profile(request, accounts.session(request.cookies.get(COOKIE)))
+        return _profile(request, service(request).session(request.cookies.get(COOKIE)))
 
     @router.get("/api/auth/bootstrap")
     def bootstrap_options(request: Request):
-        require_bootstrap(request, request.headers.get("x-tater-setup-code", ""))
+        require_bootstrap(request)
         return {"people": [{"id": p["id"], "display_name": p["display_name"]} for p in service(request).people()["people"]]}
 
     @router.post("/api/auth/setup")
     def setup(payload: AccountInput, request: Request, response: Response):
         check_origin(request)
-        require_bootstrap(request, payload.setup_code)
+        require_bootstrap(request)
         if payload.password != payload.confirm_password:
             raise HTTPException(400, "Passwords do not match.")
         accounts = service(request)

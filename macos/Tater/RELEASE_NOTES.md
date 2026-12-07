@@ -12,7 +12,7 @@
 ### Updating to this release
 
 - **Existing installations:** sign in with your previous WebUI password, then link the first administrator login to an existing Person or create a Person. Existing People and satellite settings are preserved. Previous shared chat history remains available to administrators separately from personal conversations.
-- **New installations:** create the first administrator account during setup. Setup from another device requires the one-time code from the Tater host.
+- **New installations:** open Tater and create the first administrator account directly in your browser or the desktop app. Docker users do not need a setup code or access to the container shell.
 - **Local password login works over HTTP.** Open Tater's local IP address as before; certificates and a reverse proxy are optional for password login. HTTP traffic is unencrypted, so use HTTPS or a secure VPN for access outside your trusted network. Passkeys require a trusted HTTPS hostname, with a localhost exception for browser testing. Email recovery requires configured outgoing mail and a verified email address; recovery codes work without email. See the [account setup guide](https://github.com/TaterTotterson/Tater/blob/v3.0.17/docs/accounts.md).
 - Back up your data and private runtime before updating, and close the previous Tater version. Avoid running an older version against migrated account data. Terminal permissions and existing external Redis and Portal authentication settings are preserved. See the [Redis migration and backup guide](https://github.com/TaterTotterson/Tater/blob/v3.0.17/docs/redis-security.md).
 

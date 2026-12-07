@@ -30,7 +30,6 @@ export interface AppShellAuthState {
   recoveryCodes?: string[];
   mailConfigured?: boolean;
   publicUrl?: string;
-  setupCodeRequired?: boolean;
 }
 
 export interface AppShellAuthRequest {
@@ -41,7 +40,6 @@ export interface AppShellAuthRequest {
   email?: string;
   personId?: string;
   displayName?: string;
-  setupCode?: string;
   passkey?: boolean;
   action?: "passkey" | "invite";
   ticket?: string;

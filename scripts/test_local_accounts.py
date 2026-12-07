@@ -531,28 +531,37 @@ class AccountHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post("/api/account/recovery-codes", headers=self.csrf(), json={})).status_code, 200)
         self.assertEqual((await self.client.post("/api/auth/login", headers={"Origin": "https://evil.example"}, json={"username": "owner", "password": PASSWORD})).status_code, 403)
 
-    async def test_https_setup_needs_host_code_and_issues_secure_cookies(self):
+    async def test_https_setup_from_another_device_needs_no_host_code_and_issues_secure_cookies(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app, client=("192.0.2.8", 123)), base_url="https://tater.example.com") as remote:
             status = await remote.get("/api/auth/status")
-            self.assertTrue(status.json()["setup_code_required"])
+            self.assertEqual(status.json()["mode"], "setup")
+            self.assertNotIn("setup_code_required", status.json())
+            self.assertEqual((await remote.get("/api/auth/bootstrap")).status_code, 200)
+            self.assertFalse((Path(self.runtime.name) / "first-admin-setup-code.txt").exists())
+            self.assertFalse(self.redis.exists("tater:accounts:bootstrap-code"))
             body = {"username": "owner", "display_name": "Owner", "password": PASSWORD, "confirm_password": PASSWORD}
-            self.assertEqual((await remote.post("/api/auth/setup", json=body)).status_code, 403)
-            code = (Path(self.runtime.name) / "first-admin-setup-code.txt").read_text().strip()
-            self.assertEqual((Path(self.runtime.name) / "first-admin-setup-code.txt").stat().st_mode & 0o777, 0o600)
-            body["setup_code"] = code
             response = await remote.post("/api/auth/setup", json=body)
             self.assertEqual(response.status_code, 200)
             self.assertIn("Secure", response.headers["set-cookie"])
+            self.assertEqual((await remote.post("/api/auth/setup", json=body)).status_code, 409)
+            self.assertEqual((await remote.get("/api/auth/bootstrap")).status_code, 409)
+
+    async def test_cached_setup_code_field_is_ignored_without_reopening_setup(self):
+        body = {"username": "owner", "display_name": "Owner", "password": PASSWORD,
+                "confirm_password": PASSWORD, "setup_code": "retired-client-field"}
+        response = await self.client.post("/api/auth/setup", json=body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((await self.client.post("/api/auth/setup", json=body)).status_code, 409)
+        self.assertEqual(len(self.app.state.account_service.state()["accounts"]), 1)
 
     async def test_lan_http_setup_and_password_login_preserve_authentication_and_csrf(self):
         address = "http://10.4.20.20:8501"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app, client=("10.4.20.21", 123)), base_url=address) as remote:
             self.assertEqual((await remote.get("/api/settings/private-fixture")).status_code, 401)
             status = (await remote.get("/api/auth/status")).json()
-            self.assertTrue(status["setup_code_required"])
+            self.assertEqual(status["mode"], "setup")
+            self.assertNotIn("setup_code_required", status)
             body = {"username": "owner", "display_name": "Owner", "password": PASSWORD, "confirm_password": PASSWORD}
-            self.assertEqual((await remote.post("/api/auth/setup", json=body)).status_code, 403)
-            body["setup_code"] = (Path(self.runtime.name) / "first-admin-setup-code.txt").read_text().strip()
             response = await remote.post("/api/auth/setup", json=body)
             self.assertEqual(response.status_code, 200, response.text)
             self.assertIn("HttpOnly", response.headers["set-cookie"])

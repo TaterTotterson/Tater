@@ -18,11 +18,9 @@ Stop the previous Tater version before running the update against the same
 data directory. Older versions do not understand individual account access;
 do not run them alongside the new version or downgrade against migrated data.
 
-On a new installation, the first-admin wizard is mandatory. Local setup is
-available from the Tater host's loopback URL. Setup from another device also
-requires the one-time code in the host's runtime directory:
-`first-admin-setup-code.txt`. The file is owner-readable only; its code expires
-after one hour. Reopening the setup page after expiry generates a new code.
+On a new installation, the first-admin wizard is mandatory. Open Tater in its
+desktop app or from another device on your network and create the administrator
+account directly. No setup code, container shell, or host-file access is needed.
 Password setup and login work over HTTP on your local network. HTTP traffic is
 not encrypted; use HTTPS or a secure VPN when accessing Tater outside your home.
 

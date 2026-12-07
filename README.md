@@ -313,7 +313,8 @@ Create the first administrator login and link it to a Person before opening
 settings. Existing installations first sign in with the previous WebUI password
 to enter the account migration wizard. Local password login works over HTTP;
 passkeys require a trusted HTTPS hostname. See the [account setup guide](docs/accounts.md)
-for the one-time host setup code, account recovery, and optional HTTPS setup.
+for first-run setup, account recovery, and optional HTTPS setup. Docker users
+can create the first administrator directly in their browser without a setup code.
 
 1. Configure your base model in **Settings -> Models -> LLM / Vision**:
    - choose `OpenAI-Compatible API` for a local server such as Ollama, LM Studio, LocalAI, Lemonade, or vLLM
