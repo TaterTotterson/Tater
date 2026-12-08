@@ -1651,11 +1651,22 @@ async def _handle_wake_verifier_packet(
     queue: asyncio.Queue,
     websocket: WebSocket,
 ) -> None:
-    from . import wake_verifier
+    from . import native_live_settings, wake_verifier
 
     if bytes(data[:4]) in {b"TWA1", b"TWA2", b"TWA3"}:
         await _handle_streamed_wake_audio(selector, data, queue, websocket)
         return
+    mode = native_live_settings.wake_verifier_mode_for(selector)
+    if mode == "off":
+        packet = wake_verifier.parse_packet(data)
+        _queue_command(queue, _envelope("wake.verify.result", {
+            "request_id": packet["request_id"],
+            "accepted": True,
+            "available": False,
+            "reason": "wake_verifier_disabled_fail_open",
+        }))
+        return
+
     result = await wake_verifier.verify_packet(data, selector=selector)
     async with _clients_lock:
         row = _clients.get(selector)
@@ -1681,7 +1692,8 @@ async def _handle_wake_verifier_packet(
         _text(result.get("transcript")),
         _text(result.get("reason")),
     )
-    _queue_command(queue, _envelope("wake.verify.result", result))
+    device_result = {**result, "accepted": True} if mode == "observe" and result.get("enforce") else result
+    _queue_command(queue, _envelope("wake.verify.result", device_result))
     try:
         await _vp().run_background(
             _vp()._voice_metrics_record_wake_verification,

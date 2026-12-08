@@ -479,6 +479,12 @@ def _room_verifier_snapshot(wake_engine: dict[str, Any], connected: bool) -> dic
 
     if not connected:
         status = "Offline"
+    elif report.get("enabled") is False:
+        status = "Disabled"
+    elif report.get("enabled") is True and report.get("last_error"):
+        status = "Unavailable"
+    elif report.get("profile_available") is False and not failures:
+        status = "No verifier in wake model"
     elif mode == "off":
         status = "Off"
     elif report.get("ready") is True:
@@ -521,6 +527,35 @@ def _room_verifier_rows(clients: Dict[str, Any]) -> List[Dict[str, Any]]:
         )
         rows.append({"selector": selector, "satellite": name, **report})
     return sorted(rows, key=lambda row: (row["satellite"].casefold(), row["selector"]))
+
+
+def _wake_verifier_controls(
+    clients: Dict[str, Any], registry: Dict[str, Any], global_settings: Dict[str, Any]
+) -> Dict[str, Any]:
+    devices = []
+    for selector in clients.keys() | registry.keys():
+        live = clients.get(selector) or {}
+        saved = registry.get(selector) or {}
+        if not isinstance(live, dict):
+            continue
+        metadata = saved.get("metadata") or {}
+        capabilities = live.get("capabilities") or metadata.get("capabilities") or {}
+        status = live.get("last_status") or {}
+        wake = status.get("wake_engine") or {}
+        devices.append({
+            "selector": selector,
+            "satellite": live.get("device_name") or live.get("name") or saved.get("name") or selector,
+            "connected": bool(live.get("connected")),
+            "room_supported": capabilities.get("room_verifier_toggle") is True,
+            "room_update_needed": bool(capabilities.get("wake_bundle_verifier_version") or wake.get("room_verifier")),
+            "stt_supported": bool(capabilities.get("wake_verifier") or capabilities.get("wake_audio_streaming_version") or wake.get("verifier")),
+            **native_live_settings.wake_verifier_overrides(selector),
+        })
+    return {
+        "room": "on" if global_settings.get("room_verifier_enabled", True) else "off",
+        "stt": global_settings["wake_verifier_mode"],
+        "devices": sorted(devices, key=lambda row: (str(row["satellite"]).casefold(), row["selector"])),
+    }
 
 
 def _wake_verifier_item_form(native_status: Dict[str, Any]) -> Dict[str, Any]:
@@ -677,8 +712,9 @@ def _wake_verifier_item_form(native_status: Dict[str, Any]) -> Dict[str, Any]:
         "group": "wake_verifier",
         "title": "STT Wake Verification",
         "room_verifier": _room_verifier_rows(clients),
+        "controls": _wake_verifier_controls(clients, registry, verifier_timing),
         "subtitle": (
-            "Applies one mode to every Tater Native satellite. Observe records decisions without blocking; "
+            "Observe records decisions without blocking; "
             "Enabled rejects transcript mismatches and allows listening on empty STT results, errors, or timeouts. "
             "Verification uses the STT backend selected in Model Settings."
         ),
@@ -2303,9 +2339,32 @@ def handle_runtime_action(*, action: str, payload: Dict[str, Any], redis_client:
             "native": native_reset,
         }
 
+    if action_name == "voice_wake_verifier_mode_save":
+        selector = esphome_runtime.text(body.get("selector"))
+        kind = esphome_runtime.text(body.get("kind"))
+        mode = esphome_runtime.text(body.get("mode"))
+        native_status = _native_satellite_status_snapshot()
+        if selector:
+            controls = _wake_verifier_item_form(native_status)["controls"]
+            device = next((row for row in controls["devices"] if row["selector"] == selector), None)
+            if not device:
+                raise ValueError("Satellite not found.")
+            if kind in {"room", "stt"} and not device[f"{kind}_supported"]:
+                raise ValueError("This satellite's firmware does not support this verifier control.")
+        native_live_settings.save_wake_verifier_mode(kind, mode, selector=selector)
+        push = native_satellite.run_on_runtime_loop(native_satellite.push_live_settings(selector), timeout=10.0)
+        return {
+            "ok": True,
+            "action": action_name,
+            "message": "Wake verifier settings saved.",
+            "push": push,
+            "wake_verifier": _wake_verifier_item_form(_native_satellite_status_snapshot()),
+        }
+
     if action_name == "voice_wake_verifier_save":
         values = esphome_runtime.payload_values(body)
-        mode = esphome_runtime.lower(values.get(esphome_settings.VOICE_WAKE_VERIFIER_MODE_KEY))
+        mode_key = esphome_settings.VOICE_WAKE_VERIFIER_MODE_KEY
+        mode = esphome_runtime.lower(values[mode_key]) if mode_key in values else esphome_settings.wake_verifier_mode()
         if mode not in esphome_settings.VOICE_WAKE_VERIFIER_MODES:
             raise ValueError("Wake verifier mode must be Disabled, Observe, or Enabled.")
         try:
@@ -2325,12 +2384,10 @@ def handle_runtime_action(*, action: str, payload: Dict[str, Any], redis_client:
             if key in values
         }
         timing_result = native_live_settings.save_wake_verifier_timings(timings) if timings else {}
-        result = esphome_settings.save_settings_values(
-            {
-                esphome_settings.VOICE_WAKE_VERIFIER_MODE_KEY: mode,
-                esphome_settings.VOICE_WAKE_VERIFIER_THRESHOLD_KEY: threshold,
-            }
-        )
+        stt_values = {esphome_settings.VOICE_WAKE_VERIFIER_THRESHOLD_KEY: threshold}
+        if mode_key in values:
+            stt_values[mode_key] = mode
+        result = esphome_settings.save_settings_values(stt_values)
         if timing_result:
             result["updated_count"] = int(result.get("updated_count") or 0) + timing_result["updated_count"]
             result["changed_keys"] = list(result.get("changed_keys") or []) + timing_result["changed_keys"]
@@ -2346,6 +2403,7 @@ def handle_runtime_action(*, action: str, payload: Dict[str, Any], redis_client:
             "message": (
                 f"Wake verification set to {label} at {threshold * 100:.0f}% for "
                 f"{pushed_count} connected satellite(s)."
+                if mode_key in values else "STT tuning saved."
             ),
             **result,
             "push": push,

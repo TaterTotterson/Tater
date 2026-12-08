@@ -12,6 +12,7 @@ import LocalModelApplyProgress from "./models/LocalModelApplyProgress.vue";
 import MediaModelCard from "./models/MediaModelCard.vue";
 import SpeechModels from "./models/SpeechModels.vue";
 import WakeWordModels from "./models/WakeWordModels.vue";
+import WakeVerifierSettings from "./models/WakeVerifierSettings.vue";
 
 const props = defineProps<{
   settings: ModelsSettingsPayload;
@@ -29,7 +30,8 @@ const emit = defineEmits<{
 const tabs = [
   { id: "huggingface", label: "Models", short: "Download and remove llama.cpp GGUF models." },
   { id: "routing", label: "LLM", short: "Base servers, Tater Open WebUI, Terminal, Beast roles, and local runtime tuning." },
-  { id: "wake", label: "Wake Word", short: "Live wake model, trainer, and STT verification settings." },
+  { id: "wake", label: "Wake Word", short: "Choose the wake model and manage the trainer." },
+  { id: "wake-verifier", label: "Wake Verifier", short: "Manage on-device and STT verification for each satellite." },
   { id: "listening", label: "Listening", short: "Speech recognition, processing hardware, VAD, and listening runtime controls." },
   { id: "speech", label: "Speech", short: "Reply voices, announcements, and playback." },
   { id: "vision", label: "Vision", short: "Still-image understanding and multimodal runtime." },
@@ -75,7 +77,7 @@ const actionSpec = computed(() => {
     case "routing": return { label: "Save & Apply LLM Settings", note: "Saves Base, Decision Router, Tater Open WebUI, Terminal, and Beast routes, then loads selected local models." };
     case "listening": return { label: "Save Listening Settings", note: "Saves speech recognition, processing hardware, VAD, and listening runtime settings." };
     case "speech": return { label: "Save Speech Settings", note: "Saves reply voice, announcement, and playback settings." };
-    case "wake": return { label: "Apply To All Satellites", note: "Applies the wake model and verification mode together to every connected satellite." };
+    case "wake": return { label: "Apply To All Satellites", note: "Applies the shared wake model and trainer settings to your satellites." };
     case "vision": return { label: "Save & Apply Vision Settings", note: "Saves image understanding and loads the selected local model when needed." };
     case "audio-understanding": return { label: "Save & Apply Audio and Video", note: "Saves both media configurations and loads selected local models." };
     case "speakerid": return speakerSubtab.value === "settings" ? { label: "Save Speaker ID Settings", note: "Applies the runtime settings above; individual speaker actions remain on their cards." } : null;
@@ -522,6 +524,7 @@ defineExpose({ hasUnsavedChanges: () => Object.values(dirty).some(Boolean) });
     <ListeningModels v-else-if="activeTab === 'listening'" ref="listeningPanel" :compact="embedded" :draft="draft" :speech-ui="draft.speech_ui || {}" :voice-model-ui="draft.voice_model_ui || {}" :warmup-endpoint="endpoints.modelsSpeechWarmup" @dirty="markDirty" />
     <SpeechModels v-else-if="activeTab === 'speech'" ref="speechPanel" :draft="draft" :speech-ui="draft.speech_ui || {}" :announcement-ui="draft.announcement_speech_ui || {}" :endpoints="endpoints" @dirty="markDirty" @notify="(message, tone) => emit('notify', message, tone)" />
     <WakeWordModels v-else-if="activeTab === 'wake'" ref="wakePanel" :runtime-endpoint="endpoints.modelsVoiceRuntime" :action-endpoint="endpoints.modelsVoiceAction" @dirty="markDirty" @notify="(message, tone) => emit('notify', message, tone)" />
+    <WakeVerifierSettings v-else-if="activeTab === 'wake-verifier'" :runtime-endpoint="endpoints.modelsVoiceRuntime" :action-endpoint="endpoints.modelsVoiceAction" @notify="(message, tone) => emit('notify', message, tone)" />
     <MediaModelCard v-else-if="activeTab === 'vision'" kind="vision" :draft="draft" :local-models="localModels" @dirty="markDirty" />
     <section v-else-if="activeTab === 'audio-understanding'" class="tm-stack"><MediaModelCard kind="audio" :draft="draft" :local-models="localModels" @dirty="markDirty" /><MediaModelCard kind="video" :draft="draft" :local-models="localModels" @dirty="markDirty" /></section>
     <IdentityModels v-else-if="activeTab === 'speakerid'" ref="speakerPanel" kind="speakerid" :runtime-endpoint="endpoints.modelsVoiceRuntime" :action-endpoint="endpoints.modelsVoiceAction" @dirty="markDirty" @subtab="setSpeakerSubtab" @notify="(message, tone) => emit('notify', message, tone)" />

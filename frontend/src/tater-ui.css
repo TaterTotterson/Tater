@@ -1753,6 +1753,12 @@
 .tm-wake-tuning-inputs span { color: var(--tv-muted); font-size: .54rem; font-weight: 780; letter-spacing: .04em; text-transform: uppercase; }
 .tm-wake-tuning-inputs input { width: 100%; min-width: 0; }
 .tm-wake-tuning-inputs small { color: var(--tv-muted); font-size: .51rem; line-height: 1.35; }
+.tm-wake-verifier-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); gap: 12px; }
+.tm-wake-verifier-controls > div { display: grid; align-content: start; gap: 7px; padding: 12px; border: 1px solid var(--tv-border); border-radius: 11px; }
+.tm-wake-verifier-controls small, .tm-wake-verifier-device-controls small { color: var(--tv-muted); }
+.tm-wake-verifier-device-controls th small { display: block; }
+.tm-wake-verifier-device-controls select { max-width: 100%; }
+.tm-wake-verifier-options { display: grid; gap: 10px; padding: 0 10px 10px; }
 .tm-wake-verifier-threshold { display: grid; min-width: 0; gap: 8px; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--tv-accent) 28%, var(--tv-border)); border-radius: 11px; background: linear-gradient(145deg, color-mix(in srgb, var(--tv-accent) 7%, var(--tv-surface)), var(--tv-surface)); }
 .tm-wake-verifier-threshold > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .tm-wake-verifier-threshold > header > div { display: grid; min-width: 0; gap: 2px; }

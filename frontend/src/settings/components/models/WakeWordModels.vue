@@ -20,7 +20,6 @@ const error = ref("");
 const payload = ref<JsonRow>({});
 const wakeForm = ref<JsonRow | null>(null);
 const trainerSettingsForm = ref<JsonRow | null>(null);
-const verifierForm = ref<JsonRow | null>(null);
 const trainer = ref<JsonRow | null>(null);
 const wakeValues = reactive<JsonRow>({});
 const modelSource = ref("hey_tater");
@@ -32,7 +31,6 @@ const builtInModel: WakeModel = { name: "Hey Tater", oww: true, nww_architecture
 const modelPreview = ref<{ url: string; model?: WakeModel; error?: string } | null>(null);
 let previewRequest: { url: string; promise?: Promise<WakeModel | null> } | null = null;
 const trainerSettingsValues = reactive<JsonRow>({});
-const verifierValues = reactive<JsonRow>({});
 const pairing = ref<JsonRow | null>(null);
 const localDirty = ref(false);
 let refreshSequence = 0;
@@ -41,7 +39,6 @@ let pairingTimer: number | null = null;
 const headerStats = computed<JsonRow[]>(() => Array.isArray(payload.value.header_stats) ? payload.value.header_stats : []);
 const wakeFields = computed(() => fieldMap(wakeForm.value));
 const trainerSettingsFields = computed(() => fieldMap(trainerSettingsForm.value));
-const verifierFields = computed(() => fieldMap(verifierForm.value));
 const wakeEngine = computed(() => String(wakeValues.wake_engine || "micro_wake_word"));
 const detectorMode = computed(() => String(wakeValues.wake_detector_mode || "mww_oww"));
 const mwwEnabled = computed(() => ["mww", "mww_oww", "mww_nww"].includes(detectorMode.value));
@@ -73,28 +70,6 @@ const owwBundleThreshold = computed(() => detectorMode.value === "mww_oww" ? wak
 const owwBundlePatience = computed(() => detectorMode.value === "mww_oww" ? wakeFields.value.oww_patience_override?.confirmation_default : wakeFields.value.oww_patience_override?.standalone_default);
 const nwwBundleThreshold = computed(() => nwwArchitecture.value === "gru" ? wakeFields.value.nww_threshold_override?.gru_default : wakeFields.value.nww_threshold_override?.cnn_default);
 const nwwBundlePatience = computed(() => nwwArchitecture.value === "gru" ? wakeFields.value.nww_patience_override?.gru_default : wakeFields.value.nww_patience_override?.cnn_default);
-const verifierModeField = computed<JsonRow>(() => Object.values(verifierFields.value).find((field) => String(field.type || "") === "select") || {});
-const verifierModeKey = computed(() => String(verifierModeField.value.key || "wake_verifier_mode"));
-const verifierMode = computed(() => String(verifierValues[verifierModeKey.value] || "off"));
-const verifierThresholdField = computed<JsonRow>(() => verifierFields.value.VOICE_WAKE_VERIFIER_THRESHOLD || {});
-const verifierThresholdKey = computed(() => String(verifierThresholdField.value.key || "VOICE_WAKE_VERIFIER_THRESHOLD"));
-const verifierThresholdDefault = computed(() => Number(verifierThresholdField.value.default ?? 0.85));
-const verifierThreshold = computed(() => Number(verifierValues[verifierThresholdKey.value] ?? verifierThresholdDefault.value));
-const verifierThresholdPercent = computed(() => Math.round(verifierThreshold.value * 100));
-const roomVerifierRows = computed<JsonRow[]>(() => {
-  const rows = verifierForm.value?.room_verifier;
-  return Array.isArray(rows) ? rows : [];
-});
-const roomVerifierCountLabels = computed(() => {
-  const modes = new Set(roomVerifierRows.value.map((row) => row.mode));
-  if (modes.has("observe")) return modes.size === 1 ? ["Would accept", "Would reject"] : ["Passed", "Failed"];
-  if (modes.has("enforce")) return ["Accepted", "Rejected"];
-  return ["Passed", "Failed"];
-});
-const verifierTimingFields = computed<JsonRow[]>(() => ["wake_verifier_window_ms", "wake_verifier_timeout_ms"].map((key) => verifierFields.value[key]).filter(Boolean));
-const verifierResults = computed<JsonRow>(() => Object.values(verifierFields.value).find((field) => String(field.type || "") === "table") || {});
-const verifierSummary = computed(() => String(Object.values(verifierFields.value).find((field) => String(field.key || "").includes("summary"))?.value || "No checks recorded yet"));
-const verifierStt = computed(() => String(Object.values(verifierFields.value).find((field) => String(field.key || "").includes("stt_engine"))?.value || stat("STT Backend") || "Unavailable"));
 const connected = computed(() => stat("Connected") || "0");
 const activeWakeLabel = computed(() => {
   if (wakeEngine.value !== "micro_wake_word") return optionLabel(optionsFor(wakeFields.value.wake_engine).find((option) => optionValue(option) === wakeEngine.value)) || "Wake disabled";
@@ -117,12 +92,6 @@ const detectorModeLabels: Record<string, string> = {
   nww: "NanoWakeWord (NWW)",
   mww_oww: "MWW + OWW",
   mww_nww: "MWW + NWW",
-};
-
-const verifierDetails: Record<string, { label: string; mark: string; short: string }> = {
-  off: { label: "Disabled", mark: "OFF", short: "Trust the on-device wake model without a second check." },
-  observe: { label: "Observe", mark: "OBS", short: "Record STT decisions without blocking any wake." },
-  enforce: { label: "Enabled", mark: "ON", short: "Reject clear transcript mismatches; fail open on errors." },
 };
 
 function allFields(form: JsonRow | null): JsonRow[] {
@@ -181,13 +150,6 @@ function alignDetectorMode(model: WakeModel) {
     update(wakeValues, "nww_architecture", variants[0]);
   }
 }
-function chooseVerifierMode(value: string) { update(verifierValues, verifierModeKey.value, value); }
-function setVerifierThreshold(event: Event) { update(verifierValues, verifierThresholdKey.value, Number((event.target as HTMLInputElement).value)); }
-function resetVerifierThreshold() { update(verifierValues, verifierThresholdKey.value, verifierThresholdDefault.value); }
-function verifierTimingValue(field: JsonRow): number { return Number(verifierValues[String(field.key)] ?? field.default); }
-function setVerifierTiming(field: JsonRow, event: Event) { update(verifierValues, String(field.key), Number((event.target as HTMLInputElement).value)); }
-function resetVerifierTiming(field: JsonRow) { update(verifierValues, String(field.key), Number(field.default)); }
-
 function hydrate(form: JsonRow | null, target: JsonRow) {
   Object.keys(target).forEach((key) => delete target[key]);
   const sections = form && Array.isArray(form.sections) ? form.sections : [];
@@ -207,12 +169,10 @@ function applyPayload(result: JsonRow, preserveValues = false) {
   const forms = Array.isArray(ui.item_forms) ? ui.item_forms as JsonRow[] : [];
   wakeForm.value = forms.find((form) => String(form.group || "") === "wake_model_settings") || null;
   trainerSettingsForm.value = forms.find((form) => String(form.group || "") === "global_wake_trainer_settings") || null;
-  verifierForm.value = forms.find((form) => String(form.group || "") === "wake_verifier") || null;
   trainer.value = forms.find((form) => String(form.group || "") === "wake_trainer_link") || null;
   if (!preserveValues) {
     hydrate(wakeForm.value, wakeValues);
     hydrate(trainerSettingsForm.value, trainerSettingsValues);
-    hydrate(verifierForm.value, verifierValues);
     const prefix = detectorMode.value === "mww" ? "" : "oww_";
     modelSource.value = String(wakeValues[`${prefix}wake_word`] || "hey_tater");
     catalogModelUrl.value = modelSource.value === "catalog" ? String(wakeValues[`${prefix}wake_word_catalog_url`] || "") : "";
@@ -291,7 +251,7 @@ async function checkModel(force = false): Promise<WakeModel | null> {
 
 async function apply(): Promise<JsonRow> {
   if (busy.value) return { ok: false, error: "Wake Word settings are busy." };
-  if (!wakeForm.value || !trainerSettingsForm.value || !verifierForm.value) return { ok: false, error: "Wake Word settings are still loading." };
+  if (!wakeForm.value || !trainerSettingsForm.value) return { ok: false, error: "Wake Word settings are still loading." };
   busy.value = "apply";
   refreshSequence += 1;
   error.value = "";
@@ -318,33 +278,17 @@ async function apply(): Promise<JsonRow> {
     }
     const wakeAction = String(wakeForm.value.save_action || "voice_global_satellite_settings_save");
     const trainerSettingsAction = String(trainerSettingsForm.value.save_action || "voice_global_satellite_settings_save");
-    const verifierAction = String(verifierForm.value.save_action || "voice_wake_verifier_save");
     const first = await action(wakeAction, { id: wakeForm.value.id, profile: wakeForm.value.profile || "shared", defer_push: true, values });
     const second = await action(trainerSettingsAction, { id: trainerSettingsForm.value.id, values: { ...trainerSettingsValues } });
-    const third = await action(verifierAction, { id: verifierForm.value.id, values: { ...verifierValues } });
     localDirty.value = false;
     await refresh(true);
-    const message = String(third.message || second.message || first.message || "Wake Word settings applied to all connected satellites.");
+    const message = String(second.message || first.message || "Wake Word settings applied to all connected satellites.");
     emit("notify", message, "success");
     return { ok: true, message };
   } catch (actionError) {
     error.value = actionError instanceof Error ? actionError.message : "Wake Word settings could not be applied.";
     emit("notify", error.value, "error");
     return { ok: false, error: error.value };
-  } finally {
-    busy.value = "";
-  }
-}
-
-async function resetStats() {
-  if (!window.confirm(String(verifierForm.value?.reset_confirm || "Reset wake-verification statistics?"))) return;
-  busy.value = "reset";
-  try {
-    const result = await action(String(verifierForm.value?.reset_action || "voice_wake_verifier_stats_reset"));
-    emit("notify", String(result.message || "Wake-verification statistics reset."), "success");
-    await refresh(true);
-  } catch (actionError) {
-    error.value = actionError instanceof Error ? actionError.message : "Statistics could not be reset.";
   } finally {
     busy.value = "";
   }
@@ -442,36 +386,8 @@ defineExpose({ apply, refresh });
     <div v-if="error" class="tv-notice error">{{ error }}</div>
 
     <article class="tm-form-card tm-model-area-hero tm-wake-hero">
-      <div class="tm-model-area-hero-copy"><span class="tv-eyebrow">Wake pipeline</span><h3>One phrase. Every room.</h3><p>Manage the wake model and verification used by your satellites.</p></div>
-      <div class="tm-model-area-status"><span><i class="ready" />{{ connected }} connected</span><span>{{ activeWakeLabel }}</span><span>{{ verifierDetails[verifierMode]?.label || "Disabled" }} STT verification</span></div>
-    </article>
-
-    <article v-if="verifierForm" class="tm-form-card tm-wake-verifier-card">
-      <header>
-        <div>
-          <h3>On-device wake verification</h3>
-          <p>Counts reset when a satellite restarts.</p>
-        </div>
-      </header>
-      <div v-if="roomVerifierRows.length" class="tm-table-wrap">
-        <table aria-label="On-device wake verification results">
-          <thead><tr>
-            <th>Satellite</th><th>Status</th><th>Checks</th><th>{{ roomVerifierCountLabels[0] }}</th><th>{{ roomVerifierCountLabels[1] }}</th>
-            <th>Skipped / errors</th><th>Last decision</th><th>Score / cutoff</th><th>Time</th><th>Arena</th>
-          </tr></thead>
-          <tbody>
-            <tr v-for="row in roomVerifierRows" :key="String(row.selector)">
-              <td>{{ row.satellite }}</td><td>{{ row.status }}</td><td>{{ row.observed }}</td>
-              <td>{{ row.would_accept }}</td><td>{{ row.would_reject }}</td>
-              <td>{{ row.skipped }} / {{ row.failures }}</td><td>{{ row.last_result ?? "—" }}</td>
-              <td>{{ typeof row.last_score === "number" ? row.last_score.toFixed(3) : "—" }} / {{ typeof row.threshold === "number" ? row.threshold.toFixed(3) : "—" }}</td>
-              <td>{{ typeof row.last_ms === "number" ? `${row.last_ms} ms` : "—" }}</td>
-              <td>{{ row.arena_bytes ? `${Math.round(Number(row.arena_bytes) / 1024)} KiB` : "—" }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p v-else class="tm-wake-model-note">Waiting for a satellite to report on-device verification.</p>
+      <div class="tm-model-area-hero-copy"><span class="tv-eyebrow">Wake pipeline</span><h3>One phrase. Every room.</h3><p>Manage the wake model and trainer used by your satellites.</p></div>
+      <div class="tm-model-area-status"><span><i class="ready" />{{ connected }} connected</span><span>{{ activeWakeLabel }}</span></div>
     </article>
 
     <article v-if="wakeForm" class="tm-form-card tm-wake-engine-card">
@@ -583,27 +499,5 @@ defineExpose({ apply, refresh });
       <div class="tm-wake-model-note">Overrides follow the selected model source, so they work with the built-in word, Wake Bundle Catalog, and custom bundle URLs. Turning an override off immediately restores the bundle’s validated values.</div>
     </article>
 
-    <article v-if="verifierForm" class="tm-form-card tm-wake-verifier-card">
-      <header><div><h3>STT wake verification</h3><p>Use the selected Speech STT engine for a fast second opinion after an on-device wake.</p></div><span class="tm-speech-status-chip">{{ verifierStt }}</span></header>
-      <div class="tm-choice-grid tm-wake-verifier-grid" role="group" aria-label="Wake verification mode">
-        <button v-for="option in optionsFor(verifierModeField)" :key="optionValue(option)" type="button" :class="{ active: verifierMode === optionValue(option) }" :disabled="Boolean(busy)" @click="chooseVerifierMode(optionValue(option))"><i>{{ verifierDetails[optionValue(option)]?.mark }}</i><span><strong>{{ verifierDetails[optionValue(option)]?.label || optionLabel(option) }}</strong><small>{{ verifierDetails[optionValue(option)]?.short }}</small></span><b>✓</b></button>
-      </div>
-      <section class="tm-wake-verifier-threshold">
-        <header><div><span>STT match threshold</span><strong>How closely must the transcript match?</strong></div><output>{{ verifierThresholdPercent }}%</output></header>
-        <input type="range" :min="Number(verifierThresholdField.min ?? 0.5)" :max="Number(verifierThresholdField.max ?? 1)" :step="Number(verifierThresholdField.step ?? 0.01)" :value="verifierThreshold" :disabled="Boolean(busy)" aria-label="STT match threshold" @input="setVerifierThreshold" />
-        <div class="tm-wake-verifier-scale"><span>50% · more tolerant</span><span>100% · exact match</span></div>
-        <footer><small>{{ verifierThresholdField.description || "Higher is stricter; lower tolerates harmless STT substitutions. The on-device wake model remains the first check." }}</small><button class="tv-button" type="button" :disabled="Boolean(busy) || verifierThreshold === verifierThresholdDefault" @click="resetVerifierThreshold">Reset to {{ Math.round(verifierThresholdDefault * 100) }}%</button></footer>
-      </section>
-      <section v-for="field in verifierTimingFields" :key="String(field.key)" class="tm-wake-verifier-threshold tm-wake-verifier-timing">
-        <header><div><span>{{ field.label }}</span><strong>{{ field.key === 'wake_verifier_window_ms' ? 'How much audio should STT check?' : 'How long should the satellite wait?' }}</strong></div><output>{{ verifierTimingValue(field) }} ms</output></header>
-        <input type="range" :min="Number(field.min)" :max="Number(field.max)" :step="Number(field.step)" :value="verifierTimingValue(field)" :disabled="Boolean(busy)" :aria-label="String(field.label)" :aria-valuetext="`${verifierTimingValue(field)} ms`" @input="setVerifierTiming(field, $event)" />
-        <div class="tm-wake-verifier-scale"><span>{{ field.min }} ms · {{ field.min_label }}</span><span>{{ field.max }} ms · {{ field.max_label }}</span></div>
-        <footer><small>{{ field.description }}</small><button class="tv-button" type="button" :disabled="Boolean(busy) || verifierTimingValue(field) === Number(field.default)" @click="resetVerifierTiming(field)">Reset to {{ field.default }} ms</button></footer>
-      </section>
-      <div class="tm-wake-verifier-summary"><div><span>Current results</span><strong>{{ verifierSummary }}</strong></div><div><span>Configured STT</span><strong>{{ verifierStt }}</strong></div></div>
-
-      <details v-if="Array.isArray(verifierResults.rows)" class="tm-wake-results" :open="Boolean(verifierResults.rows.length)"><summary><span><strong>Results by satellite</strong><small>{{ verifierResults.rows.length }} satellite{{ verifierResults.rows.length === 1 ? "" : "s" }} with verification data</small></span><b>⌄</b></summary><div class="tm-table-wrap"><table><thead><tr><th v-for="column in verifierResults.columns || []" :key="String(column.key)">{{ column.label || column.key }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in verifierResults.rows" :key="rowIndex"><td v-for="column in verifierResults.columns || []" :key="String(column.key)">{{ row[String(column.key)] ?? "—" }}</td></tr><tr v-if="!verifierResults.rows.length"><td :colspan="Math.max(1, (verifierResults.columns || []).length)">No verifier results yet. Observe mode is a good way to collect data safely.</td></tr></tbody></table></div></details>
-      <div class="tm-inline-actions tm-secondary-row"><button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="resetStats">Reset Verification Stats</button></div>
-    </article>
   </section>
 </template>

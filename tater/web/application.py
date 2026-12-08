@@ -19267,6 +19267,7 @@ def run_voice_runtime_action(payload: CoreTabActionRequest) -> Dict[str, Any]:
             "voice_statistics_reset",
             "voice_wake_trainer_link_unlink",
             "voice_wake_verifier_stats_reset",
+            "voice_wake_verifier_mode_save",
             "voice_wake_verifier_save",
             "voice_refresh",
         }:

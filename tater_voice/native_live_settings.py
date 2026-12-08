@@ -22,6 +22,7 @@ DEVICE_SETTINGS_HASH_PREFIX = f"{SETTINGS_HASH_KEY}:device:"
 WAKE_FAMILY_SETTINGS_HASH_PREFIX = f"{SETTINGS_HASH_KEY}:wake-family:"
 GLOBAL_VOICE_SETTINGS_HASH_KEY = "voice_core_settings"
 GLOBAL_WAKE_VERIFIER_MODE_KEY = "VOICE_WAKE_VERIFIER_MODE"
+STT_VERIFIER_OVERRIDE_KEY = "wake_verifier_mode_override"
 GLOBAL_WAKE_VERIFIER_THRESHOLD_KEY = "VOICE_WAKE_VERIFIER_THRESHOLD"
 GLOBAL_SATELLITE_SETTINGS_MIGRATION_KEY = "_global_satellite_voice_settings_v1"
 WAKE_FAMILY_SETTINGS_MIGRATION_KEY = "_wake_family_settings_v1"
@@ -95,6 +96,7 @@ DEFAULTS: Dict[str, Any] = {
     "capture_close_misses": False,
     "close_miss_threshold": 0.81,
     "trainer_app_url": "http://trainer.local:8789",
+    "room_verifier_enabled": True,
     "wake_verifier_mode": "off",
     "wake_verifier_phrase": "",
     "wake_verifier_threshold": 0.85,
@@ -174,6 +176,7 @@ FIRMWARE_SETTING_KEYS = (
     "capture_close_misses",
     "close_miss_threshold",
     "trainer_app_url",
+    "room_verifier_enabled",
     "wake_verifier_mode",
     "wake_verifier_window_ms",
     "wake_verifier_timeout_ms",
@@ -2345,6 +2348,7 @@ def normalize_settings(values: Dict[str, Any], *, base: Dict[str, Any] | None = 
         "capture_close_misses": _as_bool(source.get("capture_close_misses"), bool(DEFAULTS["capture_close_misses"])),
         "close_miss_threshold": effective_close_miss_threshold,
         "trainer_app_url": _text(source.get("trainer_app_url")) or str(DEFAULTS["trainer_app_url"]),
+        "room_verifier_enabled": _as_bool(source.get("room_verifier_enabled"), True),
         "wake_verifier_mode": wake_verifier_mode,
         "wake_verifier_phrase": _text(source.get("wake_verifier_phrase")),
         "wake_verifier_threshold": round(
@@ -2511,7 +2515,8 @@ def settings_snapshot(selector: Any = "", *, board: Any = "") -> Dict[str, Any]:
         for key, value in _board_speaker_defaults(board).items():
             if key not in device_raw:
                 current[key] = value
-    current["wake_verifier_mode"] = _global_wake_verifier_mode()
+    mode_override = _lower(device_raw.get(STT_VERIFIER_OVERRIDE_KEY)) if token else ""
+    current["wake_verifier_mode"] = mode_override if mode_override in WAKE_VERIFIER_MODES else _global_wake_verifier_mode()
     current["wake_verifier_threshold"] = _global_wake_verifier_threshold()
     if _is_s420_board(board):
         for key in S420_LED_DEFAULTS:
@@ -2664,6 +2669,8 @@ def firmware_settings_snapshot(
     output = {key: current[key] for key in FIRMWARE_SETTING_KEYS if key in current}
     if (capabilities or {}).get("ble_continuous_scan") is not True:
         output.pop("ble_continuous_scan", None)
+    if (capabilities or {}).get("room_verifier_toggle") is not True:
+        output.pop("room_verifier_enabled", None)
     if (capabilities or {}).get("wake_audio_streaming_version") == 1:
         output["wake_audio_streaming"] = True
         # Atom needs its full bounded history tail for reliable phrase STT.
@@ -4387,6 +4394,56 @@ def save_shared_wake_settings(values: Dict[str, Any]) -> Dict[str, Any]:
     result["scope"] = "shared_wake"
     result["family"] = "shared"
     return result
+
+
+def wake_verifier_overrides(selector: str) -> Dict[str, Any]:
+    values = _raw_settings(selector)
+    room = _lower(values.get("room_verifier_enabled"))
+    stt = _lower(values.get(STT_VERIFIER_OVERRIDE_KEY))
+    return {
+        "room": ("on" if _as_bool(room, True) else "off") if room else "inherit",
+        "stt": stt if stt in WAKE_VERIFIER_MODES else "inherit",
+    }
+
+
+def wake_verifier_mode_for(selector: str) -> str:
+    mode = _lower(_raw_settings(selector).get(STT_VERIFIER_OVERRIDE_KEY)) if selector else ""
+    return mode if mode in WAKE_VERIFIER_MODES else _global_wake_verifier_mode()
+
+
+def save_wake_verifier_mode(kind: str, mode: str, *, selector: str = "") -> None:
+    if kind == "room":
+        key = "room_verifier_enabled"
+        allowed = {"on", "off"}
+    elif kind == "stt":
+        key = STT_VERIFIER_OVERRIDE_KEY
+        allowed = WAKE_VERIFIER_MODES
+    else:
+        raise ValueError("Choose on-device or STT verification.")
+    if mode not in allowed and (not selector or mode != "inherit"):
+        raise ValueError("Choose a valid verifier mode.")
+
+    if selector:
+        if mode == "inherit":
+            redis_client.hdel(settings_hash_key(selector), key)
+        else:
+            value = str(mode == "on").lower() if kind == "room" else mode
+            redis_client.hset(settings_hash_key(selector), mapping={key: value})
+        return
+
+    device_keys = list(redis_client.scan_iter(match=f"{DEVICE_SETTINGS_HASH_PREFIX}*"))
+    with redis_client.pipeline() as pipeline:
+        if kind == "room":
+            pipeline.hset(SETTINGS_HASH_KEY, mapping={key: str(mode == "on").lower()})
+        else:
+            pipeline.hset(GLOBAL_VOICE_SETTINGS_HASH_KEY, mapping={GLOBAL_WAKE_VERIFIER_MODE_KEY: mode})
+        for device_key in device_keys:
+            pipeline.hdel(device_key, key)
+        pipeline.execute()
+    if kind == "stt":
+        from . import voice_pipeline
+
+        voice_pipeline._invalidate_voice_config_cache()
 
 
 def save_wake_verifier_timings(values: Dict[str, Any]) -> Dict[str, Any]:

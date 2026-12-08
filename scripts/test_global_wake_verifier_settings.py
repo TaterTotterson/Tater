@@ -142,24 +142,55 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
         self.assertIn("ble_continuous_scan", runtime_keys)
         self.assertTrue(model_keys.isdisjoint(runtime_keys))
 
-    def test_on_device_verification_precedes_wake_settings_and_stt_verification(self) -> None:
-        source = (REPO_ROOT / "frontend" / "src" / "settings" / "components" / "models" / "WakeWordModels.vue").read_text(encoding="utf-8")
-        wake_group = '=== "wake_model_settings"'
-        verifier_group = '=== "wake_verifier"'
-        wake_fields = 'class="tm-form-card tm-wake-engine-card"'
-        on_device_title = "<h3>On-device wake verification</h3>"
-        stt_verifier_title = "<h3>STT wake verification</h3>"
+    def test_wake_verifier_has_a_separate_voice_tab(self) -> None:
+        settings_source = REPO_ROOT / "frontend" / "src" / "settings"
+        components = settings_source / "components" / "models"
+        wake = (components / "WakeWordModels.vue").read_text(encoding="utf-8")
+        verifier = (components / "WakeVerifierSettings.vue").read_text(encoding="utf-8")
+        navigation = (settings_source / "navigation.ts").read_text(encoding="utf-8")
+        self.assertIn('=== "wake_model_settings"', wake)
+        self.assertNotIn("voice_wake_verifier_save", wake)
+        self.assertLess(navigation.index('id: "wake"'), navigation.index('id: "wake-verifier"'))
+        self.assertLess(navigation.index('id: "wake-verifier"'), navigation.index('id: "listening"'))
+        self.assertIn("voice_wake_verifier_mode_save", verifier)
+        self.assertIn("settings by satellite", verifier)
+        self.assertLess(verifier.index("<h3>On-device wake verification</h3>"),
+                        verifier.index("<h3>STT wake verification</h3>"))
 
-        self.assertIn(wake_group, source)
-        self.assertNotIn('=== "mww_satellite_model_settings"', source)
-        self.assertNotIn('=== "echo_satellite_model_settings"', source)
-        self.assertIn(verifier_group, source)
-        self.assertLess(source.index(on_device_title), source.index(wake_fields))
-        self.assertLess(source.index(wake_fields), source.index(stt_verifier_title))
-        self.assertIn("tm-wake-verifier-threshold", source)
-        self.assertIn("verifierThresholdPercent", source)
-        self.assertIn("resetVerifierThreshold", source)
-        self.assertEqual(source.count("Apply To All Satellites"), 0)
+    def test_verifier_overrides_are_independent_and_all_applies_to_offline_devices(self) -> None:
+        native = native_live_settings
+        kitchen = native.settings_hash_key("native:kitchen")
+        den = native.settings_hash_key("native:den")
+        rows = {native.SETTINGS_HASH_KEY: {native.GLOBAL_SATELLITE_SETTINGS_MIGRATION_KEY: "true"},
+                kitchen: {}, den: {}}
+        store = mock.Mock()
+        store.hgetall.side_effect = lambda key: rows.get(key, {})
+        store.hget.side_effect = lambda key, field: rows.get(key, {}).get(field)
+        store.hset.side_effect = lambda key, mapping: rows.setdefault(key, {}).update(mapping)
+        store.hdel.side_effect = lambda key, field: rows.get(key, {}).pop(field, None)
+        store.scan_iter.return_value = [kitchen, den]
+        store.pipeline = mock.MagicMock()
+        store.pipeline.return_value.__enter__.return_value = store
+        with mock.patch.object(native, "redis_client", store):
+            self.assertTrue(native.settings_snapshot()["room_verifier_enabled"])
+            native.save_wake_verifier_mode("room", "off", selector="native:kitchen")
+            native.save_wake_verifier_mode("stt", "enforce", selector="native:kitchen")
+            native.save_wake_verifier_mode("room", "off", selector="native:den")
+            kitchen_settings = native.settings_snapshot("native:kitchen")
+            self.assertFalse(kitchen_settings["room_verifier_enabled"])
+            self.assertEqual(kitchen_settings["wake_verifier_mode"], "enforce")
+            self.assertEqual(native.wake_verifier_mode_for("native:den"), "off")
+            native.save_wake_verifier_mode("room", "on")
+            self.assertEqual(native.wake_verifier_overrides("native:den")["room"], "inherit")
+            self.assertTrue(native.settings_snapshot("native:kitchen")["room_verifier_enabled"])
+            self.assertEqual(native.wake_verifier_mode_for("native:kitchen"), "enforce")
+            native.save_wake_verifier_mode("stt", "inherit", selector="native:kitchen")
+            self.assertEqual(native.wake_verifier_mode_for("native:kitchen"), "off")
+            with mock.patch("tater_voice.voice_pipeline._invalidate_voice_config_cache") as invalidate:
+                native.save_wake_verifier_mode("stt", "observe")
+            invalidate.assert_called_once()
+            self.assertEqual(native.wake_verifier_mode_for("native:kitchen"), "observe")
+            self.assertTrue(native.settings_snapshot("native:kitchen")["room_verifier_enabled"])
 
     def test_faster_whisper_card_visibility_follows_selected_stt_backend(self) -> None:
         speech = (REPO_ROOT / "frontend" / "src" / "settings" / "components" / "models" / "ListeningModels.vue").read_text(encoding="utf-8")
