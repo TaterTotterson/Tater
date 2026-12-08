@@ -691,6 +691,7 @@ def _wake_verifier_item_form(native_status: Dict[str, Any]) -> Dict[str, Any]:
         )
         rows.append(
             {
+                "selector": selector,
                 "satellite": name,
                 "status": status_label,
                 "checks": checks,

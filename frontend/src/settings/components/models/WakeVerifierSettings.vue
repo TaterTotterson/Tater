@@ -4,7 +4,7 @@ import { getJson, postJson } from "../../../shared/api";
 import type { JsonRow } from "../../types";
 import { useVoiceRuntimeUpdates } from "../voice/runtime";
 
-const props = defineProps<{ runtimeEndpoint: string; actionEndpoint: string }>();
+const props = defineProps<{ runtimeEndpoint: string; actionEndpoint: string; sttEngineOptions: JsonRow[] }>();
 const emit = defineEmits<{ notify: [message: string, tone?: string] }>();
 const form = ref<JsonRow | null>(null);
 const busy = ref(false);
@@ -25,22 +25,35 @@ const globalStt = computed({
   set: (mode) => { sttDraft.value = mode; },
 });
 const devices = computed<JsonRow[]>(() => controls.value.devices || []);
+const devicesBySelector = computed(() => new Map(devices.value.map((device) => [device.selector, device])));
 const roomVerifierRows = computed<JsonRow[]>(() => form.value?.room_verifier || []);
-const roomVerifierCountLabels = computed(() => {
-  const modes = new Set(roomVerifierRows.value.map((row) => row.mode).filter((mode) => mode !== "off"));
-  if (modes.has("observe")) return modes.size === 1 ? ["Would accept", "Would reject"] : ["Passed", "Failed"];
-  return ["Accepted", "Rejected"];
-});
+const roomCountLabels: Record<string, [string, string]> = {
+  enforce: ["accepted", "rejected"],
+  observe: ["would accept", "would reject"],
+};
 const fields = computed<Record<string, JsonRow>>(() => Object.fromEntries(
   (form.value?.sections || []).flatMap((section: JsonRow) =>
     (section.fields || []).map((field: JsonRow) => [field.key, field])
   )
 ));
-const advancedFields = computed<JsonRow[]>(() =>
-  ["VOICE_WAKE_VERIFIER_THRESHOLD", "wake_verifier_window_ms", "wake_verifier_timeout_ms"]
-    .map((key) => fields.value[key]).filter(Boolean)
+const tuningFields = [
+  { key: "VOICE_WAKE_VERIFIER_THRESHOLD", label: "Match threshold", help: "Minimum similarity to the wake phrase." },
+  { key: "wake_verifier_window_ms", label: "Audio window", help: "Amount of pre-wake audio sent to STT." },
+  { key: "wake_verifier_timeout_ms", label: "Wake-check wait", help: "Maximum wait. Listening continues if time runs out." },
+];
+const advancedFields = computed<JsonRow[]>(() => tuningFields.flatMap((field) => {
+  const settings = fields.value[field.key];
+  return settings ? [{ ...settings, ...field }] : [];
+}));
+const sttRows = computed<JsonRow[]>(() =>
+  (fields.value.wake_verifier_results?.rows || []).map((row: JsonRow) => ({ ...row, displayStatus: sttStatus(row) }))
 );
-const verifierResults = computed<JsonRow>(() => fields.value.wake_verifier_results || {});
+const sttTotals = computed(() => sttRows.value.reduce((totals, row) => ({
+  checks: totals.checks + row.checks,
+  matched: totals.matched + sttMatches(row),
+  mismatches: totals.mismatches + row.rejected,
+  unavailable: totals.unavailable + row.fail_open,
+}), { checks: 0, matched: 0, mismatches: 0, unavailable: 0 }));
 
 function applyForm(next: JsonRow) {
   form.value = next;
@@ -113,6 +126,41 @@ function sttLabel(mode: unknown) {
   return sttOptions.find((option) => option.value === mode)?.label || "Off";
 }
 
+function sttStatus(row: JsonRow) {
+  const device = devicesBySelector.value.get(row.selector);
+  if (row.status !== "Ready" && !(row.status === "No verifier firmware" && device?.stt_supported)) {
+    return row.status;
+  }
+  const mode = device?.stt === "inherit" || !device ? controls.value.stt : device.stt;
+  return mode === "enforce" ? "Enforcing" : sttLabel(mode);
+}
+
+function sttMatches(row: JsonRow) {
+  return Math.max(0, row.accepted - row.fail_open);
+}
+
+function sttDecision(result: string) {
+  if (result === "Accepted") return "Matched";
+  if (result === "Rejected") return "Mismatch";
+  if (result === "Fail-open") return "STT unavailable";
+  return result;
+}
+
+function sttEngineLabel(engine: string) {
+  const id = engine.split(" (", 1)[0];
+  const label = props.sttEngineOptions.find((option) => option.value === id)?.label;
+  return label ? label + engine.slice(id.length) : engine;
+}
+
+function tuningValue(field: JsonRow) {
+  const value = Number(values[field.key]);
+  return field.format === "percent" ? Math.round(value * 100) + "%" : value.toLocaleString() + " ms";
+}
+
+function score(value: unknown) {
+  return typeof value === "number" ? value.toFixed(3) : "—";
+}
+
 onMounted(() => { void refresh(); });
 onBeforeUnmount(() => { ++refreshSequence; });
 useVoiceRuntimeUpdates(() => props.runtimeEndpoint, () => { if (!busy.value) void refresh(); }, 12000);
@@ -168,56 +216,89 @@ useVoiceRuntimeUpdates(() => props.runtimeEndpoint, () => { if (!busy.value) voi
         <p v-else class="tm-wake-model-note">Pair a satellite to set its verifier modes.</p>
       </article>
 
-      <article class="tm-form-card tm-wake-verifier-card">
-        <header>
-          <div>
-            <h3>On-device wake verification</h3>
-            <p>Counts reset when a satellite restarts.</p>
-          </div>
+      <article v-if="advancedFields.length" class="tm-form-card tm-wake-verifier-card tm-verifier-tuning">
+        <header class="tm-verifier-heading">
+          <div><h3>STT tuning</h3><p>Applies to satellites using STT verification.</p></div>
+          <button class="tv-button primary" type="button" :disabled="busy || !advancedDirty" @click="saveAdvanced">Save STT tuning</button>
         </header>
-        <div v-if="roomVerifierRows.length" class="tm-table-wrap">
-          <table aria-label="On-device wake verification results">
-            <thead><tr>
-              <th>Satellite</th><th>Status</th><th>Checks</th><th>{{ roomVerifierCountLabels[0] }}</th><th>{{ roomVerifierCountLabels[1] }}</th>
-              <th>Skipped / errors</th><th>Last decision</th><th>Score / cutoff</th><th>Time</th><th>Arena</th>
-            </tr></thead>
+        <div class="tm-verifier-sliders">
+          <section v-for="field in advancedFields" :key="field.key" class="tm-verifier-slider">
+            <header>
+              <label :for="'verifier-' + field.key">{{ field.label }}</label>
+              <output :for="'verifier-' + field.key">{{ tuningValue(field) }}</output>
+            </header>
+            <input :id="'verifier-' + field.key" type="range" :min="field.min" :max="field.max" :step="field.step" :value="values[field.key]" :disabled="busy"
+              :aria-describedby="'verifier-help-' + field.key" :aria-valuetext="tuningValue(field)" @input="setAdvanced(field.key, ($event.target as HTMLInputElement).valueAsNumber)" />
+            <footer>
+              <small :id="'verifier-help-' + field.key">{{ field.help }}</small>
+              <button class="tv-button tm-verifier-quiet" type="button" :aria-label="'Reset ' + field.label.toLowerCase()" :disabled="busy || values[field.key] === field.default" @click="setAdvanced(field.key, field.default)">Reset</button>
+            </footer>
+          </section>
+        </div>
+      </article>
+
+      <article class="tm-form-card tm-wake-verifier-card tm-verifier-results">
+        <h3>Verification results</h3>
+        <section class="tm-verifier-result-group" aria-labelledby="verifier-on-device">
+          <h4 id="verifier-on-device">On-device</h4>
+          <p>Counts reset when a satellite restarts.</p>
+          <table v-if="roomVerifierRows.length" class="tm-verifier-table" aria-label="On-device wake verification results">
+            <thead><tr><th scope="col">Satellite</th><th scope="col">Checks</th><th scope="col">Last check</th></tr></thead>
             <tbody>
               <tr v-for="row in roomVerifierRows" :key="String(row.selector)">
-                <td>{{ row.satellite }}</td><td>{{ row.status }}</td><td>{{ row.observed }}</td>
-                <td>{{ row.would_accept }}</td><td>{{ row.would_reject }}</td>
-                <td>{{ row.skipped }} / {{ row.failures }}</td><td>{{ row.last_result ?? "—" }}</td>
-                <td>{{ typeof row.last_score === "number" ? row.last_score.toFixed(3) : "—" }} / {{ typeof row.threshold === "number" ? row.threshold.toFixed(3) : "—" }}</td>
-                <td>{{ typeof row.last_ms === "number" ? `${row.last_ms} ms` : "—" }}</td>
-                <td>{{ row.arena_bytes ? `${Math.round(Number(row.arena_bytes) / 1024)} KiB` : "—" }}</td>
+                <th scope="row">
+                  <strong>{{ row.satellite }}</strong>
+                  <small :class="{ 'is-active': ['Enforcing', 'Observe'].includes(row.status) }">{{ row.status }}</small>
+                </th>
+                <td>
+                  <strong>{{ row.observed }} checks</strong>
+                  <small>{{ row.would_accept }} {{ roomCountLabels[row.mode]?.[0] || "passed" }} · {{ row.would_reject }} {{ roomCountLabels[row.mode]?.[1] || "failed" }}</small>
+                  <small>{{ row.skipped }} skipped · {{ row.failures }} errors</small>
+                </td>
+                <td>
+                  <strong v-if="row.last_result || row.last_ms != null">{{ [row.last_result, row.last_ms != null ? row.last_ms + " ms" : ""].filter(Boolean).join(" · ") }}</strong>
+                  <small v-else>No checks recorded</small>
+                  <small v-if="row.last_score != null || row.threshold != null">Score {{ score(row.last_score) }} · Cutoff {{ score(row.threshold) }}</small>
+                  <small v-if="row.arena_bytes">Memory arena {{ Math.round(row.arena_bytes / 1024) }} KiB</small>
+                </td>
               </tr>
             </tbody>
           </table>
-        </div>
-        <p v-else class="tm-wake-model-note">Waiting for a satellite to report on-device verification.</p>
-      </article>
+          <p v-else>Waiting for a satellite to report on-device verification.</p>
+        </section>
 
-      <article class="tm-form-card tm-wake-verifier-card">
-        <header><div><h3>STT wake verification</h3><p>Observe records the result. On blocks transcript mismatches.</p></div><span class="tm-speech-status-chip">{{ fields.wake_verifier_stt_engine?.value || "STT" }}</span></header>
-        <details class="tm-wake-results">
-          <summary><span><strong>STT tuning</strong><small>Match threshold, audio window, and wait time</small></span><b>⌄</b></summary>
-          <div class="tm-wake-verifier-options">
-            <section v-for="field in advancedFields" :key="field.key" class="tm-wake-verifier-threshold">
-              <header><div><strong>{{ field.label }}</strong></div><output>{{ field.format === "percent" ? Math.round(Number(values[field.key]) * 100) + "%" : values[field.key] + " ms" }}</output></header>
-              <input type="range" :min="field.min" :max="field.max" :step="field.step" :value="values[field.key]" :disabled="busy" :aria-label="field.label" @input="setAdvanced(field.key, ($event.target as HTMLInputElement).valueAsNumber)" />
-              <footer><small>{{ field.description }}</small><button class="tv-button" type="button" :disabled="busy || values[field.key] === field.default" @click="setAdvanced(field.key, field.default)">Reset</button></footer>
-            </section>
-            <div class="tm-inline-actions"><button class="tv-button" type="button" :disabled="busy || !advancedDirty" @click="saveAdvanced">Save STT tuning</button></div>
+        <section class="tm-verifier-result-group" aria-labelledby="verifier-stt">
+          <div class="tm-verifier-heading">
+            <div><h4 id="verifier-stt">STT</h4><p>Observe records the result without blocking the wake.</p></div>
+            <small class="tm-verifier-engine">Configured engine <strong>{{ sttEngineLabel(fields.wake_verifier_stt_engine?.value || "Unavailable") }}</strong></small>
           </div>
-        </details>
-        <div class="tm-wake-verifier-summary"><div><span>Current results</span><strong>{{ fields.wake_verifier_summary?.value || "No checks recorded yet" }}</strong></div></div>
-        <details v-if="Array.isArray(verifierResults.rows)" class="tm-wake-results">
-          <summary><span><strong>STT results by satellite</strong></span><b>⌄</b></summary>
-          <div class="tm-table-wrap"><table aria-label="STT verification results"><thead><tr><th v-for="column in verifierResults.columns || []" :key="column.key">{{ column.label || column.key }}</th></tr></thead><tbody>
-            <tr v-for="(row, index) in verifierResults.rows" :key="index"><td v-for="column in verifierResults.columns || []" :key="column.key">{{ row[column.key] ?? "—" }}</td></tr>
-            <tr v-if="!verifierResults.rows.length"><td :colspan="Math.max(1, (verifierResults.columns || []).length)">No STT checks recorded yet.</td></tr>
-          </tbody></table></div>
-        </details>
-        <div class="tm-inline-actions tm-secondary-row"><button class="tv-button danger" type="button" :disabled="busy" @click="resetStats">Reset STT statistics</button></div>
+          <table v-if="sttRows.length" class="tm-verifier-table" aria-label="STT wake verification results">
+            <thead><tr><th scope="col">Satellite</th><th scope="col">Checks</th><th scope="col">Last check</th></tr></thead>
+            <tbody>
+              <tr v-for="(row, index) in sttRows" :key="row.selector || index">
+                <th scope="row"><strong>{{ row.satellite }}</strong><small :class="{ 'is-active': ['Observe', 'Enforcing'].includes(row.displayStatus) }">{{ row.displayStatus }}</small></th>
+                <td>
+                  <strong>{{ row.checks }} checks</strong>
+                  <small v-if="row.checks">{{ sttMatches(row) }} matched · {{ row.rejected }} mismatched</small>
+                  <small v-if="row.fail_open">{{ row.fail_open }} continued without a result</small>
+                </td>
+                <td>
+                  <template v-if="row.last_result && row.last_result !== '—'">
+                    <strong>{{ sttDecision(row.last_result) }}{{ row.stt_ms !== "—" ? " · " + row.stt_ms : "" }}</strong>
+                    <small v-if="row.transcript !== '—' || row.score !== '—'">{{ [row.transcript !== "—" ? "“" + row.transcript + "”" : "", row.score !== "—" ? row.score : ""].filter(Boolean).join(" · ") }}</small>
+                    <small v-if="row.stt_engine && row.stt_engine !== '—'">{{ sttEngineLabel(row.stt_engine) }}</small>
+                  </template>
+                  <small v-else>No checks recorded</small>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else>No STT checks recorded yet.</p>
+          <footer class="tm-verifier-heading tm-verifier-result-footer">
+            <small>{{ sttTotals.checks }} total checks · {{ sttTotals.matched }} matched · {{ sttTotals.mismatches }} mismatched · {{ sttTotals.unavailable }} without a result</small>
+            <button class="tv-button tm-verifier-quiet" type="button" :disabled="busy" @click="resetStats">Reset STT statistics</button>
+          </footer>
+        </section>
       </article>
     </template>
   </section>

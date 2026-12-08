@@ -10,6 +10,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tater.runtime.redis import EncryptedRedisPipelineProxy  # noqa: E402
 from tater_voice import home, native_live_settings, settings  # noqa: E402
 
 
@@ -154,8 +155,11 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
         self.assertLess(navigation.index('id: "wake-verifier"'), navigation.index('id: "listening"'))
         self.assertIn("voice_wake_verifier_mode_save", verifier)
         self.assertIn("settings by satellite", verifier)
-        self.assertLess(verifier.index("<h3>On-device wake verification</h3>"),
-                        verifier.index("<h3>STT wake verification</h3>"))
+        self.assertNotIn("<details", verifier)
+        self.assertLess(verifier.index("STT tuning</h3>"),
+                        verifier.index("<h3>Verification results</h3>"))
+        self.assertLess(verifier.index('aria-label="On-device wake verification results"'),
+                        verifier.index('aria-label="STT wake verification results"'))
 
     def test_verifier_overrides_are_independent_and_all_applies_to_offline_devices(self) -> None:
         native = native_live_settings
@@ -169,9 +173,11 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
         store.hset.side_effect = lambda key, mapping: rows.setdefault(key, {}).update(mapping)
         store.hdel.side_effect = lambda key, field: rows.get(key, {}).pop(field, None)
         store.scan_iter.return_value = [kitchen, den]
-        store.pipeline = mock.MagicMock()
-        store.pipeline.return_value.__enter__.return_value = store
-        with mock.patch.object(native, "redis_client", store):
+        store.pipeline.return_value = EncryptedRedisPipelineProxy(store, decode_responses=True)
+        with (
+            mock.patch.object(native, "redis_client", store),
+            mock.patch.object(EncryptedRedisPipelineProxy, "_should_encrypt", return_value=False),
+        ):
             self.assertTrue(native.settings_snapshot()["room_verifier_enabled"])
             native.save_wake_verifier_mode("room", "off", selector="native:kitchen")
             native.save_wake_verifier_mode("stt", "enforce", selector="native:kitchen")
@@ -186,11 +192,15 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
             self.assertEqual(native.wake_verifier_mode_for("native:kitchen"), "enforce")
             native.save_wake_verifier_mode("stt", "inherit", selector="native:kitchen")
             self.assertEqual(native.wake_verifier_mode_for("native:kitchen"), "off")
+            native.save_wake_verifier_mode("stt", "off", selector="native:den")
+            native.save_wake_verifier_mode("room", "off", selector="native:den")
             with mock.patch("tater_voice.voice_pipeline._invalidate_voice_config_cache") as invalidate:
-                native.save_wake_verifier_mode("stt", "observe")
+                native.save_wake_verifier_mode("stt", "enforce")
             invalidate.assert_called_once()
-            self.assertEqual(native.wake_verifier_mode_for("native:kitchen"), "observe")
-            self.assertTrue(native.settings_snapshot("native:kitchen")["room_verifier_enabled"])
+            self.assertEqual(native.wake_verifier_mode_for("native:kitchen"), "enforce")
+            self.assertEqual(native.wake_verifier_mode_for("native:den"), "enforce")
+            self.assertEqual(native.wake_verifier_overrides("native:den"), {"room": "off", "stt": "inherit"})
+            self.assertEqual(store.execute.call_count, 2)
 
     def test_faster_whisper_card_visibility_follows_selected_stt_backend(self) -> None:
         speech = (REPO_ROOT / "frontend" / "src" / "settings" / "components" / "models" / "ListeningModels.vue").read_text(encoding="utf-8")
@@ -388,6 +398,7 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
             "faster_whisper",
         )
         rows = card["sections"][1]["fields"][0]["rows"]
+        self.assertEqual(rows[0]["selector"], "native:test-sat")
         self.assertEqual(rows[0]["satellite"], "Test Satellite")
         self.assertEqual(rows[0]["accepted"], 1)
         self.assertEqual(rows[0]["rejected"], 2)

@@ -21984,28 +21984,43 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 ], iP = { value: "inherit" }, aP = ["value"], oP = { key: 1 }, sP = {
 	key: 1,
 	class: "tm-wake-model-note"
-}, cP = { class: "tm-form-card tm-wake-verifier-card" }, lP = {
+}, cP = {
 	key: 0,
-	class: "tm-table-wrap"
-}, uP = { "aria-label": "On-device wake verification results" }, dP = {
-	key: 1,
-	class: "tm-wake-model-note"
-}, fP = { class: "tm-form-card tm-wake-verifier-card" }, pP = { class: "tm-speech-status-chip" }, mP = { class: "tm-wake-results" }, hP = { class: "tm-wake-verifier-options" }, gP = [
+	class: "tm-form-card tm-wake-verifier-card tm-verifier-tuning"
+}, lP = { class: "tm-verifier-heading" }, uP = ["disabled"], dP = { class: "tm-verifier-sliders" }, fP = ["for"], pP = ["for"], mP = [
+	"id",
 	"min",
 	"max",
 	"step",
 	"value",
 	"disabled",
-	"aria-label",
+	"aria-describedby",
+	"aria-valuetext",
 	"onInput"
-], _P = ["disabled", "onClick"], vP = { class: "tm-inline-actions" }, yP = ["disabled"], bP = { class: "tm-wake-verifier-summary" }, xP = {
+], hP = ["id"], gP = [
+	"aria-label",
+	"disabled",
+	"onClick"
+], _P = { class: "tm-form-card tm-wake-verifier-card tm-verifier-results" }, vP = {
+	class: "tm-verifier-result-group",
+	"aria-labelledby": "verifier-on-device"
+}, yP = {
 	key: 0,
-	class: "tm-wake-results"
-}, SP = { class: "tm-table-wrap" }, CP = { "aria-label": "STT verification results" }, wP = { key: 0 }, TP = ["colspan"], EP = { class: "tm-inline-actions tm-secondary-row" }, DP = ["disabled"], OP = /* @__PURE__ */ Sr({
+	class: "tm-verifier-table",
+	"aria-label": "On-device wake verification results"
+}, bP = { scope: "row" }, xP = { key: 0 }, SP = { key: 1 }, CP = { key: 2 }, wP = { key: 3 }, TP = { key: 1 }, EP = {
+	class: "tm-verifier-result-group",
+	"aria-labelledby": "verifier-stt"
+}, DP = { class: "tm-verifier-heading" }, OP = { class: "tm-verifier-engine" }, kP = {
+	key: 0,
+	class: "tm-verifier-table",
+	"aria-label": "STT wake verification results"
+}, AP = { scope: "row" }, jP = { key: 0 }, MP = { key: 1 }, NP = { key: 0 }, PP = { key: 1 }, FP = { key: 1 }, IP = { key: 1 }, LP = { class: "tm-verifier-heading tm-verifier-result-footer" }, RP = ["disabled"], zP = /* @__PURE__ */ Sr({
 	__name: "WakeVerifierSettings",
 	props: {
 		runtimeEndpoint: {},
-		actionEndpoint: {}
+		actionEndpoint: {},
+		sttEngineOptions: {}
 	},
 	emits: ["notify"],
 	setup(e, { emit: t }) {
@@ -22027,27 +22042,58 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 			set: (e) => {
 				l.value = e;
 			}
-		}), m = Q(() => f.value.devices || []), h = Q(() => i.value?.room_verifier || []), g = Q(() => {
-			let e = new Set(h.value.map((e) => e.mode).filter((e) => e !== "off"));
-			return e.has("observe") ? e.size === 1 ? ["Would accept", "Would reject"] : ["Passed", "Failed"] : ["Accepted", "Rejected"];
-		}), _ = Q(() => Object.fromEntries((i.value?.sections || []).flatMap((e) => (e.fields || []).map((e) => [e.key, e])))), v = Q(() => [
-			"VOICE_WAKE_VERIFIER_THRESHOLD",
-			"wake_verifier_window_ms",
-			"wake_verifier_timeout_ms"
-		].map((e) => _.value[e]).filter(Boolean)), y = Q(() => _.value.wake_verifier_results || {});
-		function b(e) {
-			if (i.value = e, !s.value) for (let e of v.value) c[e.key] = Number(e.value ?? e.default);
+		}), m = Q(() => f.value.devices || []), h = Q(() => new Map(m.value.map((e) => [e.selector, e]))), g = Q(() => i.value?.room_verifier || []), _ = {
+			enforce: ["accepted", "rejected"],
+			observe: ["would accept", "would reject"]
+		}, v = Q(() => Object.fromEntries((i.value?.sections || []).flatMap((e) => (e.fields || []).map((e) => [e.key, e])))), y = [
+			{
+				key: "VOICE_WAKE_VERIFIER_THRESHOLD",
+				label: "Match threshold",
+				help: "Minimum similarity to the wake phrase."
+			},
+			{
+				key: "wake_verifier_window_ms",
+				label: "Audio window",
+				help: "Amount of pre-wake audio sent to STT."
+			},
+			{
+				key: "wake_verifier_timeout_ms",
+				label: "Wake-check wait",
+				help: "Maximum wait. Listening continues if time runs out."
+			}
+		], b = Q(() => y.flatMap((e) => {
+			let t = v.value[e.key];
+			return t ? [{
+				...t,
+				...e
+			}] : [];
+		})), x = Q(() => (v.value.wake_verifier_results?.rows || []).map((e) => ({
+			...e,
+			displayStatus: M(e)
+		}))), S = Q(() => x.value.reduce((e, t) => ({
+			checks: e.checks + t.checks,
+			matched: e.matched + N(t),
+			mismatches: e.mismatches + t.rejected,
+			unavailable: e.unavailable + t.fail_open
+		}), {
+			checks: 0,
+			matched: 0,
+			mismatches: 0,
+			unavailable: 0
+		}));
+		function C(e) {
+			if (i.value = e, !s.value) for (let e of b.value) c[e.key] = Number(e.value ?? e.default);
 		}
-		async function x() {
+		async function w() {
 			let e = ++u;
 			try {
 				let t = await Xs(n.runtimeEndpoint + "?panel=satellites"), r = ((t.payload || t).ui?.item_forms || []).find((e) => e.group === "wake_verifier");
-				e === u && r && b(r);
+				e === u && r && C(r);
 			} catch (t) {
 				e === u && !i.value && (o.value = t instanceof Error ? t.message : "Wake Verifier settings could not be loaded.");
 			}
 		}
-		async function S(e, t = {}, i = !1) {
+		async function T(e, t = {}, i = !1) {
 			if (!a.value) {
 				a.value = !0, ++u, o.value = "";
 				try {
@@ -22055,7 +22101,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						action: e,
 						payload: t
 					});
-					i && (s.value = !1), a.wake_verifier ? b(a.wake_verifier) : await x(), r("notify", String(a.message || "Wake verifier settings saved."), "success");
+					i && (s.value = !1), a.wake_verifier ? C(a.wake_verifier) : await w(), r("notify", String(a.message || "Wake verifier settings saved."), "success");
 				} catch (e) {
 					o.value = e instanceof Error ? e.message : "Wake Verifier settings could not be saved.";
 				} finally {
@@ -22063,35 +22109,58 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				}
 			}
 		}
-		function C(e, t, n = "") {
-			return e === "stt" && !n && (l.value = null), S("voice_wake_verifier_mode_save", {
+		function E(e, t, n = "") {
+			return e === "stt" && !n && (l.value = null), T("voice_wake_verifier_mode_save", {
 				kind: e,
 				mode: t,
 				selector: n
 			});
 		}
-		function w(e, t, n) {
+		function D(e, t, n) {
 			let r = e.target, i = r.value;
-			r.value = String(t[n]), C(n, i, String(t.selector));
+			r.value = String(t[n]), E(n, i, String(t.selector));
 		}
-		function T(e, t) {
+		function O(e, t) {
 			c[e] = t, s.value = !0;
 		}
-		function E() {
-			return S(String(i.value?.save_action || "voice_wake_verifier_save"), { values: { ...c } }, !0);
+		function k() {
+			return T(String(i.value?.save_action || "voice_wake_verifier_save"), { values: { ...c } }, !0);
 		}
-		function D() {
-			window.confirm(String(i.value?.reset_confirm || "Reset STT wake-verification statistics?")) && S(String(i.value?.reset_action || "voice_wake_verifier_stats_reset"));
+		function A() {
+			window.confirm(String(i.value?.reset_confirm || "Reset STT wake-verification statistics?")) && T(String(i.value?.reset_action || "voice_wake_verifier_stats_reset"));
 		}
-		function O(e) {
+		function j(e) {
 			return d.find((t) => t.value === e)?.label || "Off";
 		}
+		function M(e) {
+			let t = h.value.get(e.selector);
+			if (e.status !== "Ready" && !(e.status === "No verifier firmware" && t?.stt_supported)) return e.status;
+			let n = t?.stt === "inherit" || !t ? f.value.stt : t.stt;
+			return n === "enforce" ? "Enforcing" : j(n);
+		}
+		function N(e) {
+			return Math.max(0, e.accepted - e.fail_open);
+		}
+		function P(e) {
+			return e === "Accepted" ? "Matched" : e === "Rejected" ? "Mismatch" : e === "Fail-open" ? "STT unavailable" : e;
+		}
+		function F(e) {
+			let t = e.split(" (", 1)[0], r = n.sttEngineOptions.find((e) => e.value === t)?.label;
+			return r ? r + e.slice(t.length) : e;
+		}
+		function I(e) {
+			let t = Number(c[e.key]);
+			return e.format === "percent" ? Math.round(t * 100) + "%" : t.toLocaleString() + " ms";
+		}
+		function L(e) {
+			return typeof e == "number" ? e.toFixed(3) : "—";
+		}
 		return Hr(() => {
-			x();
+			w();
 		}), Gr(() => {
 			++u;
 		}), pM(() => n.runtimeEndpoint, () => {
-			a.value || x();
+			a.value || w();
 		}, 12e3), (e, t) => (K(), q("section", LN, [
 			o.value ? (K(), q("div", RN, B(o.value), 1)) : Z("", !0),
 			!i.value && !o.value ? (K(), q("div", zN, "Loading Wake Verifier settings…")) : Z("", !0),
@@ -22105,12 +22174,12 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							class: "tv-button",
 							type: "button",
 							disabled: a.value,
-							onClick: t[0] ||= (e) => C("room", "on")
+							onClick: t[0] ||= (e) => E("room", "on")
 						}, "Turn on for all", 8, UN), J("button", {
 							class: "tv-button",
 							type: "button",
 							disabled: a.value,
-							onClick: t[1] ||= (e) => C("room", "off")
+							onClick: t[1] ||= (e) => E("room", "off")
 						}, "Turn off for all", 8, WN)])
 					]), J("div", null, [J("label", GN, [t[5] ||= J("span", { class: "tm-field-label" }, "STT verification for all satellites", -1), U(J("select", {
 						"onUpdate:modelValue": t[2] ||= (e) => p.value = e,
@@ -22122,7 +22191,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						class: "tv-button",
 						type: "button",
 						disabled: a.value,
-						onClick: t[3] ||= (e) => C("stt", p.value)
+						onClick: t[3] ||= (e) => E("stt", p.value)
 					}, "Apply STT mode to all", 8, YN)])])]),
 					t[10] ||= J("p", { class: "tm-wake-model-note" }, "Applying a mode to all clears individual overrides for that verifier.", -1),
 					m.value.length ? (K(), q("div", XN, [J("table", ZN, [t[8] ||= J("thead", null, [J("tr", null, [
@@ -22136,7 +22205,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							value: e.room,
 							disabled: a.value,
 							"aria-label": e.satellite + " on-device wake verification",
-							onChange: (t) => w(t, e, "room")
+							onChange: (t) => D(t, e, "room")
 						}, [
 							J("option", tP, "Use default (" + B(f.value.room === "off" ? "Off" : "On") + ")", 1),
 							t[6] ||= J("option", { value: "on" }, "On", -1),
@@ -22147,112 +22216,131 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							value: e.stt,
 							disabled: a.value,
 							"aria-label": e.satellite + " STT wake verification",
-							onChange: (t) => w(t, e, "stt")
-						}, [J("option", iP, "Use default (" + B(O(f.value.stt)) + ")", 1), (K(), q(G, null, W(d, (e) => J("option", {
+							onChange: (t) => D(t, e, "stt")
+						}, [J("option", iP, "Use default (" + B(j(f.value.stt)) + ")", 1), (K(), q(G, null, W(d, (e) => J("option", {
 							key: e.value,
 							value: e.value
 						}, B(e.label), 9, aP)), 64))], 40, rP)) : (K(), q("span", oP, "Unavailable"))])
 					]))), 128))])])])) : (K(), q("p", sP, "Pair a satellite to set its verifier modes."))
 				]),
-				J("article", cP, [t[19] ||= J("header", null, [J("div", null, [J("h3", null, "On-device wake verification"), J("p", null, "Counts reset when a satellite restarts.")])], -1), h.value.length ? (K(), q("div", lP, [J("table", uP, [J("thead", null, [J("tr", null, [
-					t[11] ||= J("th", null, "Satellite", -1),
-					t[12] ||= J("th", null, "Status", -1),
-					t[13] ||= J("th", null, "Checks", -1),
-					J("th", null, B(g.value[0]), 1),
-					J("th", null, B(g.value[1]), 1),
-					t[14] ||= J("th", null, "Skipped / errors", -1),
-					t[15] ||= J("th", null, "Last decision", -1),
-					t[16] ||= J("th", null, "Score / cutoff", -1),
-					t[17] ||= J("th", null, "Time", -1),
-					t[18] ||= J("th", null, "Arena", -1)
-				])]), J("tbody", null, [(K(!0), q(G, null, W(h.value, (e) => (K(), q("tr", { key: String(e.selector) }, [
-					J("td", null, B(e.satellite), 1),
-					J("td", null, B(e.status), 1),
-					J("td", null, B(e.observed), 1),
-					J("td", null, B(e.would_accept), 1),
-					J("td", null, B(e.would_reject), 1),
-					J("td", null, B(e.skipped) + " / " + B(e.failures), 1),
-					J("td", null, B(e.last_result ?? "—"), 1),
-					J("td", null, B(typeof e.last_score == "number" ? e.last_score.toFixed(3) : "—") + " / " + B(typeof e.threshold == "number" ? e.threshold.toFixed(3) : "—"), 1),
-					J("td", null, B(typeof e.last_ms == "number" ? `${e.last_ms} ms` : "—"), 1),
-					J("td", null, B(e.arena_bytes ? `${Math.round(Number(e.arena_bytes) / 1024)} KiB` : "—"), 1)
-				]))), 128))])])])) : (K(), q("p", dP, "Waiting for a satellite to report on-device verification."))]),
-				J("article", fP, [
-					J("header", null, [t[20] ||= J("div", null, [J("h3", null, "STT wake verification"), J("p", null, "Observe records the result. On blocks transcript mismatches.")], -1), J("span", pP, B(_.value.wake_verifier_stt_engine?.value || "STT"), 1)]),
-					J("details", mP, [t[21] ||= J("summary", null, [J("span", null, [J("strong", null, "STT tuning"), J("small", null, "Match threshold, audio window, and wait time")]), J("b", null, "⌄")], -1), J("div", hP, [(K(!0), q(G, null, W(v.value, (e) => (K(), q("section", {
-						key: e.key,
-						class: "tm-wake-verifier-threshold"
-					}, [
-						J("header", null, [J("div", null, [J("strong", null, B(e.label), 1)]), J("output", null, B(e.format === "percent" ? Math.round(Number(c[e.key]) * 100) + "%" : c[e.key] + " ms"), 1)]),
-						J("input", {
-							type: "range",
-							min: e.min,
-							max: e.max,
-							step: e.step,
-							value: c[e.key],
-							disabled: a.value,
-							"aria-label": e.label,
-							onInput: (t) => T(e.key, t.target.valueAsNumber)
-						}, null, 40, gP),
-						J("footer", null, [J("small", null, B(e.description), 1), J("button", {
-							class: "tv-button",
-							type: "button",
-							disabled: a.value || c[e.key] === e.default,
-							onClick: (t) => T(e.key, e.default)
-						}, "Reset", 8, _P)])
-					]))), 128)), J("div", vP, [J("button", {
-						class: "tv-button",
-						type: "button",
-						disabled: a.value || !s.value,
-						onClick: E
-					}, "Save STT tuning", 8, yP)])])]),
-					J("div", bP, [J("div", null, [t[22] ||= J("span", null, "Current results", -1), J("strong", null, B(_.value.wake_verifier_summary?.value || "No checks recorded yet"), 1)])]),
-					Array.isArray(y.value.rows) ? (K(), q("details", xP, [t[23] ||= J("summary", null, [J("span", null, [J("strong", null, "STT results by satellite")]), J("b", null, "⌄")], -1), J("div", SP, [J("table", CP, [J("thead", null, [J("tr", null, [(K(!0), q(G, null, W(y.value.columns || [], (e) => (K(), q("th", { key: e.key }, B(e.label || e.key), 1))), 128))])]), J("tbody", null, [(K(!0), q(G, null, W(y.value.rows, (e, t) => (K(), q("tr", { key: t }, [(K(!0), q(G, null, W(y.value.columns || [], (t) => (K(), q("td", { key: t.key }, B(e[t.key] ?? "—"), 1))), 128))]))), 128)), y.value.rows.length ? Z("", !0) : (K(), q("tr", wP, [J("td", { colspan: Math.max(1, (y.value.columns || []).length) }, "No STT checks recorded yet.", 8, TP)]))])])])])) : Z("", !0),
-					J("div", EP, [J("button", {
-						class: "tv-button danger",
-						type: "button",
+				b.value.length ? (K(), q("article", cP, [J("header", lP, [t[11] ||= J("div", null, [J("h3", null, "STT tuning"), J("p", null, "Applies to satellites using STT verification.")], -1), J("button", {
+					class: "tv-button primary",
+					type: "button",
+					disabled: a.value || !s.value,
+					onClick: k
+				}, "Save STT tuning", 8, uP)]), J("div", dP, [(K(!0), q(G, null, W(b.value, (e) => (K(), q("section", {
+					key: e.key,
+					class: "tm-verifier-slider"
+				}, [
+					J("header", null, [J("label", { for: "verifier-" + e.key }, B(e.label), 9, fP), J("output", { for: "verifier-" + e.key }, B(I(e)), 9, pP)]),
+					J("input", {
+						id: "verifier-" + e.key,
+						type: "range",
+						min: e.min,
+						max: e.max,
+						step: e.step,
+						value: c[e.key],
 						disabled: a.value,
-						onClick: D
-					}, "Reset STT statistics", 8, DP)])
+						"aria-describedby": "verifier-help-" + e.key,
+						"aria-valuetext": I(e),
+						onInput: (t) => O(e.key, t.target.valueAsNumber)
+					}, null, 40, mP),
+					J("footer", null, [J("small", { id: "verifier-help-" + e.key }, B(e.help), 9, hP), J("button", {
+						class: "tv-button tm-verifier-quiet",
+						type: "button",
+						"aria-label": "Reset " + e.label.toLowerCase(),
+						disabled: a.value || c[e.key] === e.default,
+						onClick: (t) => O(e.key, e.default)
+					}, "Reset", 8, gP)])
+				]))), 128))])])) : Z("", !0),
+				J("article", _P, [
+					t[18] ||= J("h3", null, "Verification results", -1),
+					J("section", vP, [
+						t[13] ||= J("h4", { id: "verifier-on-device" }, "On-device", -1),
+						t[14] ||= J("p", null, "Counts reset when a satellite restarts.", -1),
+						g.value.length ? (K(), q("table", yP, [t[12] ||= J("thead", null, [J("tr", null, [
+							J("th", { scope: "col" }, "Satellite"),
+							J("th", { scope: "col" }, "Checks"),
+							J("th", { scope: "col" }, "Last check")
+						])], -1), J("tbody", null, [(K(!0), q(G, null, W(g.value, (e) => (K(), q("tr", { key: String(e.selector) }, [
+							J("th", bP, [J("strong", null, B(e.satellite), 1), J("small", { class: z({ "is-active": ["Enforcing", "Observe"].includes(e.status) }) }, B(e.status), 3)]),
+							J("td", null, [
+								J("strong", null, B(e.observed) + " checks", 1),
+								J("small", null, B(e.would_accept) + " " + B(_[e.mode]?.[0] || "passed") + " · " + B(e.would_reject) + " " + B(_[e.mode]?.[1] || "failed"), 1),
+								J("small", null, B(e.skipped) + " skipped · " + B(e.failures) + " errors", 1)
+							]),
+							J("td", null, [
+								e.last_result || e.last_ms != null ? (K(), q("strong", xP, B([e.last_result, e.last_ms == null ? "" : e.last_ms + " ms"].filter(Boolean).join(" · ")), 1)) : (K(), q("small", SP, "No checks recorded")),
+								e.last_score != null || e.threshold != null ? (K(), q("small", CP, "Score " + B(L(e.last_score)) + " · Cutoff " + B(L(e.threshold)), 1)) : Z("", !0),
+								e.arena_bytes ? (K(), q("small", wP, "Memory arena " + B(Math.round(e.arena_bytes / 1024)) + " KiB", 1)) : Z("", !0)
+							])
+						]))), 128))])])) : (K(), q("p", TP, "Waiting for a satellite to report on-device verification."))
+					]),
+					J("section", EP, [
+						J("div", DP, [t[16] ||= J("div", null, [J("h4", { id: "verifier-stt" }, "STT"), J("p", null, "Observe records the result without blocking the wake.")], -1), J("small", OP, [t[15] ||= X("Configured engine ", -1), J("strong", null, B(F(v.value.wake_verifier_stt_engine?.value || "Unavailable")), 1)])]),
+						x.value.length ? (K(), q("table", kP, [t[17] ||= J("thead", null, [J("tr", null, [
+							J("th", { scope: "col" }, "Satellite"),
+							J("th", { scope: "col" }, "Checks"),
+							J("th", { scope: "col" }, "Last check")
+						])], -1), J("tbody", null, [(K(!0), q(G, null, W(x.value, (e, t) => (K(), q("tr", { key: e.selector || t }, [
+							J("th", AP, [J("strong", null, B(e.satellite), 1), J("small", { class: z({ "is-active": ["Observe", "Enforcing"].includes(e.displayStatus) }) }, B(e.displayStatus), 3)]),
+							J("td", null, [
+								J("strong", null, B(e.checks) + " checks", 1),
+								e.checks ? (K(), q("small", jP, B(N(e)) + " matched · " + B(e.rejected) + " mismatched", 1)) : Z("", !0),
+								e.fail_open ? (K(), q("small", MP, B(e.fail_open) + " continued without a result", 1)) : Z("", !0)
+							]),
+							J("td", null, [e.last_result && e.last_result !== "—" ? (K(), q(G, { key: 0 }, [
+								J("strong", null, B(P(e.last_result)) + B(e.stt_ms === "—" ? "" : " · " + e.stt_ms), 1),
+								e.transcript !== "—" || e.score !== "—" ? (K(), q("small", NP, B([e.transcript === "—" ? "" : "“" + e.transcript + "”", e.score === "—" ? "" : e.score].filter(Boolean).join(" · ")), 1)) : Z("", !0),
+								e.stt_engine && e.stt_engine !== "—" ? (K(), q("small", PP, B(F(e.stt_engine)), 1)) : Z("", !0)
+							], 64)) : (K(), q("small", FP, "No checks recorded"))])
+						]))), 128))])])) : (K(), q("p", IP, "No STT checks recorded yet.")),
+						J("footer", LP, [J("small", null, B(S.value.checks) + " total checks · " + B(S.value.matched) + " matched · " + B(S.value.mismatches) + " mismatched · " + B(S.value.unavailable) + " without a result", 1), J("button", {
+							class: "tv-button tm-verifier-quiet",
+							type: "button",
+							disabled: a.value,
+							onClick: A
+						}, "Reset STT statistics", 8, RP)])
+					])
 				])
 			], 64)) : Z("", !0)
 		]));
 	}
-}), kP = { class: "tset-resource tmodels-resource tm-native-models" }, AP = {
+}), BP = { class: "tset-resource tmodels-resource tm-native-models" }, VP = {
 	key: 0,
 	class: "tv-tabs tmodels-tabs",
 	"aria-label": "Model settings sections"
-}, jP = ["onClick"], MP = {
+}, HP = ["onClick"], UP = {
 	key: 1,
 	class: "tmodels-context"
-}, NP = {
+}, WP = {
 	key: 2,
 	class: "tv-notice error",
 	"aria-live": "polite"
-}, PP = {
+}, GP = {
 	key: 3,
 	class: "tv-notice",
 	"aria-live": "polite"
-}, FP = {
+}, KP = {
 	key: 11,
 	class: "tm-stack"
-}, IP = {
+}, qP = {
 	key: 15,
 	class: "tset-save-bar tmodels-save-bar"
-}, LP = ["disabled"], RP = {
+}, JP = ["disabled"], YP = {
 	class: "tv-modal tm-pocket-setup",
 	role: "dialog",
 	"aria-modal": "true",
 	"aria-labelledby": "tm-pocket-setup-title"
-}, zP = {
+}, XP = {
 	key: 0,
 	class: "tv-notice",
 	role: "status"
-}, BP = {
+}, ZP = {
 	key: 1,
 	class: "tv-notice error",
 	role: "alert"
-}, VP = { "aria-hidden": "true" }, HP = { class: "tm-pocket-setup-steps" }, UP = { class: "tm-pocket-setup-actions" }, WP = ["disabled"], GP = ["disabled"], KP = /* @__PURE__ */ Sr({
+}, QP = { "aria-hidden": "true" }, $P = { class: "tm-pocket-setup-steps" }, eF = { class: "tm-pocket-setup-actions" }, tF = ["disabled"], nF = ["disabled"], rF = /* @__PURE__ */ Sr({
 	__name: "ModelsSettings",
 	props: {
 		settings: {},
@@ -22719,16 +22807,16 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 			}, 5e3);
 		}), Gr(() => {
 			O !== null && window.clearInterval(O), Se();
-		}), t({ hasUnsavedChanges: () => Object.values(l).some(Boolean) }), (t, n) => (K(), q("section", kP, [
-			e.embedded ? Z("", !0) : (K(), q("nav", AP, [(K(), q(G, null, W(a, (e) => J("button", {
+		}), t({ hasUnsavedChanges: () => Object.values(l).some(Boolean) }), (t, n) => (K(), q("section", BP, [
+			e.embedded ? Z("", !0) : (K(), q("nav", VP, [(K(), q(G, null, W(a, (e) => J("button", {
 				key: e.id,
 				type: "button",
 				class: z({ active: s.value === e.id }),
 				onClick: (t) => ne(e.id)
-			}, B(e.label), 11, jP)), 64))])),
-			e.embedded ? Z("", !0) : (K(), q("header", MP, [J("strong", null, B(A.value.label), 1), J("span", null, B(A.value.short), 1)])),
-			d.value ? (K(), q("div", NP, B(d.value), 1)) : Z("", !0),
-			f.value ? (K(), q("div", PP, B(f.value), 1)) : Z("", !0),
+			}, B(e.label), 11, HP)), 64))])),
+			e.embedded ? Z("", !0) : (K(), q("header", UP, [J("strong", null, B(A.value.label), 1), J("span", null, B(A.value.short), 1)])),
+			d.value ? (K(), q("div", WP, B(d.value), 1)) : Z("", !0),
+			f.value ? (K(), q("div", GP, B(f.value), 1)) : Z("", !0),
 			s.value === "huggingface" ? (K(), Aa(XS, {
 				key: 4,
 				"local-models": j.value,
@@ -22790,18 +22878,23 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				"action-endpoint": e.endpoints.modelsVoiceAction,
 				onDirty: ee,
 				onNotify: n[2] ||= (e, t) => i("notify", e, t)
-			}, null, 8, ["runtime-endpoint", "action-endpoint"])) : s.value === "wake-verifier" ? (K(), Aa(OP, {
+			}, null, 8, ["runtime-endpoint", "action-endpoint"])) : s.value === "wake-verifier" ? (K(), Aa(zP, {
 				key: 9,
 				"runtime-endpoint": e.endpoints.modelsVoiceRuntime,
 				"action-endpoint": e.endpoints.modelsVoiceAction,
+				"stt-engine-options": c.speech_ui?.stt_backend_options || [],
 				onNotify: n[3] ||= (e, t) => i("notify", e, t)
-			}, null, 8, ["runtime-endpoint", "action-endpoint"])) : s.value === "vision" ? (K(), Aa(jA, {
+			}, null, 8, [
+				"runtime-endpoint",
+				"action-endpoint",
+				"stt-engine-options"
+			])) : s.value === "vision" ? (K(), Aa(jA, {
 				key: 10,
 				kind: "vision",
 				draft: c,
 				"local-models": j.value,
 				onDirty: ee
-			}, null, 8, ["draft", "local-models"])) : s.value === "audio-understanding" ? (K(), q("section", FP, [Y(jA, {
+			}, null, 8, ["draft", "local-models"])) : s.value === "audio-understanding" ? (K(), q("section", KP, [Y(jA, {
 				kind: "audio",
 				draft: c,
 				"local-models": j.value,
@@ -22841,12 +22934,12 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				"status",
 				"busy"
 			])) : Z("", !0),
-			M.value ? (K(), q("footer", IP, [J("div", null, [J("strong", null, B(l[s.value] ? "Unsaved changes" : `${A.value.label} settings are synchronized`), 1), J("span", null, B(M.value.note), 1)]), J("button", {
+			M.value ? (K(), q("footer", qP, [J("div", null, [J("strong", null, B(l[s.value] ? "Unsaved changes" : `${A.value.label} settings are synchronized`), 1), J("span", null, B(M.value.note), 1)]), J("button", {
 				class: "tv-button primary",
 				type: "button",
 				disabled: u.value,
 				onClick: ke
-			}, B(u.value ? "Applying…" : M.value.label), 9, LP)])) : Z("", !0),
+			}, B(u.value ? "Applying…" : M.value.label), 9, JP)])) : Z("", !0),
 			Y(nA, {
 				open: b.value,
 				snapshot: x.value,
@@ -22863,7 +22956,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				"backdrop-class": "tv-modal-backdrop tset-modal",
 				onClose: ge
 			}, {
-				default: In(() => [J("section", RP, [
+				default: In(() => [J("section", YP, [
 					J("header", { class: "tv-modal-header" }, [n[8] ||= J("div", null, [
 						J("span", { class: "tv-eyebrow" }, "Pocket TTS access check"),
 						J("h2", { id: "tm-pocket-setup-title" }, "Pocket TTS cannot download its voice-cloning model"),
@@ -22873,11 +22966,11 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						type: "button",
 						onClick: ge
 					}, "Close")]),
-					T.value ? (K(), q("div", zP, "Checking your Hugging Face setup…")) : E.value ? (K(), q("div", BP, B(E.value), 1)) : (K(), q("div", {
+					T.value ? (K(), q("div", XP, "Checking your Hugging Face setup…")) : E.value ? (K(), q("div", ZP, B(E.value), 1)) : (K(), q("div", {
 						key: 2,
 						class: z(["tm-pocket-setup-summary", { ready: D.value.ready }])
-					}, [J("i", VP, B(D.value.ready ? "✓" : "!"), 1), J("div", null, [J("strong", null, B(D.value.ready ? "Pocket TTS model access confirmed" : "Hugging Face setup needed"), 1), J("span", null, B(D.value.message || "Tater could not access the gated Pocket TTS weights."), 1)])], 2)),
-					J("ol", HP, [
+					}, [J("i", QP, B(D.value.ready ? "✓" : "!"), 1), J("div", null, [J("strong", null, B(D.value.ready ? "Pocket TTS model access confirmed" : "Hugging Face setup needed"), 1), J("span", null, B(D.value.message || "Tater could not access the gated Pocket TTS weights."), 1)])], 2)),
+					J("ol", $P, [
 						J("li", { class: z({ complete: D.value.installed && D.value.enabled }) }, [
 							n[9] ||= J("span", null, "1", -1),
 							n[10] ||= J("div", null, [J("strong", null, "Install and enable the Hugging Face integration"), J("p", null, "Open Integrations, install Hugging Face if needed, and make sure it is enabled.")], -1),
@@ -22902,13 +22995,13 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							J("b", null, B(D.value.weights_accessible ? "Access confirmed" : "Access blocked"), 1)
 						], 2)
 					]),
-					J("footer", UP, [J("span", null, B(P.value ? "Model access confirmed. Pocket TTS can load now." : "Fix the blocked item, then refresh the access check."), 1), J("div", null, [
+					J("footer", eF, [J("span", null, B(P.value ? "Model access confirmed. Pocket TTS can load now." : "Fix the blocked item, then refresh the access check."), 1), J("div", null, [
 						J("button", {
 							class: "tv-button",
 							type: "button",
 							disabled: T.value,
 							onClick: he
-						}, B(T.value ? "Checking model access…" : "Refresh access"), 9, WP),
+						}, B(T.value ? "Checking model access…" : "Refresh access"), 9, tF),
 						!D.value.installed || !D.value.enabled || !D.value.has_token ? (K(), q("button", {
 							key: 0,
 							class: "tv-button",
@@ -22920,77 +23013,77 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							type: "button",
 							disabled: !P.value,
 							onClick: ve
-						}, "Save & Load Pocket TTS", 8, GP)
+						}, "Save & Load Pocket TTS", 8, nF)
 					])])
 				])]),
 				_: 1
 			}, 8, ["open"])
 		]));
 	}
-}), qP = { class: "tset-resource tpeople" }, JP = { class: "tv-panel tpeople-overview" }, YP = { class: "tv-heading-actions" }, XP = ["disabled"], ZP = { class: "tv-metrics tpeople-metrics" }, QP = {
+}), iF = { class: "tset-resource tpeople" }, aF = { class: "tv-panel tpeople-overview" }, oF = { class: "tv-heading-actions" }, sF = ["disabled"], cF = { class: "tv-metrics tpeople-metrics" }, lF = {
 	class: "tv-tabs tpeople-tabs",
 	"aria-label": "People sections"
-}, $P = { class: "tv-panel tset-form-card" }, eF = { class: "tpeople-section-head" }, tF = { class: "people-create-panel" }, nF = { class: "people-create-body" }, rF = { class: "people-field" }, iF = ["onKeydown"], aF = ["disabled"], oF = {
+}, uF = { class: "tv-panel tset-form-card" }, dF = { class: "tpeople-section-head" }, fF = { class: "people-create-panel" }, pF = { class: "people-create-body" }, mF = { class: "people-field" }, hF = ["onKeydown"], gF = ["disabled"], _F = {
 	key: 0,
 	class: "people-directory-grid"
-}, sF = ["onClick", "onKeydown"], cF = ["src", "alt"], lF = { key: 1 }, uF = { class: "people-person-card-copy" }, dF = { class: "card-head people-person-card-head" }, fF = { class: "card-title" }, pF = { class: "people-person-badges" }, mF = {
+}, vF = ["onClick", "onKeydown"], yF = ["src", "alt"], bF = { key: 1 }, xF = { class: "people-person-card-copy" }, SF = { class: "card-head people-person-card-head" }, CF = { class: "card-title" }, wF = { class: "people-person-badges" }, TF = {
 	key: 0,
 	class: "people-badge admin"
-}, hF = { class: "people-person-stats" }, gF = { class: "people-person-card-footer" }, _F = ["onClick"], vF = {
+}, EF = { class: "people-person-stats" }, DF = { class: "people-person-card-footer" }, OF = ["onClick"], kF = {
 	key: 1,
 	class: "tv-empty"
-}, yF = {
+}, AF = {
 	key: 2,
 	class: "tv-panel tset-form-card"
-}, bF = {
+}, jF = {
 	key: 0,
 	class: "people-identity-list"
-}, xF = { class: "people-platform-mark" }, SF = { class: "people-identity-copy" }, CF = { class: "people-identity-title-row" }, wF = { class: "people-identity-actions" }, TF = ["onUpdate:modelValue"], EF = ["value"], DF = ["disabled", "onClick"], OF = ["disabled", "onClick"], kF = {
+}, MF = { class: "people-platform-mark" }, NF = { class: "people-identity-copy" }, PF = { class: "people-identity-title-row" }, FF = { class: "people-identity-actions" }, IF = ["onUpdate:modelValue"], LF = ["value"], RF = ["disabled", "onClick"], zF = ["disabled", "onClick"], BF = {
 	key: 1,
 	class: "tv-empty"
-}, AF = { class: "tv-panel tset-form-card" }, jF = { class: "tpeople-section-head" }, MF = { class: "tpeople-head-actions" }, NF = ["disabled"], PF = {
+}, VF = { class: "tv-panel tset-form-card" }, HF = { class: "tpeople-section-head" }, UF = { class: "tpeople-head-actions" }, WF = ["disabled"], GF = {
 	key: 0,
 	class: "people-face-grid"
-}, FF = { class: "people-face-summary" }, IF = { class: "people-face-avatar" }, LF = ["src", "alt"], RF = { key: 1 }, zF = { class: "people-face-copy" }, BF = { class: "people-identity-title-row" }, VF = { class: "people-face-fields" }, HF = { class: "people-field" }, UF = ["onUpdate:modelValue"], WF = ["value"], GF = { class: "people-field" }, KF = ["onUpdate:modelValue"], qF = ["disabled", "onClick"], JF = ["onClick"], YF = { class: "people-face-review-trigger-copy" }, XF = { class: "people-face-footer" }, ZF = ["onUpdate:modelValue"], QF = ["value"], $F = ["disabled", "onClick"], eI = ["disabled", "onClick"], tI = {
+}, KF = { class: "people-face-summary" }, qF = { class: "people-face-avatar" }, JF = ["src", "alt"], YF = { key: 1 }, XF = { class: "people-face-copy" }, ZF = { class: "people-identity-title-row" }, QF = { class: "people-face-fields" }, $F = { class: "people-field" }, eI = ["onUpdate:modelValue"], tI = ["value"], nI = { class: "people-field" }, rI = ["onUpdate:modelValue"], iI = ["disabled", "onClick"], aI = ["onClick"], oI = { class: "people-face-review-trigger-copy" }, sI = { class: "people-face-footer" }, cI = ["onUpdate:modelValue"], lI = ["value"], uI = ["disabled", "onClick"], dI = ["disabled", "onClick"], fI = {
 	key: 1,
 	class: "tv-empty"
-}, nI = {
+}, pI = {
 	key: 0,
 	class: "tv-modal people-person-dialog",
 	role: "dialog",
 	"aria-modal": "true",
 	"aria-labelledby": "people-person-dialog-title"
-}, rI = { id: "people-person-dialog-title" }, iI = { class: "people-person-manage-body" }, aI = { class: "people-edit-grid" }, oI = { class: "people-field" }, sI = { class: "tv-toggle people-admin-toggle" }, cI = { class: "people-field people-instructions-field" }, lI = { class: "people-person-actions" }, uI = ["disabled"], dI = ["disabled"], fI = { class: "people-linked-section" }, pI = {
+}, mI = { id: "people-person-dialog-title" }, hI = { class: "people-person-manage-body" }, gI = { class: "people-edit-grid" }, _I = { class: "people-field" }, vI = { class: "tv-toggle people-admin-toggle" }, yI = { class: "people-field people-instructions-field" }, bI = { class: "people-person-actions" }, xI = ["disabled"], SI = ["disabled"], CI = { class: "people-linked-section" }, wI = {
 	key: 0,
 	class: "people-alias-list"
-}, mI = { class: "people-platform-mark" }, hI = { class: "people-alias-copy" }, gI = ["disabled", "onClick"], _I = {
+}, TI = { class: "people-platform-mark" }, EI = { class: "people-alias-copy" }, DI = ["disabled", "onClick"], OI = {
 	key: 1,
 	class: "people-empty-inline"
-}, vI = {
+}, kI = {
 	key: 0,
 	class: "tv-modal people-face-review-dialog",
 	role: "dialog",
 	"aria-modal": "true",
 	"aria-labelledby": "people-face-review-title"
-}, yI = { id: "people-face-review-title" }, bI = { class: "people-face-review-toolbar" }, xI = { class: "people-face-review-selection-tools" }, SI = { class: "people-face-selection-count" }, CI = ["disabled"], wI = ["disabled"], TI = { class: "people-face-gallery-filters" }, EI = { value: "all" }, DI = { value: "trusted" }, OI = { value: "provisional" }, kI = { value: "unreviewed" }, AI = {
+}, AI = { id: "people-face-review-title" }, jI = { class: "people-face-review-toolbar" }, MI = { class: "people-face-review-selection-tools" }, NI = { class: "people-face-selection-count" }, PI = ["disabled"], FI = ["disabled"], II = { class: "people-face-gallery-filters" }, LI = { value: "all" }, RI = { value: "trusted" }, zI = { value: "provisional" }, BI = { value: "unreviewed" }, VI = {
 	key: 0,
 	class: "tv-notice error"
-}, jI = {
+}, HI = {
 	key: 1,
 	class: "people-face-gallery"
-}, MI = ["aria-pressed", "onClick"], NI = ["src", "alt"], PI = { class: "people-face-capture-meta" }, FI = { class: "people-face-capture-time" }, II = { class: "people-face-capture-source" }, LI = {
+}, UI = ["aria-pressed", "onClick"], WI = ["src", "alt"], GI = { class: "people-face-capture-meta" }, KI = { class: "people-face-capture-time" }, qI = { class: "people-face-capture-source" }, JI = {
 	key: 2,
 	class: "people-empty-inline"
-}, RI = ["disabled"], zI = {
+}, YI = ["disabled"], XI = {
 	key: 4,
 	class: "people-face-gallery-loading"
-}, BI = { class: "people-face-review-actions" }, VI = { class: "people-face-trust-actions" }, HI = ["disabled"], UI = ["disabled"], WI = { class: "people-face-destination" }, GI = ["value"], KI = ["disabled"], qI = ["disabled"], JI = {
+}, ZI = { class: "people-face-review-actions" }, QI = { class: "people-face-trust-actions" }, $I = ["disabled"], eL = ["disabled"], tL = { class: "people-face-destination" }, nL = ["value"], rL = ["disabled"], iL = ["disabled"], aL = {
 	key: 0,
 	class: "tv-modal people-face-enroll-dialog",
 	role: "dialog",
 	"aria-modal": "true",
 	"aria-labelledby": "people-face-enroll-title"
-}, YI = { class: "people-face-enroll-form" }, XI = { class: "people-field" }, ZI = ["value"], QI = { class: "people-field" }, $I = { class: "tpeople-camera-actions" }, eL = ["src"], tL = { class: "people-face-enroll-note" }, nL = ["disabled"], rL = 48, iL = /* @__PURE__ */ Sr({
+}, oL = { class: "people-face-enroll-form" }, sL = { class: "people-field" }, cL = ["value"], lL = { class: "people-field" }, uL = { class: "tpeople-camera-actions" }, dL = ["src"], fL = { class: "people-face-enroll-note" }, pL = ["disabled"], mL = 48, hL = /* @__PURE__ */ Sr({
 	__name: "PeopleSettings",
 	props: {
 		payload: {},
@@ -23207,7 +23300,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 			try {
 				let i = e ? 0 : g.value.length, a = new URLSearchParams({
 					offset: String(i),
-					limit: String(rL),
+					limit: String(mL),
 					status: S.value
 				}), o = await Xs(`${n.endpoint}/faces/${encodeURIComponent(t)}/observations?${a.toString()}`);
 				if (r !== j || t !== p.value) return;
@@ -23328,17 +23421,17 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 		}
 		return Un(() => n.payload, (e) => {
 			i.value = e || {}, ge();
-		}, { immediate: !0 }), Gr(He), (e, t) => (K(), q("section", qP, [
+		}, { immediate: !0 }), Gr(He), (e, t) => (K(), q("section", iF, [
 			u.value || l.value ? (K(), q("div", {
 				key: 0,
 				class: z(["tv-notice", { error: !!l.value }]),
 				"aria-live": "polite"
 			}, B(l.value || u.value), 3)) : Z("", !0),
-			J("section", JP, [J("header", null, [t[17] ||= J("div", null, [
+			J("section", aF, [J("header", null, [t[17] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Identity directory"),
 				J("h2", null, "Everyone Tater knows"),
 				J("p", null, "Bring faces, portal users, and voice speakers together as the same person.")
-			], -1), J("div", YP, [J("button", {
+			], -1), J("div", oF, [J("button", {
 				class: "tv-button",
 				type: "button",
 				onClick: t[0] ||= (e) => r("accounts")
@@ -23347,8 +23440,8 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				type: "button",
 				disabled: s.value,
 				onClick: ye
-			}, B(s.value ? "Refreshing…" : "Refresh"), 9, XP)])]), J("div", ZP, [(K(!0), q(G, null, W(R.value, (e) => (K(), q("div", { key: e.label }, [J("span", null, B(e.label), 1), J("strong", null, B(Number(e.value || 0)), 1)]))), 128))])]),
-			J("nav", QP, [
+			}, B(s.value ? "Refreshing…" : "Refresh"), 9, sF)])]), J("div", cF, [(K(!0), q(G, null, W(R.value, (e) => (K(), q("div", { key: e.label }, [J("span", null, B(e.label), 1), J("strong", null, B(Number(e.value || 0)), 1)]))), 128))])]),
+			J("nav", lF, [
 				J("button", {
 					type: "button",
 					class: z({ active: a.value === "people" }),
@@ -23365,7 +23458,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 					onClick: t[3] ||= (e) => se("identities")
 				}, "Identities", 2)
 			]),
-			a.value === "people" ? (K(), q(G, { key: 1 }, [J("section", $P, [J("header", eF, [t[20] ||= J("div", null, [
+			a.value === "people" ? (K(), q(G, { key: 1 }, [J("section", uF, [J("header", dF, [t[20] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Directory"),
 				J("h2", null, "People"),
 				J("p", null, "Open a card to manage access, instructions, and linked identities.")
@@ -23376,17 +23469,17 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				J("option", { value: "recent" }, "Recently seen", -1),
 				J("option", { value: "name" }, "Name", -1),
 				J("option", { value: "face" }, "Face ID linked", -1)
-			]], 544), [[As, o.value]])])]), J("details", tF, [t[22] ||= J("summary", null, "Add a person", -1), J("div", nF, [J("label", rF, [t[21] ||= X("Display name", -1), U(J("input", {
+			]], 544), [[As, o.value]])])]), J("details", fF, [t[22] ||= J("summary", null, "Add a person", -1), J("div", pF, [J("label", mF, [t[21] ||= X("Display name", -1), U(J("input", {
 				"onUpdate:modelValue": t[5] ||= (e) => d.value = e,
 				type: "text",
 				placeholder: "Fred",
 				onKeydown: Hs(Bs(xe, ["prevent"]), ["enter"])
-			}, null, 40, iF), [[$, d.value]])]), J("button", {
+			}, null, 40, hF), [[$, d.value]])]), J("button", {
 				class: "tv-button primary",
 				type: "button",
 				disabled: !!c.value,
 				onClick: xe
-			}, "Create person", 8, aF)])])]), re.value.length ? (K(), q("div", oF, [(K(!0), q(G, null, W(re.value, (e) => (K(), q("article", {
+			}, "Create person", 8, gF)])])]), re.value.length ? (K(), q("div", _F, [(K(!0), q(G, null, W(re.value, (e) => (K(), q("article", {
 				key: e.id,
 				class: "card people-person-card"
 			}, [J("div", {
@@ -23400,29 +23493,29 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				src: ue(e).image_src,
 				alt: `${e.display_name} Face ID profile`,
 				loading: "lazy"
-			}, null, 8, cF)) : (K(), q("span", lF, B(fe(e.display_name)), 1))], 2), J("div", uF, [
-				J("div", dF, [J("div", null, [J("h3", fF, B(e.display_name || "Person"), 1), J("div", pF, [J("span", { class: z(["people-badge", ue(e).linked ? "face" : "muted"]) }, B(ue(e).linked ? "Face ID" : "No Face ID"), 3), e.is_admin ? (K(), q("span", mF, "Admin")) : Z("", !0)])])]),
+			}, null, 8, yF)) : (K(), q("span", bF, B(fe(e.display_name)), 1))], 2), J("div", xF, [
+				J("div", SF, [J("div", null, [J("h3", CF, B(e.display_name || "Person"), 1), J("div", wF, [J("span", { class: z(["people-badge", ue(e).linked ? "face" : "muted"]) }, B(ue(e).linked ? "Face ID" : "No Face ID"), 3), e.is_admin ? (K(), q("span", TF, "Admin")) : Z("", !0)])])]),
 				J("div", { class: z(["people-last-seen", { "is-seen": !!ue(e).last_seen }]) }, [t[23] ||= J("span", { class: "people-presence-dot" }, null, -1), J("span", null, B(ue(e).last_seen_camera ? `Last seen at ${ue(e).last_seen_camera} · ` : "") + B(he(ue(e).last_seen)), 1)], 2),
-				J("div", hF, [
+				J("div", EF, [
 					J("span", null, [J("strong", null, B(de(e).length), 1), t[24] ||= X(" linked identities", -1)]),
 					J("span", null, [J("strong", null, B(Number(ue(e).identity_count || 0)), 1), t[25] ||= X(" face profiles", -1)]),
 					J("span", null, [J("strong", null, B(Number(ue(e).capture_count || 0)), 1), t[26] ||= X(" captures", -1)])
 				])
-			])], 40, sF), J("div", gF, [J("button", {
+			])], 40, vF), J("div", DF, [J("button", {
 				class: "people-person-open",
 				type: "button",
 				onClick: (t) => Se(e)
-			}, "Manage person", 8, _F)])]))), 128))])) : (K(), q("p", vF, "No people yet. Create a person, then link discovered identities."))], 64)) : a.value === "identities" ? (K(), q("section", yF, [t[28] ||= J("header", null, [
+			}, "Manage person", 8, OF)])]))), 128))])) : (K(), q("p", kF, "No people yet. Create a person, then link discovered identities."))], 64)) : a.value === "identities" ? (K(), q("section", AF, [t[28] ||= J("header", null, [
 				J("span", { class: "tv-eyebrow" }, "Discovered accounts"),
 				J("h2", null, "Identities"),
 				J("p", null, "Link portal, WebUI, voice, and memory identities to the correct person.")
-			], -1), I.value.length ? (K(), q("div", bF, [(K(!0), q(G, null, W(I.value, (e) => (K(), q("article", {
+			], -1), I.value.length ? (K(), q("div", jF, [(K(!0), q(G, null, W(I.value, (e) => (K(), q("article", {
 				key: le(e),
 				class: "people-identity-card"
 			}, [
-				J("span", xF, B(fe(pe(e.platform), "I")), 1),
-				J("div", SF, [
-					J("div", CF, [J("strong", null, B(e.label || e.external_id), 1), J("span", { class: z(["people-badge", e.person_id ? "linked" : "muted"]) }, B(e.person_id ? `Linked to ${e.person_name}` : "Unlinked"), 3)]),
+				J("span", MF, B(fe(pe(e.platform), "I")), 1),
+				J("div", NF, [
+					J("div", PF, [J("strong", null, B(e.label || e.external_id), 1), J("span", { class: z(["people-badge", e.person_id ? "linked" : "muted"]) }, B(e.person_id ? `Linked to ${e.person_name}` : "Unlinked"), 3)]),
 					J("span", null, B([
 						pe(e.platform),
 						String(e.kind || "user").replaceAll("_", " "),
@@ -23431,110 +23524,110 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 					].filter(Boolean).join(" · ")), 1),
 					J("small", null, B(e.external_id), 1)
 				]),
-				J("div", wF, [
+				J("div", FF, [
 					U(J("select", { "onUpdate:modelValue": (t) => P[le(e)] = t }, [t[27] ||= J("option", { value: "" }, "Choose person…", -1), (K(!0), q(G, null, W(F.value, (e) => (K(), q("option", {
 						key: e.id,
 						value: e.id
-					}, B(e.display_name), 9, EF))), 128))], 8, TF), [[As, P[le(e)]]]),
+					}, B(e.display_name), 9, LF))), 128))], 8, IF), [[As, P[le(e)]]]),
 					J("button", {
 						class: "tv-button",
 						type: "button",
 						disabled: !!c.value || !P[le(e)],
 						onClick: (t) => De(e)
-					}, B(e.person_id ? "Update link" : "Link"), 9, DF),
+					}, B(e.person_id ? "Update link" : "Link"), 9, RF),
 					e.forgettable && !e.person_id ? (K(), q("button", {
 						key: 0,
 						class: "tv-button danger",
 						type: "button",
 						disabled: !!c.value,
 						onClick: (t) => Oe(e)
-					}, "Forget", 8, OF)) : Z("", !0)
+					}, "Forget", 8, zF)) : Z("", !0)
 				])
-			]))), 128))])) : (K(), q("p", kF, "No portal or voice identities have been discovered yet."))])) : (K(), q(G, { key: 3 }, [J("section", AF, [J("header", jF, [t[29] ||= J("div", null, [
+			]))), 128))])) : (K(), q("p", BF, "No portal or voice identities have been discovered yet."))])) : (K(), q(G, { key: 3 }, [J("section", VF, [J("header", HF, [t[29] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Face ID"),
 				J("h2", null, "Known faces"),
 				J("p", null, "Link faces to people, review captures, and merge duplicates.")
-			], -1), J("div", MF, [J("span", { class: z(["people-badge", ee.value.loaded ? "linked" : "muted"]) }, B(ee.value.loaded ? "Model ready" : "Model not ready"), 3), J("button", {
+			], -1), J("div", UF, [J("span", { class: z(["people-badge", ee.value.loaded ? "linked" : "muted"]) }, B(ee.value.loaded ? "Model ready" : "Model not ready"), 3), J("button", {
 				class: "tv-button primary",
 				type: "button",
 				disabled: !F.value.length,
 				onClick: Ve
-			}, "Add a face", 8, NF)])])]), ie.value.length ? (K(), q("div", PF, [(K(!0), q(G, null, W(ie.value, (e) => (K(), q("article", {
+			}, "Add a face", 8, WF)])])]), ie.value.length ? (K(), q("div", GF, [(K(!0), q(G, null, W(ie.value, (e) => (K(), q("article", {
 				key: e.face.id,
 				class: "people-face-card"
 			}, [
-				J("div", FF, [J("div", IF, [e.face.image_src ? (K(), q("img", {
+				J("div", KF, [J("div", qF, [e.face.image_src ? (K(), q("img", {
 					key: 0,
 					src: e.face.image_src,
 					alt: e.face.name || "Unknown face",
 					loading: "lazy"
-				}, null, 8, LF)) : (K(), q("span", RF, B(fe(e.face.name, "?")), 1))]), J("div", zF, [
-					J("div", BF, [J("strong", null, B(e.face.name || `Unknown face · ${String(e.face.id).slice(-6)}`), 1), J("span", { class: z(["people-badge", e.face.person_id ? "linked" : "muted"]) }, B(e.face.person_id ? `Linked to ${e.face.person_name}` : "Not linked"), 3)]),
+				}, null, 8, JF)) : (K(), q("span", YF, B(fe(e.face.name, "?")), 1))]), J("div", XF, [
+					J("div", ZF, [J("strong", null, B(e.face.name || `Unknown face · ${String(e.face.id).slice(-6)}`), 1), J("span", { class: z(["people-badge", e.face.person_id ? "linked" : "muted"]) }, B(e.face.person_id ? `Linked to ${e.face.person_name}` : "Not linked"), 3)]),
 					J("span", null, B(Number(e.face.capture_count || 0)) + " captures · " + B(Number(e.face.event_count || 0)) + " events", 1),
 					J("small", null, B(he(e.face.last_seen)), 1)
 				])]),
-				J("div", VF, [
-					J("label", HF, [t[31] ||= X("Person", -1), U(J("select", { "onUpdate:modelValue": (t) => e.draft.person_id = t }, [t[30] ||= J("option", { value: "" }, "Not linked", -1), (K(!0), q(G, null, W(F.value, (e) => (K(), q("option", {
+				J("div", QF, [
+					J("label", $F, [t[31] ||= X("Person", -1), U(J("select", { "onUpdate:modelValue": (t) => e.draft.person_id = t }, [t[30] ||= J("option", { value: "" }, "Not linked", -1), (K(!0), q(G, null, W(F.value, (e) => (K(), q("option", {
 						key: e.id,
 						value: e.id
-					}, B(e.display_name), 9, WF))), 128))], 8, UF), [[As, e.draft.person_id]])]),
-					J("label", GF, [t[32] ||= X("Face name", -1), U(J("input", {
+					}, B(e.display_name), 9, tI))), 128))], 8, eI), [[As, e.draft.person_id]])]),
+					J("label", nI, [t[32] ||= X("Face name", -1), U(J("input", {
 						"onUpdate:modelValue": (t) => e.draft.name = t,
 						type: "text",
 						maxlength: "80",
 						placeholder: "Used when not linked"
-					}, null, 8, KF), [[$, e.draft.name]])]),
+					}, null, 8, rI), [[$, e.draft.name]])]),
 					J("button", {
 						class: "tv-button",
 						type: "button",
 						disabled: !!c.value,
 						onClick: (t) => ke(e.face, e.draft)
-					}, "Save", 8, qF)
+					}, "Save", 8, iI)
 				]),
 				Number(e.face.capture_count || 0) ? (K(), q("button", {
 					key: 0,
 					class: "people-face-review-trigger",
 					type: "button",
 					onClick: (t) => Me(e.face)
-				}, [J("span", YF, [J("small", null, B(e.face.review_required ? "Review needed" : "Saved face images"), 1), J("strong", null, "Browse all " + B(Number(e.face.capture_count || 0)) + " images", 1)]), t[33] ||= J("span", { class: "people-face-review-trigger-action" }, "Open gallery →", -1)], 8, JF)) : Z("", !0),
-				J("div", XF, [
+				}, [J("span", oI, [J("small", null, B(e.face.review_required ? "Review needed" : "Saved face images"), 1), J("strong", null, "Browse all " + B(Number(e.face.capture_count || 0)) + " images", 1)]), t[33] ||= J("span", { class: "people-face-review-trigger-action" }, "Open gallery →", -1)], 8, aI)) : Z("", !0),
+				J("div", sI, [
 					U(J("select", { "onUpdate:modelValue": (t) => e.draft.merge_target = t }, [t[34] ||= J("option", { value: "" }, "Merge profile into…", -1), (K(!0), q(G, null, W(L.value.filter((t) => t.id !== e.face.id), (e) => (K(), q("option", {
 						key: e.id,
 						value: e.id
-					}, B(e.name || `Unknown face · ${String(e.id).slice(-6)}`), 9, QF))), 128))], 8, ZF), [[As, e.draft.merge_target]]),
+					}, B(e.name || `Unknown face · ${String(e.id).slice(-6)}`), 9, lI))), 128))], 8, cI), [[As, e.draft.merge_target]]),
 					J("button", {
 						class: "tv-button",
 						type: "button",
 						disabled: !!c.value || !e.draft.merge_target,
 						onClick: (t) => Ae(e.face, e.draft)
-					}, "Merge", 8, $F),
+					}, "Merge", 8, uI),
 					J("button", {
 						class: "tv-button danger",
 						type: "button",
 						disabled: !!c.value,
 						onClick: (t) => V(e.face)
-					}, "Remove profile", 8, eI)
+					}, "Remove profile", 8, dI)
 				])
-			]))), 128))])) : (K(), q("p", tI, B(ee.value.enabled ? "No faces have been added yet." : "Face ID is disabled. Enable it under Models › Face ID."), 1))], 64)),
+			]))), 128))])) : (K(), q("p", fI, B(ee.value.enabled ? "No faces have been added yet." : "Face ID is disabled. Enable it under Models › Face ID."), 1))], 64)),
 			Y(Nf, {
 				open: !!te.value,
 				"backdrop-class": "tv-modal-backdrop tpeople tset-modal",
 				onClose: Ce
 			}, {
-				default: In(() => [te.value ? (K(), q("section", nI, [J("header", null, [J("div", null, [t[35] ||= J("span", { class: "tv-eyebrow" }, "Tater person", -1), J("h2", rI, B(te.value.display_name), 1)]), J("button", {
+				default: In(() => [te.value ? (K(), q("section", pI, [J("header", null, [J("div", null, [t[35] ||= J("span", { class: "tv-eyebrow" }, "Tater person", -1), J("h2", mI, B(te.value.display_name), 1)]), J("button", {
 					class: "tv-button",
 					type: "button",
 					onClick: Ce
-				}, "Close")]), J("div", iI, [
-					J("div", aI, [J("label", oI, [t[36] ||= X("Display name", -1), U(J("input", {
+				}, "Close")]), J("div", hI, [
+					J("div", gI, [J("label", _I, [t[36] ||= X("Display name", -1), U(J("input", {
 						"onUpdate:modelValue": t[6] ||= (e) => M.display_name = e,
 						type: "text"
-					}, null, 512), [[$, M.display_name]])]), J("label", sI, [U(J("input", {
+					}, null, 512), [[$, M.display_name]])]), J("label", vI, [U(J("input", {
 						"onUpdate:modelValue": t[7] ||= (e) => M.is_admin = e,
 						class: "tv-checkbox",
 						type: "checkbox"
 					}, null, 512), [[Ds, M.is_admin]]), t[37] ||= J("span", null, [J("strong", null, "Admin access"), J("small", null, "Allow admin-only tools from linked identities.")], -1)])]),
-					J("label", cI, [
+					J("label", yI, [
 						t[38] ||= X("Response instructions", -1),
 						U(J("textarea", {
 							"onUpdate:modelValue": t[8] ||= (e) => M.instructions = e,
@@ -23543,23 +23636,23 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						}, null, 512), [[$, M.instructions]]),
 						t[39] ||= J("small", null, "Used only when Tater resolves the current user to this person.", -1)
 					]),
-					J("div", lI, [J("button", {
+					J("div", bI, [J("button", {
 						class: "tv-button primary",
 						type: "button",
 						disabled: !!c.value,
 						onClick: we
-					}, "Save person", 8, uI), J("button", {
+					}, "Save person", 8, xI), J("button", {
 						class: "tv-button danger",
 						type: "button",
 						disabled: !!c.value,
 						onClick: Te
-					}, "Delete", 8, dI)]),
-					J("section", fI, [t[40] ||= J("div", { class: "people-section-label" }, "Linked identities", -1), de(te.value).length ? (K(), q("div", pI, [(K(!0), q(G, null, W(de(te.value), (e) => (K(), q("div", {
+					}, "Delete", 8, SI)]),
+					J("section", CI, [t[40] ||= J("div", { class: "people-section-label" }, "Linked identities", -1), de(te.value).length ? (K(), q("div", wI, [(K(!0), q(G, null, W(de(te.value), (e) => (K(), q("div", {
 						key: le(e),
 						class: "people-alias-row"
 					}, [
-						J("span", mI, B(fe(pe(e.platform), "I")), 1),
-						J("div", hI, [
+						J("span", TI, B(fe(pe(e.platform), "I")), 1),
+						J("div", EI, [
 							J("strong", null, B(e.label || e.external_id), 1),
 							J("span", null, B(pe(e.platform)) + " · " + B(String(e.kind || "user").replaceAll("_", " ")), 1),
 							J("small", null, B(e.external_id), 1)
@@ -23569,8 +23662,8 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							type: "button",
 							disabled: !!c.value,
 							onClick: (t) => Ee(e)
-						}, "Unlink", 8, gI)
-					]))), 128))])) : (K(), q("p", _I, "No identities linked yet."))])
+						}, "Unlink", 8, DI)
+					]))), 128))])) : (K(), q("p", OI, "No identities linked yet."))])
 				])])) : Z("", !0)]),
 				_: 1
 			}, 8, ["open"]),
@@ -23579,42 +23672,42 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				"backdrop-class": "tv-modal-backdrop tpeople tset-modal",
 				onClose: Ne
 			}, {
-				default: In(() => [ne.value ? (K(), q("section", vI, [
+				default: In(() => [ne.value ? (K(), q("section", kI, [
 					J("header", null, [J("div", null, [
 						t[41] ||= J("span", { class: "tv-eyebrow" }, "Face ID gallery", -1),
-						J("h2", yI, B(ne.value.name || "Unknown face"), 1),
+						J("h2", AI, B(ne.value.name || "Unknown face"), 1),
 						J("p", null, "Showing " + B(g.value.length) + " of " + B(_.value) + " " + B(S.value === "all" ? `saved images (${v.value} total)` : `${S.value} images`) + ".", 1)
 					]), J("button", {
 						class: "tv-button",
 						type: "button",
 						onClick: Ne
 					}, "Close")]),
-					J("div", bI, [t[42] ||= J("div", null, [J("strong", null, "Choose saved images"), J("span", null, "Trust correct captures so they can improve matching. Move or remove incorrect ones.")], -1), J("div", xI, [
-						J("span", SI, B(m.value.length) + " selected", 1),
+					J("div", jI, [t[42] ||= J("div", null, [J("strong", null, "Choose saved images"), J("span", null, "Trust correct captures so they can improve matching. Move or remove incorrect ones.")], -1), J("div", MI, [
+						J("span", NI, B(m.value.length) + " selected", 1),
 						J("button", {
 							class: "tv-button",
 							type: "button",
 							disabled: !g.value.length || m.value.length === g.value.length,
 							onClick: t[9] ||= (e) => m.value = g.value.map((e) => String(e.id))
-						}, "Select shown", 8, CI),
+						}, "Select shown", 8, PI),
 						J("button", {
 							class: "tv-button",
 							type: "button",
 							disabled: !m.value.length,
 							onClick: t[10] ||= (e) => m.value = []
-						}, "Clear", 8, wI)
+						}, "Clear", 8, FI)
 					])]),
-					J("div", TI, [J("label", null, [t[43] ||= X("Status", -1), U(J("select", {
+					J("div", II, [J("label", null, [t[43] ||= X("Status", -1), U(J("select", {
 						"onUpdate:modelValue": t[11] ||= (e) => S.value = e,
 						onChange: Pe
 					}, [
-						J("option", EI, "All (" + B(v.value) + ")", 1),
-						J("option", DI, "Trusted (" + B(Number(C.value.trusted || 0)) + ")", 1),
-						J("option", OI, "Provisional (" + B(Number(C.value.provisional || 0)) + ")", 1),
-						J("option", kI, "Unreviewed (" + B(Number(C.value.unreviewed || 0)) + ")", 1)
+						J("option", LI, "All (" + B(v.value) + ")", 1),
+						J("option", RI, "Trusted (" + B(Number(C.value.trusted || 0)) + ")", 1),
+						J("option", zI, "Provisional (" + B(Number(C.value.provisional || 0)) + ")", 1),
+						J("option", BI, "Unreviewed (" + B(Number(C.value.unreviewed || 0)) + ")", 1)
 					], 544), [[As, S.value]])]), t[44] ||= J("span", null, "Only trusted images are used to recognize a linked person.", -1)]),
-					x.value ? (K(), q("div", AI, B(x.value), 1)) : Z("", !0),
-					g.value.length ? (K(), q("div", jI, [(K(!0), q(G, null, W(g.value, (e) => (K(), q("button", {
+					x.value ? (K(), q("div", VI, B(x.value), 1)) : Z("", !0),
+					g.value.length ? (K(), q("div", HI, [(K(!0), q(G, null, W(g.value, (e) => (K(), q("button", {
 						key: e.id,
 						class: z(["people-face-capture", { "is-selected": m.value.includes(String(e.id)) }]),
 						type: "button",
@@ -23625,36 +23718,36 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							src: e.image_src,
 							alt: `Face captured ${he(e.seen_at)}`,
 							loading: "lazy"
-						}, null, 8, NI),
-						J("span", PI, [J("span", FI, B(he(e.seen_at)), 1), J("span", { class: z(["people-face-reference-status", String(e.reference_status || "unreviewed")]) }, B(ze(e.reference_status)), 3)]),
-						J("small", II, B(Be(e)), 1),
+						}, null, 8, WI),
+						J("span", GI, [J("span", KI, B(he(e.seen_at)), 1), J("span", { class: z(["people-face-reference-status", String(e.reference_status || "unreviewed")]) }, B(ze(e.reference_status)), 3)]),
+						J("small", qI, B(Be(e)), 1),
 						t[45] ||= J("span", { class: "people-face-selection-mark" }, "✓", -1)
-					], 10, MI))), 128))])) : !b.value && !x.value ? (K(), q("p", LI, "No " + B(S.value === "all" ? "saved" : S.value) + " face images.", 1)) : Z("", !0),
+					], 10, UI))), 128))])) : !b.value && !x.value ? (K(), q("p", JI, "No " + B(S.value === "all" ? "saved" : S.value) + " face images.", 1)) : Z("", !0),
 					y.value ? (K(), q("button", {
 						key: 3,
 						class: "tv-button people-face-load-more",
 						type: "button",
 						disabled: b.value,
 						onClick: t[12] ||= (e) => je(!1)
-					}, B(b.value ? "Loading…" : `Load more (${g.value.length} of ${_.value})`), 9, RI)) : b.value ? (K(), q("div", zI, "Loading saved images…")) : Z("", !0),
-					J("div", BI, [
-						J("div", VI, [J("button", {
+					}, B(b.value ? "Loading…" : `Load more (${g.value.length} of ${_.value})`), 9, YI)) : b.value ? (K(), q("div", XI, "Loading saved images…")) : Z("", !0),
+					J("div", ZI, [
+						J("div", QI, [J("button", {
 							class: "tv-button primary",
 							type: "button",
 							disabled: !!c.value || !m.value.length,
 							onClick: t[13] ||= (e) => Re(!0)
-						}, "Trust selected", 8, HI), J("button", {
+						}, "Trust selected", 8, $I), J("button", {
 							class: "tv-button",
 							type: "button",
 							disabled: !!c.value || !m.value.length,
 							onClick: t[14] ||= (e) => Re(!1)
-						}, "Mark provisional", 8, UI)]),
-						J("label", WI, [t[48] ||= X("Move selected images to", -1), U(J("select", { "onUpdate:modelValue": t[15] ||= (e) => h.value = e }, [
+						}, "Mark provisional", 8, eL)]),
+						J("label", tL, [t[48] ||= X("Move selected images to", -1), U(J("select", { "onUpdate:modelValue": t[15] ||= (e) => h.value = e }, [
 							t[46] ||= J("option", { value: "" }, "Choose face profile…", -1),
 							(K(!0), q(G, null, W(L.value.filter((e) => e.id !== ne.value?.id), (e) => (K(), q("option", {
 								key: e.id,
 								value: e.id
-							}, B(e.name || `Unknown face · ${String(e.id).slice(-6)}`), 9, GI))), 128)),
+							}, B(e.name || `Unknown face · ${String(e.id).slice(-6)}`), 9, nL))), 128)),
 							t[47] ||= J("option", { value: "__new_unknown__" }, "New unknown face", -1)
 						], 512), [[As, h.value]])]),
 						J("button", {
@@ -23662,13 +23755,13 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							type: "button",
 							disabled: !!c.value || !m.value.length || !h.value,
 							onClick: Ie
-						}, "Move selected", 8, KI),
+						}, "Move selected", 8, rL),
 						J("button", {
 							class: "tv-button danger",
 							type: "button",
 							disabled: !!c.value || !m.value.length,
 							onClick: Le
-						}, "Permanently delete", 8, qI)
+						}, "Permanently delete", 8, iL)
 					])
 				])) : Z("", !0)]),
 				_: 1
@@ -23678,7 +23771,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				"backdrop-class": "tv-modal-backdrop tpeople tset-modal",
 				onClose: Ue
 			}, {
-				default: In(() => [w.value ? (K(), q("section", JI, [J("header", null, [t[49] ||= J("div", null, [
+				default: In(() => [w.value ? (K(), q("section", aL, [J("header", null, [t[49] ||= J("div", null, [
 					J("span", { class: "tv-eyebrow" }, "Face ID enrollment"),
 					J("h2", { id: "people-face-enroll-title" }, "Add a face"),
 					J("p", null, "Choose a person and provide one clear, front-facing photo.")
@@ -23686,18 +23779,18 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 					class: "tv-button",
 					type: "button",
 					onClick: Ue
-				}, "Close")]), J("div", YI, [
-					J("label", XI, [t[51] ||= X("Person", -1), U(J("select", { "onUpdate:modelValue": t[16] ||= (e) => T.value = e }, [t[50] ||= J("option", { value: "" }, "Choose a person", -1), (K(!0), q(G, null, W(F.value, (e) => (K(), q("option", {
+				}, "Close")]), J("div", oL, [
+					J("label", sL, [t[51] ||= X("Person", -1), U(J("select", { "onUpdate:modelValue": t[16] ||= (e) => T.value = e }, [t[50] ||= J("option", { value: "" }, "Choose a person", -1), (K(!0), q(G, null, W(F.value, (e) => (K(), q("option", {
 						key: e.id,
 						value: e.id
-					}, B(e.display_name), 9, ZI))), 128))], 512), [[As, T.value]])]),
-					J("label", QI, [t[52] ||= X("Face photo", -1), J("input", {
+					}, B(e.display_name), 9, cL))), 128))], 512), [[As, T.value]])]),
+					J("label", lL, [t[52] ||= X("Face photo", -1), J("input", {
 						type: "file",
 						accept: "image/jpeg,image/png,image/webp",
 						capture: "user",
 						onChange: Ge
 					}, null, 32)]),
-					J("div", $I, [
+					J("div", uL, [
 						J("button", {
 							class: "tv-button",
 							type: "button",
@@ -23728,27 +23821,27 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						class: "tpeople-enrollment-preview",
 						src: D.value,
 						alt: "Face enrollment preview"
-					}, null, 8, eL)) : Z("", !0),
-					J("div", tL, B(ee.value.loaded ? "Face ID is ready. The photo will be checked before it is saved." : "The Face ID model is not ready. Enable or load it under Models before adding a face."), 1),
+					}, null, 8, dL)) : Z("", !0),
+					J("div", fL, B(ee.value.loaded ? "Face ID is ready. The photo will be checked before it is saved." : "The Face ID model is not ready. Enable or load it under Models before adding a face."), 1),
 					J("button", {
 						class: "tv-button primary",
 						type: "button",
 						disabled: !!c.value || !T.value || !E.value,
 						onClick: Je
-					}, B(c.value === "people_face_enroll" ? "Adding…" : "Add face to person"), 9, nL)
+					}, B(c.value === "people_face_enroll" ? "Adding…" : "Add face to person"), 9, pL)
 				])])) : Z("", !0)]),
 				_: 1
 			}, 8, ["open"])
 		]));
 	}
-}), aL = { class: "tset-resource tredis-resource" }, oL = { class: "tv-panel tredis-hero" }, sL = { class: "tredis-hero-actions" }, cL = ["disabled"], lL = { class: "tm-metrics tredis-metrics" }, uL = {
+}), gL = { class: "tset-resource tredis-resource" }, _L = { class: "tv-panel tredis-hero" }, vL = { class: "tredis-hero-actions" }, yL = ["disabled"], bL = { class: "tm-metrics tredis-metrics" }, xL = {
 	key: 1,
 	class: "tv-notice error",
 	"aria-live": "polite"
-}, dL = { class: "tredis-grid" }, fL = { class: "tv-panel tset-form-card tredis-connection-card" }, pL = { class: "tv-panel-head" }, mL = { class: "tv-form-grid" }, hL = ["disabled"], gL = { key: 0 }, _L = ["disabled"], vL = ["disabled"], yL = ["disabled"], bL = ["disabled"], xL = ["placeholder", "disabled"], SL = ["disabled"], CL = { class: "tv-toggle tredis-toggle" }, wL = ["disabled"], TL = { class: "tv-toggle tredis-toggle" }, EL = ["disabled"], DL = {
+}, SL = { class: "tredis-grid" }, CL = { class: "tv-panel tset-form-card tredis-connection-card" }, wL = { class: "tv-panel-head" }, TL = { class: "tv-form-grid" }, EL = ["disabled"], DL = { key: 0 }, OL = ["disabled"], kL = ["disabled"], AL = ["disabled"], jL = ["disabled"], ML = ["placeholder", "disabled"], NL = ["disabled"], PL = { class: "tv-toggle tredis-toggle" }, FL = ["disabled"], IL = { class: "tv-toggle tredis-toggle" }, LL = ["disabled"], RL = {
 	key: 0,
 	class: "full"
-}, OL = ["disabled"], kL = { class: "tredis-card-actions" }, AL = ["disabled"], jL = ["disabled", "title"], ML = { class: "tv-panel tset-form-card tredis-encryption-card" }, NL = { class: "tv-panel-head" }, PL = { class: "tredis-details" }, FL = { class: "tredis-card-actions" }, IL = ["disabled"], LL = ["disabled"], RL = { class: "tv-panel tredis-runtime-card" }, zL = { class: "tredis-details compact" }, BL = { class: "tset-save-bar tredis-save-bar" }, VL = ["disabled"], HL = /* @__PURE__ */ Sr({
+}, zL = ["disabled"], BL = { class: "tredis-card-actions" }, VL = ["disabled"], HL = ["disabled", "title"], UL = { class: "tv-panel tset-form-card tredis-encryption-card" }, WL = { class: "tv-panel-head" }, GL = { class: "tredis-details" }, KL = { class: "tredis-card-actions" }, qL = ["disabled"], JL = ["disabled"], YL = { class: "tv-panel tredis-runtime-card" }, XL = { class: "tredis-details compact" }, ZL = { class: "tset-save-bar tredis-save-bar" }, QL = ["disabled"], $L = /* @__PURE__ */ Sr({
 	__name: "RedisSettings",
 	props: {
 		initialStatus: {},
@@ -23970,18 +24063,18 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 			}, 1e4);
 		}), Gr(() => {
 			p !== null && window.clearInterval(p);
-		}), t({ hasUnsavedChanges: () => c.value }), (e, t) => (K(), q("section", aL, [
-			J("section", oL, [t[12] ||= J("div", null, [
+		}), t({ hasUnsavedChanges: () => c.value }), (e, t) => (K(), q("section", gL, [
+			J("section", _L, [t[12] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Live data service"),
 				J("h2", null, "Redis connection and encryption"),
 				J("p", null, "Connection health refreshes automatically while unsaved form edits stay untouched.")
-			], -1), J("div", sL, [J("span", { class: z(["tv-live-pill", { warning: !j.value }]) }, [t[11] ||= J("i", null, null, -1), X(B(u.value ? "Updating" : j.value ? "Connected" : "Needs attention"), 1)], 2), J("button", {
+			], -1), J("div", vL, [J("span", { class: z(["tv-live-pill", { warning: !j.value }]) }, [t[11] ||= J("i", null, null, -1), X(B(u.value ? "Updating" : j.value ? "Connected" : "Needs attention"), 1)], 2), J("button", {
 				class: "tv-button",
 				type: "button",
 				disabled: !!l.value || u.value,
 				onClick: t[0] ||= (e) => w(!1)
-			}, "Refresh", 8, cL)])]),
-			J("div", lL, [
+			}, "Refresh", 8, yL)])]),
+			J("div", bL, [
 				J("article", null, [t[13] ||= J("span", null, "Mode", -1), J("strong", null, B(A.value ? "Internal" : "External"), 1)]),
 				J("article", null, [t[14] ||= J("span", null, "Connection", -1), J("strong", null, B(j.value ? "Healthy" : "Unavailable"), 1)]),
 				J("article", null, [t[15] ||= J("span", null, "Store", -1), J("strong", null, B(L.value), 1)]),
@@ -23992,32 +24085,32 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				class: z(["tv-notice", { error: !!d.value }]),
 				"aria-live": "polite"
 			}, B(d.value || f.value), 3)) : Z("", !0),
-			o.value.fallback_reason ? (K(), q("div", uL, " Redis recovered to the internal store: " + B(o.value.fallback_reason), 1)) : Z("", !0),
-			J("div", dL, [
-				J("section", fL, [
-					J("header", pL, [J("div", null, [
+			o.value.fallback_reason ? (K(), q("div", xL, " Redis recovered to the internal store: " + B(o.value.fallback_reason), 1)) : Z("", !0),
+			J("div", SL, [
+				J("section", CL, [
+					J("header", wL, [J("div", null, [
 						t[17] ||= J("span", { class: "tv-eyebrow" }, "Connection", -1),
 						t[18] ||= J("h2", null, "Redis server", -1),
 						J("p", null, B(F.value), 1)
 					]), J("span", { class: z(["tredis-state", { connected: j.value }]) }, [t[19] ||= J("i", null, null, -1), X(B(j.value ? "Live" : "Offline"), 1)], 2)]),
-					J("div", mL, [
+					J("div", TL, [
 						J("label", null, [t[21] ||= X(" Mode ", -1), U(J("select", {
 							"onUpdate:modelValue": t[1] ||= (e) => a.mode = e,
 							disabled: !!l.value,
 							onChange: y
-						}, [...t[20] ||= [J("option", { value: "internal" }, "Internal", -1), J("option", { value: "external" }, "External", -1)]], 40, hL), [[As, a.mode]])]),
-						A.value ? (K(), q("label", gL, [t[22] ||= X(" Internal data file ", -1), U(J("input", {
+						}, [...t[20] ||= [J("option", { value: "internal" }, "Internal", -1), J("option", { value: "external" }, "External", -1)]], 40, EL), [[As, a.mode]])]),
+						A.value ? (K(), q("label", DL, [t[22] ||= X(" Internal data file ", -1), U(J("input", {
 							"onUpdate:modelValue": t[2] ||= (e) => a.data_path = e,
 							type: "text",
 							disabled: !!l.value,
 							onInput: y
-						}, null, 40, _L), [[$, a.data_path]])])) : (K(), q(G, { key: 1 }, [
+						}, null, 40, OL), [[$, a.data_path]])])) : (K(), q(G, { key: 1 }, [
 							J("label", null, [t[23] ||= X(" Host ", -1), U(J("input", {
 								"onUpdate:modelValue": t[3] ||= (e) => a.host = e,
 								type: "text",
 								disabled: !!l.value,
 								onInput: y
-							}, null, 40, vL), [[$, a.host]])]),
+							}, null, 40, kL), [[$, a.host]])]),
 							J("label", null, [t[24] ||= X(" Port ", -1), U(J("input", {
 								"onUpdate:modelValue": t[4] ||= (e) => a.port = e,
 								type: "number",
@@ -24025,7 +24118,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 								max: "65535",
 								disabled: !!l.value,
 								onInput: y
-							}, null, 40, yL), [[
+							}, null, 40, AL), [[
 								$,
 								a.port,
 								void 0,
@@ -24040,7 +24133,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 									autocomplete: "username",
 									disabled: !!l.value,
 									onInput: y
-								}, null, 40, bL), [[$, a.username]])
+								}, null, 40, jL), [[$, a.username]])
 							]),
 							J("label", null, [
 								t[27] ||= X(" Password ", -1),
@@ -24052,7 +24145,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 									placeholder: o.value.password_set ? "Saved password will be kept" : "",
 									disabled: !!l.value,
 									onInput: y
-								}, null, 40, xL), [[$, a.password]])
+								}, null, 40, ML), [[$, a.password]])
 							])
 						], 64)),
 						J("label", null, [t[28] ||= X(" Database ", -1), U(J("input", {
@@ -24061,28 +24154,28 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							min: "0",
 							disabled: !!l.value,
 							onInput: y
-						}, null, 40, SL), [[
+						}, null, 40, NL), [[
 							$,
 							a.db,
 							void 0,
 							{ number: !0 }
 						]])]),
 						A.value ? Z("", !0) : (K(), q(G, { key: 2 }, [
-							J("label", CL, [U(J("input", {
+							J("label", PL, [U(J("input", {
 								"onUpdate:modelValue": t[8] ||= (e) => a.use_tls = e,
 								class: "tv-checkbox",
 								type: "checkbox",
 								disabled: !!l.value,
 								onChange: y
-							}, null, 40, wL), [[Ds, a.use_tls]]), t[29] ||= J("span", null, [J("strong", null, "Use TLS"), J("small", null, "Encrypt the Redis network connection.")], -1)]),
-							J("label", TL, [U(J("input", {
+							}, null, 40, FL), [[Ds, a.use_tls]]), t[29] ||= J("span", null, [J("strong", null, "Use TLS"), J("small", null, "Encrypt the Redis network connection.")], -1)]),
+							J("label", IL, [U(J("input", {
 								"onUpdate:modelValue": t[9] ||= (e) => a.verify_tls = e,
 								class: "tv-checkbox",
 								type: "checkbox",
 								disabled: !!l.value || !a.use_tls,
 								onChange: y
-							}, null, 40, EL), [[Ds, a.verify_tls]]), t[30] ||= J("span", null, [J("strong", null, "Verify TLS certificate"), J("small", null, "Recommended for external Redis.")], -1)]),
-							a.use_tls ? (K(), q("label", DL, [
+							}, null, 40, LL), [[Ds, a.verify_tls]]), t[30] ||= J("span", null, [J("strong", null, "Verify TLS certificate"), J("small", null, "Recommended for external Redis.")], -1)]),
+							a.use_tls ? (K(), q("label", RL, [
 								t[31] ||= X(" CA certificate path ", -1),
 								t[32] ||= J("small", null, "Optional", -1),
 								U(J("input", {
@@ -24090,53 +24183,53 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 									type: "text",
 									disabled: !!l.value,
 									onInput: y
-								}, null, 40, OL), [[$, a.ca_cert_path]])
+								}, null, 40, zL), [[$, a.ca_cert_path]])
 							])) : Z("", !0)
 						], 64))
 					]),
-					J("div", kL, [J("button", {
+					J("div", BL, [J("button", {
 						class: "tv-button",
 						type: "button",
 						disabled: !!l.value,
 						onClick: T
-					}, B(l.value === "test" ? "Testing…" : "Test Connection"), 9, AL), J("button", {
+					}, B(l.value === "test" ? "Testing…" : "Test Connection"), 9, VL), J("button", {
 						class: "tv-button",
 						type: "button",
 						disabled: !M.value,
 						title: o.value.internal ? "Redis is already internal." : j.value ? "" : "Connect external Redis before migrating.",
 						onClick: D
-					}, B(l.value === "migrate" ? "Migrating…" : "Migrate to Internal"), 9, jL)])
+					}, B(l.value === "migrate" ? "Migrating…" : "Migrate to Internal"), 9, HL)])
 				]),
-				J("section", ML, [
-					J("header", NL, [J("div", null, [
+				J("section", UL, [
+					J("header", WL, [J("div", null, [
 						t[33] ||= J("span", { class: "tv-eyebrow" }, "At-rest protection", -1),
 						t[34] ||= J("h2", null, "Live value encryption", -1),
 						J("p", null, B(I.value), 1)
 					]), J("span", { class: z(["tredis-state", { connected: N.value }]) }, [t[35] ||= J("i", null, null, -1), X(B(N.value ? "Encrypted" : "Plaintext"), 1)], 2)]),
-					J("dl", PL, [
+					J("dl", GL, [
 						J("div", null, [t[36] ||= J("dt", null, "Key file", -1), J("dd", null, B(s.value.key_path || "Not available"), 1)]),
 						J("div", null, [t[37] ||= J("dt", null, "Mode state file", -1), J("dd", null, B(s.value.live_encryption_state_path || "Not available"), 1)]),
 						J("div", null, [t[38] ||= J("dt", null, "Last updated", -1), J("dd", null, B(s.value.live_encryption_updated || "Not recorded"), 1)]),
 						J("div", null, [t[39] ||= J("dt", null, "Key fingerprint", -1), J("dd", null, B(s.value.key_fingerprint || "Not created"), 1)])
 					]),
 					t[40] ||= J("p", { class: "tredis-help" }, "Encrypt transforms existing values in place, creates a key when needed, and encrypts future writes. Decrypt reverses the values and returns future writes to plaintext.", -1),
-					J("div", FL, [J("button", {
+					J("div", KL, [J("button", {
 						class: "tv-button",
 						type: "button",
 						disabled: !!l.value || !j.value || !P.value || N.value,
 						onClick: O
-					}, B(l.value === "encrypt" ? "Encrypting…" : "Encrypt Live Redis"), 9, IL), J("button", {
+					}, B(l.value === "encrypt" ? "Encrypting…" : "Encrypt Live Redis"), 9, qL), J("button", {
 						class: "tv-button danger",
 						type: "button",
 						disabled: !!l.value || !j.value || !P.value || !N.value,
 						onClick: k
-					}, B(l.value === "decrypt" ? "Decrypting…" : "Decrypt Live Redis"), 9, LL)])
+					}, B(l.value === "decrypt" ? "Decrypting…" : "Decrypt Live Redis"), 9, JL)])
 				]),
-				J("section", RL, [t[47] ||= J("header", null, [
+				J("section", YL, [t[47] ||= J("header", null, [
 					J("span", { class: "tv-eyebrow" }, "Runtime details"),
 					J("h2", null, "Storage health"),
 					J("p", null, "Useful paths and process details for recovery and diagnostics.")
-				], -1), J("dl", zL, [
+				], -1), J("dl", XL, [
 					J("div", null, [t[41] ||= J("dt", null, "Configuration source", -1), J("dd", null, B(o.value.source || "Unknown"), 1)]),
 					J("div", null, [t[42] ||= J("dt", null, "Configuration file", -1), J("dd", null, B(o.value.config_path || "Not reported"), 1)]),
 					J("div", null, [t[43] ||= J("dt", null, "Data directory", -1), J("dd", null, B(o.value.data_dir || "External service"), 1)]),
@@ -24145,47 +24238,47 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 					J("div", null, [t[46] ||= J("dt", null, "Process ID", -1), J("dd", null, B(o.value.redis_pid || "Not reported"), 1)])
 				])])
 			]),
-			J("section", BL, [J("div", null, [J("strong", null, B(c.value ? "Unsaved Redis changes" : "Redis settings are synchronized"), 1), t[48] ||= J("span", null, "Live health continues to refresh without replacing edits in progress.", -1)]), J("button", {
+			J("section", ZL, [J("div", null, [J("strong", null, B(c.value ? "Unsaved Redis changes" : "Redis settings are synchronized"), 1), t[48] ||= J("span", null, "Live health continues to refresh without replacing edits in progress.", -1)]), J("button", {
 				class: "tv-button primary",
 				type: "button",
 				disabled: !!l.value || !c.value,
 				onClick: E
-			}, B(l.value === "save" ? "Saving…" : "Save Redis Settings"), 9, VL)])
+			}, B(l.value === "save" ? "Saving…" : "Save Redis Settings"), 9, QL)])
 		]));
 	}
-}), UL = { class: "tset-resource tlink-resource" }, WL = { class: "tv-panel tlink-hero" }, GL = { class: "tlink-live" }, KL = {
+}), eR = { class: "tset-resource tlink-resource" }, tR = { class: "tv-panel tlink-hero" }, nR = { class: "tlink-live" }, rR = {
 	class: "tv-tabs tlink-tabs",
 	"aria-label": "Spud Link sections"
-}, qL = { class: "tlink-pair-grid" }, JL = { class: "tv-panel tlink-pair-card" }, YL = ["disabled"], XL = { class: "tv-panel tlink-pair-card" }, ZL = ["disabled"], QL = { class: "tv-panel tlink-pair-card tlink-webui-card" }, $L = ["disabled"], eR = { class: "tv-panel tlink-nodes" }, tR = { class: "tv-panel-head" }, nR = { class: "tlink-head-actions" }, rR = { class: "tv-live-pill" }, iR = ["disabled"], aR = {
+}, iR = { class: "tlink-pair-grid" }, aR = { class: "tv-panel tlink-pair-card" }, oR = ["disabled"], sR = { class: "tv-panel tlink-pair-card" }, cR = ["disabled"], lR = { class: "tv-panel tlink-pair-card tlink-webui-card" }, uR = ["disabled"], dR = { class: "tv-panel tlink-nodes" }, fR = { class: "tv-panel-head" }, pR = { class: "tlink-head-actions" }, mR = { class: "tv-live-pill" }, hR = ["disabled"], gR = {
 	key: 0,
 	class: "tlink-node-list"
-}, oR = { class: "tlink-facts" }, sR = { key: 0 }, cR = { key: 1 }, lR = { key: 2 }, uR = { class: "tlink-node-actions" }, dR = ["disabled", "onClick"], fR = ["disabled", "onClick"], pR = {
+}, _R = { class: "tlink-facts" }, vR = { key: 0 }, yR = { key: 1 }, bR = { key: 2 }, xR = { class: "tlink-node-actions" }, SR = ["disabled", "onClick"], CR = ["disabled", "onClick"], wR = {
 	key: 1,
 	class: "tv-empty"
-}, mR = { class: "tv-panel tset-form-card tlink-connect" }, hR = { class: "tv-form-grid" }, gR = { class: "full" }, _R = { class: "full" }, vR = { class: "tlink-actions" }, yR = ["disabled"], bR = ["disabled"], xR = { class: "tv-panel tlink-routing" }, SR = { class: "tv-panel-head" }, CR = { class: "tv-toggle compact" }, wR = { class: "tlink-route-grid" }, TR = { key: 0 }, ER = ["onUpdate:modelValue", "disabled"], DR = { class: "tlink-settings-grid" }, OR = { class: "tv-panel tset-form-card" }, kR = { class: "tv-form-grid" }, AR = { class: "tlink-mode-help" }, jR = { class: "tv-panel tset-form-card" }, MR = { class: "tlink-toggle-grid" }, NR = { class: "tv-toggle" }, PR = { class: "tv-toggle" }, FR = { class: "tv-toggle" }, IR = { class: "tv-toggle" }, LR = { class: "tv-toggle" }, RR = { class: "tv-toggle" }, zR = { class: "tv-toggle" }, BR = { class: "tv-panel tlink-endpoints" }, VR = {
+}, TR = { class: "tv-panel tset-form-card tlink-connect" }, ER = { class: "tv-form-grid" }, DR = { class: "full" }, OR = { class: "full" }, kR = { class: "tlink-actions" }, AR = ["disabled"], jR = ["disabled"], MR = { class: "tv-panel tlink-routing" }, NR = { class: "tv-panel-head" }, PR = { class: "tv-toggle compact" }, FR = { class: "tlink-route-grid" }, IR = { key: 0 }, LR = ["onUpdate:modelValue", "disabled"], RR = { class: "tlink-settings-grid" }, zR = { class: "tv-panel tset-form-card" }, BR = { class: "tv-form-grid" }, VR = { class: "tlink-mode-help" }, HR = { class: "tv-panel tset-form-card" }, UR = { class: "tlink-toggle-grid" }, WR = { class: "tv-toggle" }, GR = { class: "tv-toggle" }, KR = { class: "tv-toggle" }, qR = { class: "tv-toggle" }, JR = { class: "tv-toggle" }, YR = { class: "tv-toggle" }, XR = { class: "tv-toggle" }, ZR = { class: "tv-panel tlink-endpoints" }, QR = {
 	key: 4,
 	class: "tset-save-bar"
-}, HR = ["disabled"], UR = {
+}, $R = ["disabled"], ez = {
 	class: "tlink-modal",
 	role: "dialog",
 	"aria-modal": "true",
 	"aria-labelledby": "tlink-pair-title"
-}, WR = { id: "tlink-pair-title" }, GR = {
+}, tz = { id: "tlink-pair-title" }, nz = {
 	key: 0,
 	class: "tlink-modal-state"
-}, KR = {
+}, rz = {
 	key: 1,
 	class: "tlink-modal-state success"
-}, qR = {
+}, iz = {
 	key: 2,
 	class: "tlink-modal-state error"
-}, JR = {
+}, az = {
 	key: 3,
 	class: "tlink-modal-state"
-}, YR = ["src"], XR = {
+}, oz = ["src"], sz = {
 	key: 1,
 	class: "tlink-code"
-}, ZR = { key: 0 }, QR = /* @__PURE__ */ Sr({
+}, cz = { key: 0 }, lz = /* @__PURE__ */ Sr({
 	__name: "SpudLinkSettings",
 	props: {
 		settings: {},
@@ -24528,14 +24621,14 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 			await L(!0), R();
 		}), Gr(() => {
 			S = !0, window.clearTimeout(b), window.clearTimeout(x);
-		}), t({ hasUnsavedChanges: () => f.value }), (t, n) => (K(), q("section", UL, [
+		}), t({ hasUnsavedChanges: () => f.value }), (t, n) => (K(), q("section", eR, [
 			m.value || p.value ? (K(), q("div", {
 				key: 0,
 				class: z(["tv-notice", { error: !!p.value }]),
 				"aria-live": "polite"
 			}, B(p.value || m.value), 3)) : Z("", !0),
-			J("section", WL, [n[21] ||= Ra("<div class=\"tlink-orbit\" aria-hidden=\"true\"><i class=\"hub\"></i><i class=\"spudlet\"></i><i class=\"little\"></i></div><div><span class=\"tv-eyebrow\">One Tater, every surface connected</span><h2>Spud Link</h2><p> Share models and tools with the Tater App, Spudlets, and Tater Open WebUI. </p></div>", 2), J("div", GL, [J("span", { class: z({ connected: T.value || C.value.length > 0 }) }, null, 2), X(" " + B(T.value ? "Hub connected" : C.value.length ? `${C.value.length} linked` : D.value), 1)])]),
-			J("nav", KL, [
+			J("section", tR, [n[21] ||= Ra("<div class=\"tlink-orbit\" aria-hidden=\"true\"><i class=\"hub\"></i><i class=\"spudlet\"></i><i class=\"little\"></i></div><div><span class=\"tv-eyebrow\">One Tater, every surface connected</span><h2>Spud Link</h2><p> Share models and tools with the Tater App, Spudlets, and Tater Open WebUI. </p></div>", 2), J("div", nR, [J("span", { class: z({ connected: T.value || C.value.length > 0 }) }, null, 2), X(" " + B(T.value ? "Hub connected" : C.value.length ? `${C.value.length} linked` : D.value), 1)])]),
+			J("nav", rR, [
 				J("button", {
 					type: "button",
 					class: z({ active: c.value === "pair" }),
@@ -24552,8 +24645,8 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 					onClick: n[2] ||= (e) => N("settings")
 				}, " Settings ", 2)
 			]),
-			c.value === "pair" ? (K(), q(G, { key: 1 }, [J("div", qL, [
-				J("section", JL, [
+			c.value === "pair" ? (K(), q(G, { key: 1 }, [J("div", iR, [
+				J("section", aR, [
 					n[26] ||= J("header", null, [
 						J("span", { class: "tv-eyebrow" }, "Tater App"),
 						J("h2", null, "Pair by QR"),
@@ -24584,30 +24677,30 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						type: "button",
 						disabled: E.value,
 						onClick: n[5] ||= (e) => re("little_spud")
-					}, " Show Tater App QR ", 8, YL)
+					}, " Show Tater App QR ", 8, oR)
 				]),
-				J("section", XL, [n[27] ||= Ra("<header><span class=\"tv-eyebrow\">Spudlet</span><h2>Link another Tater</h2><p> Create a short, single-use code to paste into another full Tater. </p></header><div class=\"tlink-pair-steps\"><strong>1</strong><span>Open Spud Link on the other Tater.</span><strong>2</strong><span>Paste the Hub URL and code there.</span><strong>3</strong><span>The permanent token is saved automatically.</span></div>", 2), J("button", {
+				J("section", sR, [n[27] ||= Ra("<header><span class=\"tv-eyebrow\">Spudlet</span><h2>Link another Tater</h2><p> Create a short, single-use code to paste into another full Tater. </p></header><div class=\"tlink-pair-steps\"><strong>1</strong><span>Open Spud Link on the other Tater.</span><strong>2</strong><span>Paste the Hub URL and code there.</span><strong>3</strong><span>The permanent token is saved automatically.</span></div>", 2), J("button", {
 					class: "tv-button primary",
 					type: "button",
 					disabled: E.value,
 					onClick: n[6] ||= (e) => re("spudlet")
-				}, " Create Spudlet code ", 8, ZL)]),
-				J("section", QL, [n[28] ||= Ra("<header><span class=\"tv-eyebrow\">Tater Open WebUI</span><h2>Link the coding workspace</h2><p> Give Tater Open WebUI normal chat, Hydra tools, speech recognition, and Tater&#39;s configured voice through one revocable connection. </p></header><div class=\"tlink-pair-steps\"><strong>1</strong><span>Open Tater settings in Tater Open WebUI.</span><strong>2</strong><span>Enter this Tater&#39;s URL and the one-time code.</span><strong>3</strong><span>Chat, Hydra, STT, and TTS connect together.</span></div>", 2), J("button", {
+				}, " Create Spudlet code ", 8, cR)]),
+				J("section", lR, [n[28] ||= Ra("<header><span class=\"tv-eyebrow\">Tater Open WebUI</span><h2>Link the coding workspace</h2><p> Give Tater Open WebUI normal chat, Hydra tools, speech recognition, and Tater&#39;s configured voice through one revocable connection. </p></header><div class=\"tlink-pair-steps\"><strong>1</strong><span>Open Tater settings in Tater Open WebUI.</span><strong>2</strong><span>Enter this Tater&#39;s URL and the one-time code.</span><strong>3</strong><span>Chat, Hydra, STT, and TTS connect together.</span></div>", 2), J("button", {
 					class: "tv-button primary",
 					type: "button",
 					disabled: E.value,
 					onClick: n[7] ||= (e) => re("tater_open_webui")
-				}, " Create Tater Open WebUI code ", 8, $L)])
-			]), J("section", eR, [J("header", tR, [n[30] ||= J("div", null, [
+				}, " Create Tater Open WebUI code ", 8, uR)])
+			]), J("section", dR, [J("header", fR, [n[30] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Linked Spuds"),
 				J("h2", null, "Devices connected to this Tater"),
 				J("p", null, "Live status refreshes every five seconds.")
-			], -1), J("div", nR, [J("span", rR, [n[29] ||= J("i", null, null, -1), X(B(C.value.length) + " linked", 1)]), J("button", {
+			], -1), J("div", pR, [J("span", mR, [n[29] ||= J("i", null, null, -1), X(B(C.value.length) + " linked", 1)]), J("button", {
 				class: "tv-button",
 				type: "button",
 				disabled: d.value,
 				onClick: n[8] ||= (e) => L()
-			}, B(d.value ? "Refreshing…" : "Refresh"), 9, iR)])]), C.value.length ? (K(), q("div", aR, [(K(!0), q(G, null, W(C.value, (e) => (K(), q("article", {
+			}, B(d.value ? "Refreshing…" : "Refresh"), 9, hR)])]), C.value.length ? (K(), q("div", gR, [(K(!0), q(G, null, W(C.value, (e) => (K(), q("article", {
 				key: String(e.id || e.name),
 				class: "tlink-node-row"
 			}, [
@@ -24615,31 +24708,31 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				J("div", null, [
 					J("strong", null, B(e.name || e.id || "Linked Spud"), 1),
 					J("small", null, B(le(e.role)) + " · last seen " + B(ue(e.last_seen_at)), 1),
-					J("div", oR, [
-						e.last_remote_addr ? (K(), q("span", sR, "IP " + B(e.last_remote_addr), 1)) : Z("", !0),
-						e.version ? (K(), q("span", cR, "v" + B(e.version), 1)) : Z("", !0),
-						e.remote_mode ? (K(), q("span", lR, B(e.remote_mode), 1)) : Z("", !0)
+					J("div", _R, [
+						e.last_remote_addr ? (K(), q("span", vR, "IP " + B(e.last_remote_addr), 1)) : Z("", !0),
+						e.version ? (K(), q("span", yR, "v" + B(e.version), 1)) : Z("", !0),
+						e.remote_mode ? (K(), q("span", bR, B(e.remote_mode), 1)) : Z("", !0)
 					])
 				]),
-				J("div", uR, [e.role === "little_spud" ? (K(), q("button", {
+				J("div", xR, [e.role === "little_spud" ? (K(), q("button", {
 					key: 0,
 					class: "tv-button",
 					type: "button",
 					disabled: _.value === String(e.id || ""),
 					onClick: (t) => ce(e)
-				}, B(e.settings_access ? "Disable Manage Settings" : "Allow Manage Settings"), 9, dR)) : Z("", !0), J("button", {
+				}, B(e.settings_access ? "Disable Manage Settings" : "Allow Manage Settings"), 9, SR)) : Z("", !0), J("button", {
 					class: "tv-button danger",
 					type: "button",
 					disabled: g.value === String(e.id || ""),
 					onClick: (t) => se(e)
-				}, B(g.value === String(e.id || "") ? "Revoking…" : "Revoke"), 9, fR)])
-			]))), 128))])) : (K(), q("div", pR, " No linked clients yet. Create a QR or pairing code above to connect one. "))])], 64)) : c.value === "spudlet" ? (K(), q(G, { key: 2 }, [J("section", mR, [
+				}, B(g.value === String(e.id || "") ? "Revoking…" : "Revoke"), 9, CR)])
+			]))), 128))])) : (K(), q("div", wR, " No linked clients yet. Create a QR or pairing code above to connect one. "))])], 64)) : c.value === "spudlet" ? (K(), q(G, { key: 2 }, [J("section", TR, [
 				n[36] ||= J("header", { class: "tv-panel-head" }, [J("div", null, [
 					J("span", { class: "tv-eyebrow" }, "Upstream Hub"),
 					J("h2", null, "Connect this Tater to a Spud Hub"),
 					J("p", null, " Create a Spudlet code on the main Tater, then paste its address and code here. ")
 				]), J("span", { class: "tlink-mode-chip" }, "Spudlet")], -1),
-				J("div", hR, [J("label", gR, [
+				J("div", ER, [J("label", DR, [
 					n[32] ||= X("Spud Hub URL", -1),
 					U(J("input", {
 						"onUpdate:modelValue": n[9] ||= (e) => v.hub_url = e,
@@ -24648,38 +24741,38 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						onInput: M
 					}, null, 544), [[$, v.hub_url]]),
 					n[33] ||= J("small", null, "Use its LAN address at home or its public Tater Tunnel address.", -1)
-				]), J("label", _R, [n[34] ||= X("Spudlet pairing code", -1), U(J("input", {
+				]), J("label", OR, [n[34] ||= X("Spudlet pairing code", -1), U(J("input", {
 					"onUpdate:modelValue": n[10] ||= (e) => h.value = e,
 					type: "text",
 					autocomplete: "off",
 					placeholder: "SPUD-XXXXXX-XXXXXX"
 				}, null, 512), [[$, h.value]])])]),
 				J("div", { class: z(["tlink-connection", { connected: T.value }]) }, [n[35] ||= J("span", { class: "tlink-node-dot" }, null, -1), J("div", null, [J("strong", null, B(T.value ? `Connected to ${w.value.hub_name || "Spud Hub"}` : "Not connected to a Spud Hub"), 1), J("small", null, B(T.value ? `${w.value.hub_url || v.hub_url} · paired ${ue(w.value.connected_at)}` : "Connecting changes this Tater to Spudlet mode and saves its private token."), 1)])], 2),
-				J("div", vR, [J("button", {
+				J("div", kR, [J("button", {
 					class: "tv-button primary",
 					type: "button",
 					disabled: u.value,
 					onClick: ae
-				}, B(u.value ? "Connecting…" : "Connect to Spud Hub"), 9, yR), T.value ? (K(), q("button", {
+				}, B(u.value ? "Connecting…" : "Connect to Spud Hub"), 9, AR), T.value ? (K(), q("button", {
 					key: 0,
 					class: "tv-button danger",
 					type: "button",
 					disabled: l.value,
 					onClick: oe
-				}, " Disconnect ", 8, bR)) : Z("", !0)])
-			]), J("section", xR, [J("header", SR, [n[38] ||= J("div", null, [
+				}, " Disconnect ", 8, jR)) : Z("", !0)])
+			]), J("section", MR, [J("header", NR, [n[38] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Model routing"),
 				J("h2", null, "Choose what runs on the Hub"),
 				J("p", null, " Wake word detection stays on this device. Other model work can run here or on the paired Hub. ")
-			], -1), J("label", CR, [U(J("input", {
+			], -1), J("label", PR, [U(J("input", {
 				"onUpdate:modelValue": n[11] ||= (e) => v.model_routing_enabled = e,
 				class: "tv-checkbox",
 				type: "checkbox",
 				onChange: M
-			}, null, 544), [[Ds, v.model_routing_enabled]]), n[37] ||= J("span", null, [J("strong", null, "Use Hub for all models"), J("small", null, "Recommended on low-power installs")], -1)])]), J("div", wR, [(K(), q(G, null, W(a, (e) => J("label", {
+			}, null, 544), [[Ds, v.model_routing_enabled]]), n[37] ||= J("span", null, [J("strong", null, "Use Hub for all models"), J("small", null, "Recommended on low-power installs")], -1)])]), J("div", FR, [(K(), q(G, null, W(a, (e) => J("label", {
 				key: e.id,
 				class: z(["tlink-route", { hub: A(e.id) }])
-			}, [J("span", null, [J("strong", null, B(e.label), 1), J("small", null, B(e.note), 1)]), J("span", null, [e.id === "llm" ? (K(), q("em", TR, "Spud Hub")) : U((K(), q("select", {
+			}, [J("span", null, [J("strong", null, B(e.label), 1), J("small", null, B(e.note), 1)]), J("span", null, [e.id === "llm" ? (K(), q("em", IR, "Spud Hub")) : U((K(), q("select", {
 				key: 1,
 				"onUpdate:modelValue": (t) => v.routes[e.id] = t,
 				disabled: v.model_routing_enabled,
@@ -24688,9 +24781,9 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				J("option", { value: "auto" }, "Auto", -1),
 				J("option", { value: "hub" }, "Spud Hub", -1),
 				J("option", { value: "local" }, "This Tater", -1)
-			]], 40, ER)), [[As, v.routes[e.id]]]), J("small", null, B(A(e.id) ? "Loaded on Spud Hub" : "Runs on this Tater"), 1)])], 2)), 64))])])], 64)) : (K(), q(G, { key: 3 }, [J("div", DR, [J("section", OR, [
+			]], 40, LR)), [[As, v.routes[e.id]]]), J("small", null, B(A(e.id) ? "Loaded on Spud Hub" : "Runs on this Tater"), 1)])], 2)), 64))])])], 64)) : (K(), q(G, { key: 3 }, [J("div", RR, [J("section", zR, [
 				n[44] ||= J("header", null, [J("span", { class: "tv-eyebrow" }, "Role"), J("h2", null, "How this Tater uses Spud Link")], -1),
-				J("div", kR, [J("label", null, [n[41] ||= X("Spud Link mode", -1), U(J("select", {
+				J("div", BR, [J("label", null, [n[41] ||= X("Spud Link mode", -1), U(J("select", {
 					"onUpdate:modelValue": n[12] ||= (e) => v.mode = e,
 					onChange: M
 				}, [...n[40] ||= [
@@ -24706,51 +24799,51 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 					}, null, 544), [[$, v.node_name]]),
 					n[43] ||= J("small", null, "Shown to linked devices and the upstream Hub.", -1)
 				])]),
-				J("div", AR, [J("strong", null, B(D.value), 1), J("span", null, B(O.value), 1)])
-			]), J("section", jR, [n[52] ||= J("header", null, [J("span", { class: "tv-eyebrow" }, "Pairing & privacy"), J("h2", null, "Connection policy")], -1), J("div", MR, [
-				J("label", NR, [U(J("input", {
+				J("div", VR, [J("strong", null, B(D.value), 1), J("span", null, B(O.value), 1)])
+			]), J("section", HR, [n[52] ||= J("header", null, [J("span", { class: "tv-eyebrow" }, "Pairing & privacy"), J("h2", null, "Connection policy")], -1), J("div", UR, [
+				J("label", WR, [U(J("input", {
 					"onUpdate:modelValue": n[14] ||= (e) => v.pairing_enabled = e,
 					class: "tv-checkbox",
 					type: "checkbox",
 					onChange: M
 				}, null, 544), [[Ds, v.pairing_enabled]]), n[45] ||= J("span", null, [J("strong", null, "Allow new pairing invites"), J("small", null, "Pair buttons enable this automatically.")], -1)]),
-				J("label", PR, [U(J("input", {
+				J("label", GR, [U(J("input", {
 					"onUpdate:modelValue": n[15] ||= (e) => v.allow_spudlets = e,
 					class: "tv-checkbox",
 					type: "checkbox",
 					onChange: M
 				}, null, 544), [[Ds, v.allow_spudlets]]), n[46] ||= J("span", null, [J("strong", null, "Allow Spudlets"), J("small", null, "Full Tater clients may connect.")], -1)]),
-				J("label", FR, [U(J("input", {
+				J("label", KR, [U(J("input", {
 					"onUpdate:modelValue": n[16] ||= (e) => v.allow_tater_open_webui = e,
 					class: "tv-checkbox",
 					type: "checkbox",
 					onChange: M
 				}, null, 544), [[Ds, v.allow_tater_open_webui]]), n[47] ||= J("span", null, [J("strong", null, "Allow Tater Open WebUI"), J("small", null, "The paired coding workspace may use chat, Hydra, STT, and TTS.")], -1)]),
-				J("label", IR, [U(J("input", {
+				J("label", qR, [U(J("input", {
 					"onUpdate:modelValue": n[17] ||= (e) => v.allow_little_spuds = e,
 					class: "tv-checkbox",
 					type: "checkbox",
 					onChange: M
 				}, null, 544), [[Ds, v.allow_little_spuds]]), n[48] ||= J("span", null, [J("strong", null, "Allow the Tater App"), J("small", null, "iOS and Android devices may pair.")], -1)]),
-				J("label", LR, [U(J("input", {
+				J("label", JR, [U(J("input", {
 					"onUpdate:modelValue": n[18] ||= (e) => v.little_spud_tools_enabled = e,
 					class: "tv-checkbox",
 					type: "checkbox",
 					onChange: M
 				}, null, 544), [[Ds, v.little_spud_tools_enabled]]), n[49] ||= J("span", null, [J("strong", null, "Tater App tool use"), J("small", null, "Allow paired companions to use Hydra tools.")], -1)]),
-				J("label", RR, [U(J("input", {
+				J("label", YR, [U(J("input", {
 					"onUpdate:modelValue": n[19] ||= (e) => v.telemetry_enabled = e,
 					class: "tv-checkbox",
 					type: "checkbox",
 					onChange: M
 				}, null, 544), [[Ds, v.telemetry_enabled]]), n[50] ||= J("span", null, [J("strong", null, "Telemetry"), J("small", null, "Keep linked-device health and activity metadata.")], -1)]),
-				J("label", zR, [U(J("input", {
+				J("label", XR, [U(J("input", {
 					"onUpdate:modelValue": n[20] ||= (e) => v.request_previews_enabled = e,
 					class: "tv-checkbox",
 					type: "checkbox",
 					onChange: M
 				}, null, 544), [[Ds, v.request_previews_enabled]]), n[51] ||= J("span", null, [J("strong", null, "Request previews"), J("small", null, "Off by default so activity remains metadata-first.")], -1)])
-			])])]), J("details", BR, [n[56] ||= J("summary", null, "Technical endpoints", -1), J("div", null, [
+			])])]), J("details", ZR, [n[56] ||= J("summary", null, "Technical endpoints", -1), J("div", null, [
 				n[53] ||= J("span", null, "LLM route", -1),
 				J("code", null, B(e.llmApiUrl), 1),
 				n[54] ||= J("span", null, "Model gateway", -1),
@@ -24758,47 +24851,47 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				n[55] ||= J("span", null, "Pair", -1),
 				J("code", null, B(e.pairApiUrl), 1)
 			])])], 64)),
-			c.value === "pair" ? Z("", !0) : (K(), q("footer", VR, [J("div", null, [J("strong", null, B(f.value ? "Unsaved Spud Link changes" : "Spud Link is synchronized"), 1), n[57] ||= J("span", null, "Live connection status continues to refresh while this tab is open.", -1)]), J("button", {
+			c.value === "pair" ? Z("", !0) : (K(), q("footer", QR, [J("div", null, [J("strong", null, B(f.value ? "Unsaved Spud Link changes" : "Spud Link is synchronized"), 1), n[57] ||= J("span", null, "Live connection status continues to refresh while this tab is open.", -1)]), J("button", {
 				class: "tv-button primary",
 				type: "button",
 				disabled: l.value || !f.value,
 				onClick: I
-			}, B(l.value ? "Saving…" : "Save Spud Link settings"), 9, HR)])),
+			}, B(l.value ? "Saving…" : "Save Spud Link settings"), 9, $R)])),
 			Y(Nf, {
 				open: y.open,
 				"backdrop-class": "tlink-modal-backdrop",
 				role: "presentation",
 				onClose: te
 			}, {
-				default: In(() => [J("section", UR, [J("header", null, [J("div", null, [n[58] ||= J("span", { class: "tv-eyebrow" }, "Spud Link", -1), J("h2", WR, B(y.role === "spudlet" ? "Link a Spudlet" : y.role === "tater_open_webui" ? "Link Tater Open WebUI" : "Pair the Tater App"), 1)]), J("button", {
+				default: In(() => [J("section", ez, [J("header", null, [J("div", null, [n[58] ||= J("span", { class: "tv-eyebrow" }, "Spud Link", -1), J("h2", tz, B(y.role === "spudlet" ? "Link a Spudlet" : y.role === "tater_open_webui" ? "Link Tater Open WebUI" : "Pair the Tater App"), 1)]), J("button", {
 					class: "tv-button",
 					type: "button",
 					onClick: te
-				}, " Close ")]), y.phase === "loading" ? (K(), q("div", GR, [
+				}, " Close ")]), y.phase === "loading" ? (K(), q("div", nz, [
 					n[59] ||= J("span", { class: "tlink-loader" }, null, -1),
 					n[60] ||= J("strong", null, "Creating a secure invitation…", -1),
 					J("small", null, B(y.message), 1)
-				])) : y.phase === "success" ? (K(), q("div", KR, [
+				])) : y.phase === "success" ? (K(), q("div", rz, [
 					n[61] ||= J("span", { class: "tlink-check" }, "✓", -1),
 					n[62] ||= J("strong", null, "Connected!", -1),
 					J("small", null, B(y.message), 1)
-				])) : y.phase === "error" ? (K(), q("div", qR, [
+				])) : y.phase === "error" ? (K(), q("div", iz, [
 					n[63] ||= J("span", { class: "tlink-check" }, "!", -1),
 					n[64] ||= J("strong", null, "Pairing failed", -1),
 					J("small", null, B(y.message), 1)
-				])) : (K(), q("div", JR, [
+				])) : (K(), q("div", az, [
 					y.role === "little_spud" ? (K(), q("img", {
 						key: 0,
 						class: "tlink-qr",
 						src: y.qr,
 						alt: "Tater App pairing QR code"
-					}, null, 8, YR)) : (K(), q("div", XR, [J("code", null, B(y.code), 1), J("button", {
+					}, null, 8, oz)) : (K(), q("div", sz, [J("code", null, B(y.code), 1), J("button", {
 						class: "tv-button",
 						type: "button",
 						onClick: ie
 					}, " Copy ")])),
 					J("strong", null, B(y.message), 1),
-					J("small", null, [n[65] ||= X("Waiting for connection", -1), y.expiresAt ? (K(), q("span", ZR, " · expires " + B((/* @__PURE__ */ new Date(y.expiresAt * 1e3)).toLocaleTimeString([], {
+					J("small", null, [n[65] ||= X("Waiting for connection", -1), y.expiresAt ? (K(), q("span", cz, " · expires " + B((/* @__PURE__ */ new Date(y.expiresAt * 1e3)).toLocaleTimeString([], {
 						hour: "numeric",
 						minute: "2-digit"
 					})), 1)) : Z("", !0)])
@@ -24807,15 +24900,15 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 			}, 8, ["open"])
 		]));
 	}
-}), $R = { class: "system-task-process" }, ez = { key: 0 }, tz = { class: "system-task-cell" }, nz = { class: "system-task-cell" }, rz = { class: "system-task-cell" }, iz = {
+}), uz = { class: "system-task-process" }, dz = { key: 0 }, fz = { class: "system-task-cell" }, pz = { class: "system-task-cell" }, mz = { class: "system-task-cell" }, hz = {
 	key: 0,
 	class: "system-task-error"
-}, az = { class: "system-task-command" }, oz = ["disabled"], sz = {
+}, gz = { class: "system-task-command" }, _z = ["disabled"], vz = {
 	key: 1,
 	class: "tv-button",
 	type: "button",
 	disabled: ""
-}, cz = /* @__PURE__ */ Sr({
+}, yz = /* @__PURE__ */ Sr({
 	__name: "SystemTaskCard",
 	props: {
 		task: {},
@@ -24876,51 +24969,51 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 			return t ? t < 60 ? `Every ${Math.round(t)}s` : t < 3600 ? `Every ${Math.round(t / 60)}m` : t < 86400 ? `Every ${Math.round(t / 3600)}h` : `Every ${Math.round(t / 86400)}d` : "Off";
 		}
 		return (t, n) => (K(), q("article", { class: z(["system-task-card", `tone-${g.value}`]) }, [
-			J("div", $R, [
+			J("div", uz, [
 				J("div", null, [n[1] ||= J("i", { class: "system-task-process-dot" }, null, -1), J("h3", null, B(o.value), 1)]),
-				s.value ? (K(), q("p", ez, B(s.value), 1)) : Z("", !0),
+				s.value ? (K(), q("p", dz, B(s.value), 1)) : Z("", !0),
 				J("small", null, B(Number(e.task.run_count || 0) ? `${Number(e.task.run_count)} completed run${Number(e.task.run_count) === 1 ? "" : "s"}` : "Waiting for its first run"), 1)
 			]),
-			J("div", tz, [n[2] ||= J("span", null, "Schedule", -1), J("strong", null, B(m.value), 1)]),
-			J("div", nz, [
+			J("div", fz, [n[2] ||= J("span", null, "Schedule", -1), J("strong", null, B(m.value), 1)]),
+			J("div", pz, [
 				n[3] ||= J("span", null, "Last activity", -1),
 				J("strong", null, B(y(e.task.finished_at)), 1),
 				J("small", null, B(_.value === "—" ? "No duration yet" : _.value), 1)
 			]),
-			J("div", rz, [J("span", null, B(e.task.next_run_label ? "Trigger" : "Next / trigger"), 1), J("strong", null, B(v.value), 1)]),
-			e.task.last_error ? (K(), q("div", iz, B(e.task.last_error), 1)) : Z("", !0),
-			J("div", az, [J("span", { class: z(["system-task-status", `tone-${g.value}`]) }, [n[4] ||= J("i", null, null, -1), X(B(h.value), 1)], 2), d.value ? (K(), q("button", {
+			J("div", mz, [J("span", null, B(e.task.next_run_label ? "Trigger" : "Next / trigger"), 1), J("strong", null, B(v.value), 1)]),
+			e.task.last_error ? (K(), q("div", hz, B(e.task.last_error), 1)) : Z("", !0),
+			J("div", gz, [J("span", { class: z(["system-task-status", `tone-${g.value}`]) }, [n[4] ||= J("i", null, null, -1), X(B(h.value), 1)], 2), d.value ? (K(), q("button", {
 				key: 0,
 				class: "tv-button",
 				type: "button",
 				disabled: p.value,
 				onClick: n[0] ||= (t) => r("run", a.value, e.coreKey)
-			}, B(e.busy ? "Starting…" : l.value ? "Running…" : "Run now"), 9, oz)) : (K(), q("button", sz, "Automatic"))])
+			}, B(e.busy ? "Starting…" : l.value ? "Running…" : "Run now"), 9, _z)) : (K(), q("button", vz, "Automatic"))])
 		], 2));
 	}
-}), lz = { class: "tset-resource tsystem-tasks" }, uz = {
+}), bz = { class: "tset-resource tsystem-tasks" }, xz = {
 	key: 0,
 	class: "tv-notice error",
 	"aria-live": "polite"
-}, dz = { class: "tv-panel tset-form-card" }, fz = { class: "tsystem-head" }, pz = { class: "tsystem-live-state" }, mz = { class: "system-task-health" }, hz = { key: 0 }, gz = { class: "system-task-summary" }, _z = {
+}, Sz = { class: "tv-panel tset-form-card" }, Cz = { class: "tsystem-head" }, wz = { class: "tsystem-live-state" }, Tz = { class: "system-task-health" }, Ez = { key: 0 }, Dz = { class: "system-task-summary" }, Oz = {
 	key: 1,
 	class: "system-task-sections"
-}, vz = { class: "system-task-section" }, yz = { class: "system-task-section-head" }, bz = {
+}, kz = { class: "system-task-section" }, Az = { class: "system-task-section-head" }, jz = {
 	key: 0,
 	class: "system-task-grid"
-}, xz = {
+}, Mz = {
 	key: 1,
 	class: "tv-empty"
-}, Sz = { class: "system-task-section" }, Cz = { class: "system-task-section-head" }, wz = { class: "system-task-core-groups" }, Tz = { class: "system-task-group-head" }, Ez = {
+}, Nz = { class: "system-task-section" }, Pz = { class: "system-task-section-head" }, Fz = { class: "system-task-core-groups" }, Iz = { class: "system-task-group-head" }, Lz = {
 	key: 0,
 	class: "system-task-grid"
-}, Dz = {
+}, Rz = {
 	key: 1,
 	class: "tv-empty"
-}, Oz = {
+}, zz = {
 	key: 0,
 	class: "tv-empty"
-}, kz = /* @__PURE__ */ Sr({
+}, Bz = /* @__PURE__ */ Sr({
 	__name: "SystemTasksSettings",
 	props: {
 		endpoint: {},
@@ -25003,9 +25096,9 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 			u = !0, await F(), P(2e3);
 		}), Gr(() => {
 			u = !1, N();
-		}), (e, t) => (K(), q("section", lz, [
-			s.value ? (K(), q("div", uz, B(s.value), 1)) : Z("", !0),
-			J("section", dz, [J("header", fz, [t[1] ||= J("div", null, [
+		}), (e, t) => (K(), q("section", bz, [
+			s.value ? (K(), q("div", xz, B(s.value), 1)) : Z("", !0),
+			J("section", Sz, [J("header", Cz, [t[1] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Background work"),
 				J("h2", null, "System tasks"),
 				J("p", null, "Live status for snapshots, maintenance jobs, and tasks provided by installed Cores.")
@@ -25013,23 +25106,23 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				class: z(["tsystem-live", { issue: !!s.value }]),
 				role: "status",
 				"aria-live": "polite"
-			}, [J("span", pz, [t[0] ||= J("i", null, null, -1), X(B(D.value), 1)]), J("small", null, B(o.value ? `Updated ${O.value}` : "Loading process status…"), 1)], 2)]), J("div", {
+			}, [J("span", wz, [t[0] ||= J("i", null, null, -1), X(B(D.value), 1)]), J("small", null, B(o.value ? `Updated ${O.value}` : "Loading process status…"), 1)], 2)]), J("div", {
 				class: z(["system-task-overview", `tone-${T.value}`]),
 				"aria-live": "polite"
-			}, [J("div", mz, [J("div", {
+			}, [J("div", Tz, [J("div", {
 				class: "system-task-health-ring",
 				style: re(w.value)
 			}, [J("span", null, B(C.value) + "%", 1), t[2] ||= J("small", null, "healthy", -1)], 4), J("div", null, [
 				t[3] ||= J("span", null, "Overall process health", -1),
 				J("strong", null, B(E.value), 1),
-				J("small", null, [X(B(f.value.length) + " Tater · " + B(h.value.length) + " Core", 1), b.value ? (K(), q("span", hz, " · " + B(b.value) + " disabled", 1)) : Z("", !0)])
-			])]), J("div", gz, [
+				J("small", null, [X(B(f.value.length) + " Tater · " + B(h.value.length) + " Core", 1), b.value ? (K(), q("span", Ez, " · " + B(b.value) + " disabled", 1)) : Z("", !0)])
+			])]), J("div", Dz, [
 				J("div", null, [t[4] ||= J("span", null, "Processes", -1), J("strong", null, B(_.value), 1)]),
 				J("div", null, [t[5] ||= J("span", null, "Running", -1), J("strong", null, B(v.value), 1)]),
 				J("div", null, [t[6] ||= J("span", null, "Ready", -1), J("strong", null, B(x.value), 1)]),
 				J("div", { class: z({ alert: y.value }) }, [t[7] ||= J("span", null, "Issues", -1), J("strong", null, B(y.value), 1)], 2)
 			])], 2)]),
-			o.value ? (K(), q("div", _z, [J("section", vz, [J("header", yz, [t[8] ||= J("div", null, [J("span", null, "Tater"), J("h2", null, "Scheduled tasks")], -1), J("strong", null, B(f.value.length) + " process" + B(f.value.length === 1 ? "" : "es"), 1)]), f.value.length ? (K(), q("div", bz, [t[9] ||= J("div", {
+			o.value ? (K(), q("div", Oz, [J("section", kz, [J("header", Az, [t[8] ||= J("div", null, [J("span", null, "Tater"), J("h2", null, "Scheduled tasks")], -1), J("strong", null, B(f.value.length) + " process" + B(f.value.length === 1 ? "" : "es"), 1)]), f.value.length ? (K(), q("div", jz, [t[9] ||= J("div", {
 				class: "system-task-list-head",
 				"aria-hidden": "true"
 			}, [
@@ -25038,16 +25131,16 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				J("span", null, "Last activity"),
 				J("span", null, "Next / trigger"),
 				J("span", null, "Status")
-			], -1), (K(!0), q(G, null, W(f.value, (e) => (K(), Aa(cz, {
+			], -1), (K(!0), q(G, null, W(f.value, (e) => (K(), Aa(yz, {
 				key: e.id,
 				task: e,
 				busy: j(e.id),
 				onRun: I
-			}, null, 8, ["task", "busy"]))), 128))])) : (K(), q("p", xz, "No Tater system tasks are registered."))]), J("section", Sz, [J("header", Cz, [t[10] ||= J("div", null, [J("span", null, "Installed Cores"), J("h2", null, "Core tasks")], -1), J("strong", null, B(h.value.length) + " process" + B(h.value.length === 1 ? "" : "es"), 1)]), J("div", wz, [
+			}, null, 8, ["task", "busy"]))), 128))])) : (K(), q("p", Mz, "No Tater system tasks are registered."))]), J("section", Nz, [J("header", Pz, [t[10] ||= J("div", null, [J("span", null, "Installed Cores"), J("h2", null, "Core tasks")], -1), J("strong", null, B(h.value.length) + " process" + B(h.value.length === 1 ? "" : "es"), 1)]), J("div", Fz, [
 				(K(!0), q(G, null, W(p.value, (e) => (K(), q("section", {
 					key: e.core_key,
 					class: "system-task-core-group"
-				}, [J("header", Tz, [J("div", null, [t[11] ||= J("span", null, "Core tasks", -1), J("h3", null, B(e.label || e.core_key || "Core"), 1)]), J("span", { class: z(["system-task-core-state", e.running ? "running" : "stopped"]) }, [t[12] ||= J("i", null, null, -1), X(B(e.running ? "Core running" : "Core stopped"), 1)], 2)]), Array.isArray(e.tasks) && e.tasks.length ? (K(), q("div", Ez, [t[13] ||= J("div", {
+				}, [J("header", Iz, [J("div", null, [t[11] ||= J("span", null, "Core tasks", -1), J("h3", null, B(e.label || e.core_key || "Core"), 1)]), J("span", { class: z(["system-task-core-state", e.running ? "running" : "stopped"]) }, [t[12] ||= J("i", null, null, -1), X(B(e.running ? "Core running" : "Core stopped"), 1)], 2)]), Array.isArray(e.tasks) && e.tasks.length ? (K(), q("div", Lz, [t[13] ||= J("div", {
 					class: "system-task-list-head",
 					"aria-hidden": "true"
 				}, [
@@ -25056,7 +25149,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 					J("span", null, "Last activity"),
 					J("span", null, "Next / trigger"),
 					J("span", null, "Status")
-				], -1), (K(!0), q(G, null, W(e.tasks, (t) => (K(), Aa(cz, {
+				], -1), (K(!0), q(G, null, W(e.tasks, (t) => (K(), Aa(yz, {
 					key: t.id,
 					task: t,
 					"core-key": String(e.core_key || ""),
@@ -25066,8 +25159,8 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 					"task",
 					"core-key",
 					"busy"
-				]))), 128))])) : (K(), q("p", Dz, "This Core does not expose background tasks."))]))), 128)),
-				p.value.length ? Z("", !0) : (K(), q("p", Oz, "No installed Cores expose background tasks yet.")),
+				]))), 128))])) : (K(), q("p", Rz, "This Core does not expose background tasks."))]))), 128)),
+				p.value.length ? Z("", !0) : (K(), q("p", zz, "No installed Cores expose background tasks yet.")),
 				(K(!0), q(G, null, W(m.value, (e) => (K(), q("div", {
 					key: `${e.core_key}-${e.error}`,
 					class: "tv-notice error"
@@ -25075,51 +25168,51 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 			])])])) : Z("", !0)
 		]));
 	}
-}), Az = { class: "tm-stack tvoice-firmware" }, jz = {
+}), Vz = { class: "tm-stack tvoice-firmware" }, Hz = {
 	key: 0,
 	class: "tv-notice error"
-}, Mz = { class: "tm-form-card tvoice-firmware-overview" }, Nz = { class: "tvoice-firmware-summary" }, Pz = {
+}, Uz = { class: "tm-form-card tvoice-firmware-overview" }, Wz = { class: "tvoice-firmware-summary" }, Gz = {
 	key: 0,
 	class: "tvoice-updates"
-}, Fz = ["disabled"], Iz = { class: "tvoice-update-list" }, Lz = ["disabled", "onClick"], Rz = {
+}, Kz = ["disabled"], qz = { class: "tvoice-update-list" }, Jz = ["disabled", "onClick"], Yz = {
 	key: 1,
 	class: "tm-status-card live"
-}, zz = { class: "tm-inline-actions tvoice-firmware-primary-actions" }, Bz = ["disabled"], Vz = ["disabled"], Hz = { class: "tvoice-progress-icon" }, Uz = {
+}, Xz = { class: "tm-inline-actions tvoice-firmware-primary-actions" }, Zz = ["disabled"], Qz = ["disabled"], $z = { class: "tvoice-progress-icon" }, eB = {
 	class: "tv-modal tvoice-flasher-modal",
 	role: "dialog",
 	"aria-modal": "true",
 	"aria-labelledby": "tvoice-flasher-title"
-}, Wz = {
+}, tB = {
 	class: "tvoice-flash-methods",
 	role: "tablist",
 	"aria-label": "Firmware install method"
-}, Gz = { class: "tvoice-flash-step" }, Kz = { class: "tvoice-target-picker" }, qz = ["onClick"], Jz = ["src", "alt"], Yz = {
+}, nB = { class: "tvoice-flash-step" }, rB = { class: "tvoice-target-picker" }, iB = ["onClick"], aB = ["src", "alt"], oB = {
 	key: 0,
 	class: "tv-notice"
-}, Xz = {
+}, sB = {
 	key: 0,
 	class: "tvoice-flash-step"
-}, Zz = { class: "tvoice-image-picker" }, Qz = {
+}, cB = { class: "tvoice-image-picker" }, lB = {
 	key: 1,
 	class: "tvoice-flash-step"
-}, $z = { class: "tm-field" }, eB = ["value"], tB = {
+}, uB = { class: "tm-field" }, dB = ["value"], fB = {
 	key: 2,
 	class: "tvoice-firmware-target"
-}, nB = ["src", "alt"], rB = { class: "tm-detail-list" }, iB = {
+}, pB = ["src", "alt"], mB = { class: "tm-detail-list" }, hB = {
 	key: 3,
 	class: "tm-status-card"
-}, aB = {
+}, gB = {
 	key: 4,
 	class: "tm-status-card live"
-}, oB = ["href"], sB = { class: "tvoice-flasher-footer" }, cB = ["disabled"], lB = ["disabled"], uB = ["disabled"], dB = ["disabled"], fB = ["disabled"], pB = {
+}, _B = ["href"], vB = { class: "tvoice-flasher-footer" }, yB = ["disabled"], bB = ["disabled"], xB = ["disabled"], SB = ["disabled"], CB = ["disabled"], wB = {
 	class: "tv-modal tvoice-progress-modal",
 	role: "dialog",
 	"aria-modal": "true",
 	"aria-labelledby": "tvoice-progress-title"
-}, mB = { class: "tv-eyebrow" }, hB = { id: "tvoice-progress-title" }, gB = ["value"], _B = {
+}, TB = { class: "tv-eyebrow" }, EB = { id: "tvoice-progress-title" }, DB = ["value"], OB = {
 	key: 0,
 	class: "tvoice-update-queue"
-}, vB = { class: "tvoice-firmware-session" }, yB = ["disabled"], bB = /* @__PURE__ */ Sr({
+}, kB = { class: "tvoice-firmware-session" }, AB = ["disabled"], jB = /* @__PURE__ */ Sr({
 	__name: "VoiceFirmware",
 	props: {
 		payload: {},
@@ -25421,29 +25514,29 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 		}, {
 			deep: !0,
 			immediate: !0
-		}), Gr(V), (e, t) => (K(), q("section", Az, [
-			d.value ? (K(), q("div", jz, B(d.value), 1)) : Z("", !0),
+		}), Gr(V), (e, t) => (K(), q("section", Vz, [
+			d.value ? (K(), q("div", Hz, B(d.value), 1)) : Z("", !0),
 			(K(!0), q(G, null, W(A.value, (e) => (K(), q("div", {
 				key: e,
 				class: "tv-notice warning"
 			}, B(e), 1))), 128)),
-			J("article", Mz, [
+			J("article", Uz, [
 				J("header", null, [J("div", null, [
 					t[12] ||= J("span", { class: "tv-eyebrow" }, "Official Tater firmware", -1),
 					J("h3", null, B(j.value.available ? j.value.version || "Latest release ready" : "Firmware manifest unavailable"), 1),
 					t[13] ||= J("p", null, "Tater matches each connected satellite to its verified firmware family and installs updates one device at a time.", -1)
 				]), J("span", { class: z(["tv-live-pill", { warning: !j.value.available }]) }, [t[14] ||= J("i", null, null, -1), X(B(j.value.available ? `${j.value.device_count || 0} families ready` : "Unavailable"), 1)], 2)]),
-				J("div", Nz, [
+				J("div", Wz, [
 					J("div", null, [t[15] ||= J("span", null, "Connected targets", -1), J("strong", null, B(k.value.length), 1)]),
 					J("div", { class: z({ attention: O.value.length }) }, [t[16] ||= J("span", null, "Updates ready", -1), J("strong", null, B(O.value.length), 1)], 2),
 					t[17] ||= J("div", null, [J("span", null, "Install method"), J("strong", null, "Verified OTA")], -1)
 				]),
-				O.value.length ? (K(), q("section", Pz, [J("header", null, [t[18] ||= J("div", null, [J("h4", null, "Ready to update"), J("p", null, "Offline satellites are skipped. Updates continue if a device fails, with a result shown for each satellite.")], -1), J("button", {
+				O.value.length ? (K(), q("section", Gz, [J("header", null, [t[18] ||= J("div", null, [J("h4", null, "Ready to update"), J("p", null, "Offline satellites are skipped. Updates continue if a device fails, with a result shown for each satellite.")], -1), J("button", {
 					class: "tv-button primary",
 					type: "button",
 					disabled: !!u.value,
 					onClick: t[0] ||= (e) => Ne(O.value)
-				}, "Update All (" + B(O.value.length) + ")", 9, Fz)]), J("div", Iz, [(K(!0), q(G, null, W(O.value, (e) => (K(), q("div", { key: `${e.selector}:${e.template_key}` }, [
+				}, "Update All (" + B(O.value.length) + ")", 9, Kz)]), J("div", qz, [(K(!0), q(G, null, W(O.value, (e) => (K(), q("div", { key: `${e.selector}:${e.template_key}` }, [
 					t[20] ||= J("span", { class: "tvoice-update-mark" }, "↑", -1),
 					J("div", null, [J("strong", null, B(e.title || e.selector), 1), J("span", null, [
 						J("b", null, "App " + B(e.installed || "unknown") + " · Linux " + B(e.installed_system || "unknown"), 1),
@@ -25455,25 +25548,25 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						type: "button",
 						disabled: !!u.value || e.connected === !1,
 						onClick: (t) => Me(e)
-					}, B(e.connected === !1 ? "Offline" : "Update"), 9, Lz)
-				]))), 128))])])) : (K(), q("div", Rz, [J("div", null, [t[21] ||= J("strong", null, "Connected satellites are current", -1), J("span", null, B(k.value.length ? "No newer firmware is available for the matched devices." : "Connect a supported satellite to check its installed version."), 1)])])),
-				J("div", zz, [!O.value.length && k.value.length ? (K(), q("button", {
+					}, B(e.connected === !1 ? "Offline" : "Update"), 9, Jz)
+				]))), 128))])])) : (K(), q("div", Yz, [J("div", null, [t[21] ||= J("strong", null, "Connected satellites are current", -1), J("span", null, B(k.value.length ? "No newer firmware is available for the matched devices." : "Connect a supported satellite to check its installed version."), 1)])])),
+				J("div", Xz, [!O.value.length && k.value.length ? (K(), q("button", {
 					key: 0,
 					class: "tv-button",
 					type: "button",
 					disabled: !!u.value,
 					onClick: t[1] ||= (e) => Ne(k.value)
-				}, "Reinstall All Connected (" + B(k.value.length) + ")", 9, Bz)) : Z("", !0), J("button", {
+				}, "Reinstall All Connected (" + B(k.value.length) + ")", 9, Zz)) : Z("", !0), J("button", {
 					class: "tv-button",
 					type: "button",
 					disabled: !!u.value,
 					onClick: be
-				}, "Manual install or recovery", 8, Vz)])
+				}, "Manual install or recovery", 8, Qz)])
 			]),
 			f.value || p.value.length ? (K(), q("article", {
 				key: 1,
 				class: z(["tm-form-card tvoice-progress-dock", `state-${fe.value}`])
-			}, [J("div", null, [J("span", Hz, B(ae.value ? "↻" : fe.value === "failed" ? "!" : "✓"), 1), J("div", null, [J("strong", null, B(v.value), 1), J("small", null, [X(B(f.value?.message || pe.value), 1), y.value ? (K(), q(G, { key: 0 }, [X(" · " + B(y.value), 1)], 64)) : Z("", !0)])])]), J("div", null, [J("span", null, B(Math.round(de.value)) + "%", 1), J("button", {
+			}, [J("div", null, [J("span", $z, B(ae.value ? "↻" : fe.value === "failed" ? "!" : "✓"), 1), J("div", null, [J("strong", null, B(v.value), 1), J("small", null, [X(B(f.value?.message || pe.value), 1), y.value ? (K(), q(G, { key: 0 }, [X(" · " + B(y.value), 1)], 64)) : Z("", !0)])])]), J("div", null, [J("span", null, B(Math.round(de.value)) + "%", 1), J("button", {
 				class: "tv-button",
 				type: "button",
 				onClick: Se
@@ -25483,7 +25576,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				"backdrop-class": "tv-modal-backdrop tset-modal",
 				onClose: t[11] ||= (e) => g.value = !1
 			}, {
-				default: In(() => [J("section", Uz, [
+				default: In(() => [J("section", eB, [
 					J("header", null, [t[22] ||= J("div", null, [
 						J("span", { class: "tv-eyebrow" }, "Install or recover"),
 						J("h2", { id: "tvoice-flasher-title" }, "Manual firmware tools"),
@@ -25493,7 +25586,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						type: "button",
 						onClick: t[2] ||= (e) => g.value = !1
 					}, "Close")]),
-					J("div", Wz, [
+					J("div", tB, [
 						J("button", {
 							type: "button",
 							class: z({ active: i.value === "ota" }),
@@ -25510,9 +25603,9 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							onClick: t[5] ||= (e) => _e("browser_usb")
 						}, [...t[25] ||= [J("b", null, "Browser USB", -1), J("span", null, "Prepare an image for the secure web flasher.", -1)]], 2)
 					]),
-					J("section", Gz, [
+					J("section", nB, [
 						J("header", null, [t[27] ||= J("span", null, "1", -1), J("div", null, [J("h3", null, B(i.value === "ota" ? "Choose a connected satellite" : "Choose the hardware family"), 1), t[26] ||= J("p", null, "Tater only shows targets compatible with this install method.", -1)])]),
-						J("div", Kz, [(K(!0), q(G, null, W(P.value, (e) => (K(), q("button", {
+						J("div", rB, [(K(!0), q(G, null, W(P.value, (e) => (K(), q("button", {
 							key: Zt(yM)(e),
 							type: "button",
 							class: z({
@@ -25525,13 +25618,13 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 								key: 0,
 								src: String(e.hero_image_src),
 								alt: String(e.hero_image_alt || Zt(bM)(e))
-							}, null, 8, Jz)) : Z("", !0),
+							}, null, 8, aB)) : Z("", !0),
 							J("span", null, [J("b", null, B(e.title || Zt(bM)(e)), 1), J("small", null, B(e.detail || e.host || e.template_key || "Official Tater firmware"), 1)]),
 							t[28] ||= J("i", null, null, -1)
-						], 10, qz))), 128))]),
-						P.value.length ? Z("", !0) : (K(), q("div", Yz, B(w.value.empty_message || "No compatible firmware target is available."), 1))
+						], 10, iB))), 128))]),
+						P.value.length ? Z("", !0) : (K(), q("div", oB, B(w.value.empty_message || "No compatible firmware target is available."), 1))
 					]),
-					i.value !== "ota" && ee.value.path ? (K(), q("section", Xz, [t[31] ||= J("header", null, [J("span", null, "2"), J("div", null, [J("h3", null, "Choose what to preserve"), J("p", null, "A factory image is best for recovery; keep settings for a normal reinstall.")])], -1), J("div", Zz, [J("button", {
+					i.value !== "ota" && ee.value.path ? (K(), q("section", sB, [t[31] ||= J("header", null, [J("span", null, "2"), J("div", null, [J("h3", null, "Choose what to preserve"), J("p", null, "A factory image is best for recovery; keep settings for a normal reinstall.")])], -1), J("div", cB, [J("button", {
 						type: "button",
 						class: z({ active: s.value === "factory" }),
 						onClick: t[6] ||= (e) => s.value = "factory"
@@ -25540,27 +25633,27 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						class: z({ active: s.value === "ota" }),
 						onClick: t[7] ||= (e) => s.value = "ota"
 					}, [...t[30] ||= [J("b", null, "Keep settings", -1), J("span", null, "Install firmware without clearing provisioning.", -1)]], 2)])])) : Z("", !0),
-					i.value === "local_usb" && ne.value !== "amlogic_usb_burn" ? (K(), q("section", Qz, [
+					i.value === "local_usb" && ne.value !== "amlogic_usb_burn" ? (K(), q("section", lB, [
 						J("header", null, [J("span", null, B(ee.value.path ? "3" : "2"), 1), t[32] ||= J("div", null, [J("h3", null, "Select the USB serial port"), J("p", null, "Connect the satellite with a data cable before refreshing ports.")], -1)]),
-						J("label", $z, [t[34] ||= J("span", { class: "tm-field-label" }, "Serial port", -1), U(J("select", { "onUpdate:modelValue": t[8] ||= (e) => l.value = e }, [t[33] ||= J("option", { value: "" }, "Select a port", -1), (K(!0), q(G, null, W(c.value, (e) => (K(), q("option", {
+						J("label", uB, [t[34] ||= J("span", { class: "tm-field-label" }, "Serial port", -1), U(J("select", { "onUpdate:modelValue": t[8] ||= (e) => l.value = e }, [t[33] ||= J("option", { value: "" }, "Select a port", -1), (K(!0), q(G, null, W(c.value, (e) => (K(), q("option", {
 							key: Zt(yM)(e),
 							value: Zt(yM)(e)
-						}, B(Zt(bM)(e)), 9, eB))), 128))], 512), [[As, l.value]])]),
+						}, B(Zt(bM)(e)), 9, dB))), 128))], 512), [[As, l.value]])]),
 						J("button", {
 							class: "tm-link-button",
 							type: "button",
 							onClick: t[9] ||= (e) => Fe()
 						}, "Refresh connected ports")
 					])) : Z("", !0),
-					Object.keys(F.value).length ? (K(), q("section", tB, [F.value.hero_image_src ? (K(), q("img", {
+					Object.keys(F.value).length ? (K(), q("section", fB, [F.value.hero_image_src ? (K(), q("img", {
 						key: 0,
 						src: String(F.value.hero_image_src),
 						alt: String(F.value.hero_image_alt || F.value.title)
-					}, null, 8, nB)) : Z("", !0), J("div", null, [
+					}, null, 8, pB)) : Z("", !0), J("div", null, [
 						t[39] ||= J("span", { class: "tv-eyebrow" }, "Ready target", -1),
 						J("h4", null, B(F.value.title || o.value || a.value), 1),
 						J("p", null, B(F.value.subtitle || F.value.detail), 1),
-						J("dl", rB, [
+						J("dl", mB, [
 							t[35] ||= J("dt", null, "App", -1),
 							J("dd", null, B(F.value.installed_firmware_version || "unknown"), 1),
 							t[36] ||= J("dt", null, "Tater Linux", -1),
@@ -25571,36 +25664,36 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							J("dd", null, B(i.value === "ota" ? "Verified app + A/B system OTA" : ne.value === "amlogic_usb_burn" ? "Amlogic USB" : "ESP serial"), 1)
 						])
 					])])) : Z("", !0),
-					i.value === "ota" && F.value.usb_upgrade_required ? (K(), q("div", iB, [J("div", null, [t[40] ||= J("strong", null, "One-time USB upgrade required", -1), J("span", null, B(F.value.firmware_update_status), 1)])])) : Z("", !0),
-					m.value ? (K(), q("div", aB, [J("div", null, [t[41] ||= J("strong", null, "Browser image ready", -1), J("span", null, B(m.value.message), 1)]), m.value.binary_url ? (K(), q("a", {
+					i.value === "ota" && F.value.usb_upgrade_required ? (K(), q("div", hB, [J("div", null, [t[40] ||= J("strong", null, "One-time USB upgrade required", -1), J("span", null, B(F.value.firmware_update_status), 1)])])) : Z("", !0),
+					m.value ? (K(), q("div", gB, [J("div", null, [t[41] ||= J("strong", null, "Browser image ready", -1), J("span", null, B(m.value.message), 1)]), m.value.binary_url ? (K(), q("a", {
 						key: 0,
 						href: Te(m.value.binary_url),
 						class: "tv-button",
 						target: "_blank",
 						rel: "noreferrer"
-					}, "Download firmware image", 8, oB)) : Z("", !0)])) : Z("", !0),
-					J("footer", sB, [J("button", {
+					}, "Download firmware image", 8, _B)) : Z("", !0)])) : Z("", !0),
+					J("footer", vB, [J("button", {
 						class: "tv-button danger",
 						type: "button",
 						disabled: !!u.value,
 						onClick: ze
-					}, "Clean firmware cache", 8, cB), J("div", null, [i.value === "ota" ? (K(), q("button", {
+					}, "Clean firmware cache", 8, yB), J("div", null, [i.value === "ota" ? (K(), q("button", {
 						key: 0,
 						class: "tv-button primary",
 						type: "button",
 						disabled: !!u.value || !re.value,
 						onClick: t[10] ||= (e) => Me()
-					}, B(u.value === "ota" ? "Starting…" : "Install Latest OTA"), 9, lB)) : i.value === "local_usb" ? (K(), q(G, { key: 1 }, [J("button", {
+					}, B(u.value === "ota" ? "Starting…" : "Install Latest OTA"), 9, bB)) : i.value === "local_usb" ? (K(), q(G, { key: 1 }, [J("button", {
 						class: "tv-button",
 						type: "button",
 						disabled: !!u.value,
 						onClick: Le
-					}, "Open USB Logs", 8, uB), J("button", {
+					}, "Open USB Logs", 8, xB), J("button", {
 						class: "tv-button primary",
 						type: "button",
 						disabled: !!u.value || !ie.value,
 						onClick: Ie
-					}, B(u.value === "local-usb" ? "Starting…" : "Start Local USB Flash"), 9, dB)], 64)) : (K(), q(G, { key: 2 }, [t[42] ||= J("a", {
+					}, B(u.value === "local-usb" ? "Starting…" : "Start Local USB Flash"), 9, SB)], 64)) : (K(), q(G, { key: 2 }, [t[42] ||= J("a", {
 						class: "tv-button",
 						href: "https://taterassistant.com/usb-flasher/",
 						target: "_blank",
@@ -25610,7 +25703,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						type: "button",
 						disabled: !!u.value || !ie.value,
 						onClick: Re
-					}, B(u.value === "browser" ? "Preparing…" : "Prepare Browser USB Image"), 9, fB)], 64))])])
+					}, B(u.value === "browser" ? "Preparing…" : "Prepare Browser USB Image"), 9, CB)], 64))])])
 				])]),
 				_: 1
 			}, 8, ["open"]),
@@ -25619,10 +25712,10 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				"backdrop-class": "tv-modal-backdrop tset-modal",
 				onClose: xe
 			}, {
-				default: In(() => [J("section", pB, [
+				default: In(() => [J("section", wB, [
 					J("header", null, [J("div", null, [
-						J("span", mB, B(ae.value ? "Firmware operation in progress" : fe.value === "failed" ? "Firmware operation needs attention" : "Firmware operation complete"), 1),
-						J("h2", hB, B(v.value), 1),
+						J("span", TB, B(ae.value ? "Firmware operation in progress" : fe.value === "failed" ? "Firmware operation needs attention" : "Firmware operation complete"), 1),
+						J("h2", EB, B(v.value), 1),
 						J("p", null, B(y.value || "Tater satellite firmware"), 1)
 					]), J("button", {
 						class: "tv-button",
@@ -25635,9 +25728,9 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						J("progress", {
 							value: de.value,
 							max: "100"
-						}, null, 8, gB)
+						}, null, 8, DB)
 					])], 2),
-					b.value.length ? (K(), q("div", _B, [t[43] ||= J("header", null, [J("h3", null, "Update queue"), J("span", null, "One satellite at a time")], -1), J("ol", null, [(K(!0), q(G, null, W(b.value, (e, t) => (K(), q("li", {
+					b.value.length ? (K(), q("div", OB, [t[43] ||= J("header", null, [J("h3", null, "Update queue"), J("span", null, "One satellite at a time")], -1), J("ol", null, [(K(!0), q(G, null, W(b.value, (e, t) => (K(), q("li", {
 						key: String(e.key),
 						class: z(`state-${e.status}`)
 					}, [
@@ -25645,14 +25738,14 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						J("span", null, [J("strong", null, B(e.title), 1), J("small", null, B(e.message || e.subtitle || (e.status === "queued" ? "Waiting" : e.status)), 1)]),
 						J("b", null, B(e.status === "running" ? `${Math.round(Number(e.progress || 0))}%` : e.status), 1)
 					], 2))), 128))])])) : Z("", !0),
-					J("details", vB, [J("summary", null, [J("span", null, [t[44] ||= J("b", null, "Technical details", -1), J("small", null, B(p.value.length) + " log entr" + B(p.value.length === 1 ? "y" : "ies"), 1)]), J("span", null, B(f.value?.phase || f.value?.status || "starting"), 1)]), J("pre", null, B(p.value.map((e) => e.display || e.message || e.text).filter(Boolean).join("\n") || "Waiting for device output…"), 1)]),
+					J("details", kB, [J("summary", null, [J("span", null, [t[44] ||= J("b", null, "Technical details", -1), J("small", null, B(p.value.length) + " log entr" + B(p.value.length === 1 ? "y" : "ies"), 1)]), J("span", null, B(f.value?.phase || f.value?.status || "starting"), 1)]), J("pre", null, B(p.value.map((e) => e.display || e.message || e.text).filter(Boolean).join("\n") || "Waiting for device output…"), 1)]),
 					J("footer", null, [J("span", null, B(ae.value ? "You can hide this window; the update will keep running." : f.value?.message || pe.value), 1), ae.value ? (K(), q("button", {
 						key: 0,
 						class: "tv-button danger",
 						type: "button",
 						disabled: !f.value?.session_id && u.value !== "batch",
 						onClick: Pe
-					}, B(u.value === "batch" ? "Stop queue" : f.value?.session_id ? "Stop" : "Starting…"), 9, yB)) : (K(), q("button", {
+					}, B(u.value === "batch" ? "Stop queue" : f.value?.session_id ? "Stop" : "Starting…"), 9, AB)) : (K(), q("button", {
 						key: 1,
 						class: "tv-button primary",
 						type: "button",
@@ -25663,20 +25756,20 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 			}, 8, ["open"])
 		]));
 	}
-}), xB = { class: "tm-stack tvoice-airplay" }, SB = {
+}), MB = { class: "tm-stack tvoice-airplay" }, NB = {
 	key: 0,
 	class: "tv-notice error",
 	"aria-live": "polite"
-}, CB = { class: "tm-form-card tvoice-airplay-hero" }, wB = { class: "tvoice-airplay-summary" }, TB = { class: "tm-form-card tvoice-airplay-control" }, EB = { class: "tv-toggle tvoice-airplay-toggle" }, DB = ["disabled"], OB = {
+}, PB = { class: "tm-form-card tvoice-airplay-hero" }, FB = { class: "tvoice-airplay-summary" }, IB = { class: "tm-form-card tvoice-airplay-control" }, LB = { class: "tv-toggle tvoice-airplay-toggle" }, RB = ["disabled"], zB = {
 	key: 0,
 	class: "tv-notice error"
-}, kB = { class: "tm-form-card tvoice-airplay-identity" }, AB = { class: "tvoice-airplay-fields" }, jB = ["disabled"], MB = ["disabled"], NB = { class: "tm-form-card tvoice-airplay-destinations" }, PB = { class: "tvoice-section-mark" }, FB = {
+}, BB = { class: "tm-form-card tvoice-airplay-identity" }, VB = { class: "tvoice-airplay-fields" }, HB = ["disabled"], UB = ["disabled"], WB = { class: "tm-form-card tvoice-airplay-destinations" }, GB = { class: "tvoice-section-mark" }, KB = {
 	key: 0,
 	class: "tvoice-airplay-grid"
-}, IB = ["disabled", "onClick"], LB = { class: "tvoice-airplay-target-mark" }, RB = { class: "tvoice-airplay-target-copy" }, zB = { class: "tvoice-airplay-check" }, BB = {
+}, qB = ["disabled", "onClick"], JB = { class: "tvoice-airplay-target-mark" }, YB = { class: "tvoice-airplay-target-copy" }, XB = { class: "tvoice-airplay-check" }, ZB = {
 	key: 1,
 	class: "tv-notice"
-}, VB = { class: "tm-form-card tvoice-save-bar tvoice-airplay-save" }, HB = { class: "tm-inline-actions" }, UB = ["disabled"], WB = ["disabled"], GB = /* @__PURE__ */ Sr({
+}, QB = { class: "tm-form-card tvoice-save-bar tvoice-airplay-save" }, $B = { class: "tm-inline-actions" }, eV = ["disabled"], tV = ["disabled"], nV = /* @__PURE__ */ Sr({
 	__name: "VoiceAirPlay",
 	props: {
 		payload: {},
@@ -25775,10 +25868,10 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 		return Un(() => n.payload, v, {
 			deep: !0,
 			immediate: !0
-		}), (e, t) => (K(), q("section", xB, [
-			s.value ? (K(), q("div", SB, B(s.value), 1)) : Z("", !0),
-			J("section", CB, [t[4] ||= Ra("<div class=\"tvoice-airplay-flow\" aria-hidden=\"true\"><span class=\"source\">AP</span><i></i><span class=\"receiver\">T</span><i></i><span class=\"speaker\">SAT</span></div><div class=\"tvoice-airplay-copy\"><span class=\"tv-eyebrow\">Built into Tater</span><h3>AirPlay into your satellites</h3><p>Send audio from an iPhone, iPad, or Mac to one Tater receiver, then play it across the satellites and speaker groups you choose.</p></div>", 2), J("span", { class: z(["tvoice-airplay-status", m.value]) }, [t[3] ||= J("i", null, null, -1), X(B(p.value), 1)], 2)]),
-			J("section", wB, [
+		}), (e, t) => (K(), q("section", MB, [
+			s.value ? (K(), q("div", NB, B(s.value), 1)) : Z("", !0),
+			J("section", PB, [t[4] ||= Ra("<div class=\"tvoice-airplay-flow\" aria-hidden=\"true\"><span class=\"source\">AP</span><i></i><span class=\"receiver\">T</span><i></i><span class=\"speaker\">SAT</span></div><div class=\"tvoice-airplay-copy\"><span class=\"tv-eyebrow\">Built into Tater</span><h3>AirPlay into your satellites</h3><p>Send audio from an iPhone, iPad, or Mac to one Tater receiver, then play it across the satellites and speaker groups you choose.</p></div>", 2), J("span", { class: z(["tvoice-airplay-status", m.value]) }, [t[3] ||= J("i", null, null, -1), X(B(p.value), 1)], 2)]),
+			J("section", FB, [
 				J("article", null, [
 					t[5] ||= J("span", null, "Receiver", -1),
 					J("strong", null, B(i.receiver_name || "Tater Audio"), 1),
@@ -25795,26 +25888,26 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 					J("small", null, B(h.value ? "Audio is arriving now" : "No active stream"), 1)
 				])
 			]),
-			J("section", TB, [
+			J("section", IB, [
 				J("header", null, [J("div", null, [
 					t[9] ||= J("span", { class: "tv-eyebrow" }, "Receiver availability", -1),
 					t[10] ||= J("h3", null, "Make Tater discoverable", -1),
 					J("p", null, B(_.value), 1)
 				]), t[11] ||= J("span", { class: "tvoice-section-mark" }, "ON", -1)]),
-				J("label", EB, [U(J("input", {
+				J("label", LB, [U(J("input", {
 					"onUpdate:modelValue": t[0] ||= (e) => i.enabled = e,
 					class: "tv-checkbox",
 					type: "checkbox",
 					disabled: !!o.value,
 					onChange: y
-				}, null, 40, DB), [[Ds, i.enabled]]), t[12] ||= J("span", null, [J("strong", null, "Enable AirPlay Input"), J("small", null, "Advertise this Tater server as an AirPlay audio destination.")], -1)]),
-				g.value ? (K(), q("div", OB, B(g.value), 1)) : Z("", !0)
+				}, null, 40, RB), [[Ds, i.enabled]]), t[12] ||= J("span", null, [J("strong", null, "Enable AirPlay Input"), J("small", null, "Advertise this Tater server as an AirPlay audio destination.")], -1)]),
+				g.value ? (K(), q("div", zB, B(g.value), 1)) : Z("", !0)
 			]),
-			J("section", kB, [t[17] ||= J("header", null, [J("div", null, [
+			J("section", BB, [t[17] ||= J("header", null, [J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "How Apple devices see Tater"),
 				J("h3", null, "Receiver identity"),
 				J("p", null, "Give the receiver a recognizable room or household name. A PIN is optional.")
-			]), J("span", { class: "tvoice-section-mark" }, "ID")], -1), J("div", AB, [J("label", null, [
+			]), J("span", { class: "tvoice-section-mark" }, "ID")], -1), J("div", VB, [J("label", null, [
 				t[13] ||= J("span", null, "Receiver name", -1),
 				U(J("input", {
 					"onUpdate:modelValue": t[1] ||= (e) => i.receiver_name = e,
@@ -25823,7 +25916,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 					placeholder: "Tater Audio",
 					disabled: !!o.value,
 					onInput: y
-				}, null, 40, jB), [[$, i.receiver_name]]),
+				}, null, 40, HB), [[$, i.receiver_name]]),
 				t[14] ||= J("small", null, "For example: Tater Audio or Whole Home Tater.", -1)
 			]), J("label", null, [
 				t[15] ||= J("span", null, [X("Pairing PIN "), J("em", null, "Optional")], -1),
@@ -25836,14 +25929,14 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 					placeholder: "Four digits",
 					disabled: !!o.value,
 					onInput: y
-				}, null, 40, MB), [[$, i.receiver_pin]]),
+				}, null, 40, UB), [[$, i.receiver_pin]]),
 				t[16] ||= J("small", null, "Leave blank for normal AirPlay pairing.", -1)
 			])])]),
-			J("section", NB, [J("header", null, [t[18] ||= J("div", null, [
+			J("section", WB, [J("header", null, [t[18] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Playback routing"),
 				J("h3", null, "Choose where AirPlay plays"),
 				J("p", null, "Select one or more destinations. Tater handles the live stream and synchronized routing.")
-			], -1), J("span", PB, B(i.targets.length), 1)]), d.value.length ? (K(), q("div", FB, [(K(!0), q(G, null, W(d.value, (e) => (K(), q("button", {
+			], -1), J("span", GB, B(i.targets.length), 1)]), d.value.length ? (K(), q("div", KB, [(K(!0), q(G, null, W(d.value, (e) => (K(), q("button", {
 				key: String(e.value),
 				type: "button",
 				class: z({
@@ -25853,47 +25946,47 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				disabled: !!o.value,
 				onClick: (t) => b(e.value)
 			}, [
-				J("span", LB, B(S(e)), 1),
-				J("span", RB, [
+				J("span", JB, B(S(e)), 1),
+				J("span", YB, [
 					J("small", null, B(x(e)), 1),
 					J("strong", null, B(e.label), 1),
 					J("em", null, B(e.description), 1)
 				]),
-				J("span", zB, B(i.targets.includes(String(e.value)) ? "✓" : "+"), 1)
-			], 10, IB))), 128))])) : (K(), q("div", BB, "No compatible destinations are available yet. Pair a satellite or create a stereo pair first."))]),
-			J("footer", VB, [J("div", null, [J("strong", null, B(a.value ? "AirPlay changes are ready to save" : "AirPlay Input is up to date"), 1), t[19] ||= J("small", null, "Settings apply immediately and remain available without Music Core.", -1)]), J("div", HB, [h.value ? (K(), q("button", {
+				J("span", XB, B(i.targets.includes(String(e.value)) ? "✓" : "+"), 1)
+			], 10, qB))), 128))])) : (K(), q("div", ZB, "No compatible destinations are available yet. Pair a satellite or create a stereo pair first."))]),
+			J("footer", QB, [J("div", null, [J("strong", null, B(a.value ? "AirPlay changes are ready to save" : "AirPlay Input is up to date"), 1), t[19] ||= J("small", null, "Settings apply immediately and remain available without Music Core.", -1)]), J("div", $B, [h.value ? (K(), q("button", {
 				key: 0,
 				class: "tv-button danger",
 				type: "button",
 				disabled: !!o.value,
 				onClick: w
-			}, B(o.value === "stop" ? "Stopping…" : "Stop Current Input"), 9, UB)) : Z("", !0), J("button", {
+			}, B(o.value === "stop" ? "Stopping…" : "Stop Current Input"), 9, eV)) : Z("", !0), J("button", {
 				class: "tv-button primary",
 				type: "button",
 				disabled: !!o.value || !a.value,
 				onClick: C
-			}, B(o.value === "save" ? "Saving…" : "Save AirPlay Input"), 9, WB)])])
+			}, B(o.value === "save" ? "Saving…" : "Save AirPlay Input"), 9, tV)])])
 		]));
 	}
-}), KB = { class: "tm-stack tvoice-platform" }, qB = {
+}), rV = { class: "tm-stack tvoice-platform" }, iV = {
 	key: 0,
 	class: "tv-notice error"
-}, JB = {
+}, aV = {
 	key: 1,
 	class: "tv-notice"
-}, YB = { class: "tm-form-card tvoice-subhero tvoice-platform-hero" }, XB = { class: "tvoice-subhero-metrics" }, ZB = {
+}, oV = { class: "tm-form-card tvoice-subhero tvoice-platform-hero" }, sV = { class: "tvoice-subhero-metrics" }, cV = {
 	key: 2,
 	class: "tm-stack tvoice-platform-group"
-}, QB = { class: "tvoice-section-heading" }, $B = { class: "tvoice-card-identity" }, eV = { class: "tvoice-group-count" }, tV = {
+}, lV = { class: "tvoice-section-heading" }, uV = { class: "tvoice-card-identity" }, dV = { class: "tvoice-group-count" }, fV = {
 	key: 3,
 	class: "tm-stack tvoice-platform-group"
-}, nV = { class: "tvoice-section-heading" }, rV = { class: "tvoice-card-identity" }, iV = { class: "tvoice-group-count" }, aV = {
+}, pV = { class: "tvoice-section-heading" }, mV = { class: "tvoice-card-identity" }, hV = { class: "tvoice-group-count" }, gV = {
 	key: 4,
 	class: "tv-notice"
-}, oV = {
+}, _V = {
 	key: 5,
 	class: "tset-save-bar tvoice-save-bar"
-}, sV = { class: "tm-inline-actions" }, cV = ["disabled"], lV = ["disabled"], uV = /* @__PURE__ */ Sr({
+}, vV = { class: "tm-inline-actions" }, yV = ["disabled"], bV = ["disabled"], xV = /* @__PURE__ */ Sr({
 	__name: "VoicePlatform",
 	props: {
 		payload: {},
@@ -25954,19 +26047,19 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 		return Un(() => n.payload, () => g(!1), {
 			deep: !0,
 			immediate: !0
-		}), (e, t) => (K(), q("section", KB, [
-			c.value ? (K(), q("div", qB, B(c.value), 1)) : Z("", !0),
-			l.value ? (K(), q("div", JB, B(l.value), 1)) : Z("", !0),
-			J("section", YB, [t[4] ||= J("div", null, [
+		}), (e, t) => (K(), q("section", rV, [
+			c.value ? (K(), q("div", iV, B(c.value), 1)) : Z("", !0),
+			l.value ? (K(), q("div", aV, B(l.value), 1)) : Z("", !0),
+			J("section", oV, [t[4] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Shared satellite behavior"),
 				J("h3", null, "Tune the whole voice network"),
 				J("p", null, "Every control is grouped by purpose. Save once at the bottom to apply shared behavior and runtime tuning together.")
-			], -1), J("div", XB, [J("span", null, [J("b", null, B(m.value), 1), t[2] ||= X("Controls", -1)]), J("span", null, [J("b", null, B(f.value.length + p.value.length), 1), t[3] ||= X("Groups", -1)])])]),
-			u.value ? (K(), q("section", ZB, [J("div", QB, [J("div", $B, [t[6] ||= J("span", { class: "tvoice-card-mark" }, "ALL", -1), J("div", null, [
+			], -1), J("div", sV, [J("span", null, [J("b", null, B(m.value), 1), t[2] ||= X("Controls", -1)]), J("span", null, [J("b", null, B(f.value.length + p.value.length), 1), t[3] ||= X("Groups", -1)])])]),
+			u.value ? (K(), q("section", cV, [J("div", lV, [J("div", uV, [t[6] ||= J("span", { class: "tvoice-card-mark" }, "ALL", -1), J("div", null, [
 				t[5] ||= J("span", { class: "tv-eyebrow" }, "Every satellite", -1),
 				J("h3", null, B(u.value.title || "Shared satellite behavior"), 1),
 				J("p", null, B(u.value.subtitle), 1)
-			])]), J("span", eV, B(f.value.length) + " groups", 1)]), Y(iE, {
+			])]), J("span", dV, B(f.value.length) + " groups", 1)]), Y(iE, {
 				sections: f.value,
 				values: i,
 				disabled: !!s.value,
@@ -25976,11 +26069,11 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				"values",
 				"disabled"
 			])])) : Z("", !0),
-			d.value ? (K(), q("section", tV, [J("div", nV, [J("div", rV, [t[8] ||= J("span", { class: "tvoice-card-mark" }, "SYS", -1), J("div", null, [
+			d.value ? (K(), q("section", fV, [J("div", pV, [J("div", mV, [t[8] ||= J("span", { class: "tvoice-card-mark" }, "SYS", -1), J("div", null, [
 				t[7] ||= J("span", { class: "tv-eyebrow" }, "Tater runtime", -1),
 				J("h3", null, B(d.value.title || "Voice pipeline"), 1),
 				J("p", null, B(d.value.subtitle), 1)
-			])]), J("span", iV, B(p.value.length) + " groups", 1)]), Y(iE, {
+			])]), J("span", hV, B(p.value.length) + " groups", 1)]), Y(iE, {
 				sections: p.value,
 				values: a,
 				disabled: !!s.value,
@@ -25990,41 +26083,41 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 				"values",
 				"disabled"
 			])])) : Z("", !0),
-			!u.value && !d.value ? (K(), q("div", aV, "Satellite runtime settings are unavailable.")) : Z("", !0),
-			u.value || d.value ? (K(), q("footer", oV, [J("div", null, [J("strong", null, B(o.value ? "Unsaved satellite changes" : "Satellite settings are synchronized"), 1), t[9] ||= J("span", null, "Saves runtime tuning and immediately applies shared behavior to connected satellites.", -1)]), J("div", sV, [d.value?.reset_action ? (K(), q("button", {
+			!u.value && !d.value ? (K(), q("div", gV, "Satellite runtime settings are unavailable.")) : Z("", !0),
+			u.value || d.value ? (K(), q("footer", _V, [J("div", null, [J("strong", null, B(o.value ? "Unsaved satellite changes" : "Satellite settings are synchronized"), 1), t[9] ||= J("span", null, "Saves runtime tuning and immediately applies shared behavior to connected satellites.", -1)]), J("div", vV, [d.value?.reset_action ? (K(), q("button", {
 				key: 0,
 				class: "tv-button danger",
 				type: "button",
 				disabled: !!s.value,
 				onClick: y
-			}, "Restore defaults", 8, cV)) : Z("", !0), J("button", {
+			}, "Restore defaults", 8, yV)) : Z("", !0), J("button", {
 				class: "tv-button primary",
 				type: "button",
 				disabled: !!s.value,
 				onClick: v
-			}, B(s.value === "save" ? "Applying…" : "Save & Apply Satellite Settings"), 9, lV)])])) : Z("", !0)
+			}, B(s.value === "save" ? "Applying…" : "Save & Apply Satellite Settings"), 9, bV)])])) : Z("", !0)
 		]));
 	}
-}), dV = { class: "tm-stack bluetooth-workspace" }, fV = { class: "tm-form-card bluetooth-intro" }, pV = { class: "bluetooth-state" }, mV = {
+}), SV = { class: "tm-stack bluetooth-workspace" }, CV = { class: "tm-form-card bluetooth-intro" }, wV = { class: "bluetooth-state" }, TV = {
 	key: 0,
 	class: "tv-notice error",
 	role: "alert"
-}, hV = { class: "tm-form-card" }, gV = { class: "bluetooth-actions" }, _V = ["value", "disabled"], vV = ["disabled"], yV = ["disabled"], bV = {
+}, EV = { class: "tm-form-card" }, DV = { class: "bluetooth-actions" }, OV = ["value", "disabled"], kV = ["disabled"], AV = ["disabled"], jV = {
 	key: 0,
 	class: "tv-notice"
-}, xV = { class: "bluetooth-proxies" }, SV = {
+}, MV = { class: "bluetooth-proxies" }, NV = {
 	key: 1,
 	class: "bluetooth-grid"
-}, CV = ["onUpdate:modelValue"], wV = ["disabled", "onClick"], TV = {
+}, PV = ["onUpdate:modelValue"], FV = ["disabled", "onClick"], IV = {
 	key: 2,
 	class: "bluetooth-empty"
-}, EV = { class: "tm-form-card" }, DV = {
+}, LV = { class: "tm-form-card" }, RV = {
 	key: 0,
 	class: "bluetooth-grid"
-}, OV = ["disabled", "onClick"], kV = {
+}, zV = ["disabled", "onClick"], BV = {
 	key: 1,
 	class: "bluetooth-empty"
-}, AV = /*#__PURE__*/ B5(/* @__PURE__ */ Sr({
+}, VV = /*#__PURE__*/ B5(/* @__PURE__ */ Sr({
 	__name: "VoiceBluetooth",
 	props: { endpoint: {} },
 	emits: ["notify"],
@@ -26056,25 +26149,25 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 			}, 2e3);
 		}), Gr(() => {
 			u = !0, window.clearInterval(l);
-		}), (e, t) => (K(), q("section", dV, [
-			J("section", fV, [t[3] ||= J("div", null, [
+		}), (e, t) => (K(), q("section", SV, [
+			J("section", CV, [t[3] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Satellite Bluetooth proxy"),
 				J("h2", null, "Connect a device through your satellite"),
 				J("p", null, "Bluetooth sleeps when unused unless continuous scanning is enabled in satellite settings. Devices such as Meshtastic stay connected while an app needs them.")
-			], -1), J("span", pV, B(i.value.scanning ? "Discovering devices" : m.value ? "Continuous listening enabled" : "Ready when needed"), 1)]),
-			o.value ? (K(), q("div", mV, B(o.value), 1)) : Z("", !0),
-			J("section", hV, [
+			], -1), J("span", wV, B(i.value.scanning ? "Discovering devices" : m.value ? "Continuous listening enabled" : "Ready when needed"), 1)]),
+			o.value ? (K(), q("div", TV, B(o.value), 1)) : Z("", !0),
+			J("section", EV, [
 				t[7] ||= J("div", { class: "bluetooth-heading" }, [J("div", null, [
 					J("span", { class: "tv-eyebrow" }, "Discovery"),
 					J("h3", null, "Find a nearby device"),
 					J("p", null, "Choose a satellite and scan for 15 seconds. Opening this page does not start Bluetooth.")
 				])], -1),
-				J("div", gV, [
+				J("div", DV, [
 					J("label", null, [t[5] ||= X("Satellite", -1), U(J("select", { "onUpdate:modelValue": t[0] ||= (e) => s.value = e }, [t[4] ||= J("option", { value: "" }, "All available satellites", -1), (K(!0), q(G, null, W(d.value, (e) => (K(), q("option", {
 						key: e.selector,
 						value: e.selector,
 						disabled: !e.on_demand
-					}, B(e.name) + B(e.on_demand ? "" : " · firmware update needed"), 9, _V))), 128))], 512), [[As, s.value]])]),
+					}, B(e.name) + B(e.on_demand ? "" : " · firmware update needed"), 9, OV))), 128))], 512), [[As, s.value]])]),
 					J("button", {
 						class: "tv-button primary",
 						disabled: a.value || !h.value,
@@ -26082,20 +26175,20 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							selector: s.value,
 							duration_s: 15
 						})
-					}, B(i.value.scanning ? "Scan again" : "Scan for devices"), 9, vV),
+					}, B(i.value.scanning ? "Scan again" : "Scan for devices"), 9, kV),
 					i.value.scanning ? (K(), q("button", {
 						key: 0,
 						class: "tv-button",
 						disabled: a.value,
 						onClick: t[2] ||= (e) => _("stop", { selector: s.value })
-					}, "Stop scan", 8, yV)) : Z("", !0)
+					}, "Stop scan", 8, AV)) : Z("", !0)
 				]),
-				h.value ? Z("", !0) : (K(), q("p", bV, "Connect a satellite with updated Bluetooth proxy firmware to discover and pair devices.")),
-				J("div", xV, [(K(!0), q(G, null, W(d.value, (e) => (K(), q("span", {
+				h.value ? Z("", !0) : (K(), q("p", jV, "Connect a satellite with updated Bluetooth proxy firmware to discover and pair devices.")),
+				J("div", MV, [(K(!0), q(G, null, W(d.value, (e) => (K(), q("span", {
 					key: e.selector,
 					class: "bluetooth-chip"
 				}, [J("b", null, B(e.name), 1), X(" · " + B(e.scanning ? `Scanning · ${e.remaining_s}s` : e.continuous ? "Continuous listening enabled" : e.addrs?.length ? `${e.addrs.length} connected` : e.on_demand ? "Bluetooth idle" : "Update firmware"), 1)]))), 128))]),
-				f.value.length ? (K(), q("div", SV, [(K(!0), q(G, null, W(f.value, (e) => (K(), q("article", {
+				f.value.length ? (K(), q("div", NV, [(K(!0), q(G, null, W(f.value, (e) => (K(), q("article", {
 					key: e.address,
 					class: "bluetooth-device"
 				}, [
@@ -26111,7 +26204,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						maxlength: "6",
 						autocomplete: "off",
 						placeholder: "Device PIN"
-					}, null, 8, CV), [[$, c.value[e.address]]])]),
+					}, null, 8, PV), [[$, c.value[e.address]]])]),
 					J("button", {
 						class: "tv-button",
 						disabled: a.value || !/^\d{6}$/.test(c.value[e.address] || ""),
@@ -26120,14 +26213,14 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 							address: e.address,
 							pin: c.value[e.address]
 						})
-					}, "Pair device", 8, wV)
-				]))), 128))])) : (K(), q("p", TV, B(i.value.scanning ? "Listening for nearby devices…" : "Start a scan with your device in pairing mode."), 1))
+					}, "Pair device", 8, FV)
+				]))), 128))])) : (K(), q("p", IV, B(i.value.scanning ? "Listening for nearby devices…" : "Start a scan with your device in pairing mode."), 1))
 			]),
-			J("section", EV, [
+			J("section", LV, [
 				t[8] ||= J("span", { class: "tv-eyebrow" }, "Saved on the satellite", -1),
 				t[9] ||= J("h3", null, "Paired devices", -1),
 				t[10] ||= J("p", null, "Pairing is remembered without keeping Bluetooth running. Apps reconnect when needed.", -1),
-				p.value.length ? (K(), q("div", DV, [(K(!0), q(G, null, W(p.value, (e) => (K(), q("article", {
+				p.value.length ? (K(), q("div", RV, [(K(!0), q(G, null, W(p.value, (e) => (K(), q("article", {
 					key: `${e.selector}:${e.address}`,
 					class: "bluetooth-device"
 				}, [J("div", null, [
@@ -26141,11 +26234,11 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 						selector: e.selector,
 						address: e.address
 					})
-				}, "Unpair", 8, OV)]))), 128))])) : (K(), q("p", kV, "No devices paired here yet. Existing connections managed by Cores keep their saved settings."))
+				}, "Unpair", 8, zV)]))), 128))])) : (K(), q("p", BV, "No devices paired here yet. Existing connections managed by Cores keep their saved settings."))
 			])
 		]));
 	}
-}), [["__scopeId", "data-v-f0f5ff78"]]), jV = [
+}), [["__scopeId", "data-v-f0f5ff78"]]), HV = [
 	{
 		id: "room",
 		label: "Room & audio"
@@ -26163,7 +26256,7 @@ var xM = { class: "tm-stack tm-wake-workspace" }, SM = {
 		label: "Device info"
 	}
 ];
-function MV(e, t, n) {
+function UV(e, t, n) {
 	let r = { [t]: n };
 	if (t === "eq_preset") {
 		let t = e.find((e) => e.key === "eq_preset")?.presets?.[String(n)];
@@ -26174,102 +26267,102 @@ function MV(e, t, n) {
 	} else (t === "eq_bands" || t === "eq_loudness") && (r.eq_preset = "manual");
 	return r;
 }
-function NV(e) {
+function WV(e) {
 	let t = String(e.key || "").toLowerCase(), n = String(e.label || "").toLowerCase();
 	return /^(ssh|logging|debug|diagnostic|maintenance)/.test(t) || /maintenance|diagnostic|logging/.test(n) ? "info" : /^(screen|display|weather|climate|thermostat)/.test(t) || /display|screen|appearance|photo|weather|climate/.test(n) ? "display" : /^(dnd|playback|equalizer|audio_output|output|volume)/.test(t) || /do not disturb|audio feedback|equalizer|audio output/.test(n) ? "room" : "voice";
 }
 // src/settings/components/voice/VoiceSatellites.vue?vue&type=script&setup=true&lang.ts
-var PV = { class: "tm-stack tvoice-satellites" }, FV = {
+var GV = { class: "tm-stack tvoice-satellites" }, KV = {
 	key: 0,
 	class: "tv-notice error",
 	role: "alert"
-}, IV = { class: "tm-form-card tvoice-pairing-card" }, LV = ["disabled"], RV = {
+}, qV = { class: "tm-form-card tvoice-pairing-card" }, JV = ["disabled"], YV = {
 	key: 1,
 	class: "tvoice-section-heading tvoice-device-list-heading"
-}, zV = { class: "tvoice-device-roster" }, BV = { class: "tvoice-device-head" }, VV = { class: "tvoice-device-identity" }, HV = ["src", "alt"], UV = {
+}, XV = { class: "tvoice-device-roster" }, ZV = { class: "tvoice-device-head" }, QV = { class: "tvoice-device-identity" }, $V = ["src", "alt"], eH = {
 	key: 0,
 	class: "tvoice-badges"
-}, WV = {
+}, tH = {
 	key: 1,
 	class: "tm-unsaved-label"
-}, GV = { class: "tvoice-device-actions" }, KV = ["title", "aria-label"], qV = {
+}, nH = { class: "tvoice-device-actions" }, rH = ["title", "aria-label"], iH = {
 	key: 0,
 	class: "tvoice-connection-icon",
 	viewBox: "0 0 24 24",
 	fill: "none",
 	"aria-hidden": "true"
-}, JV = {
+}, aH = {
 	key: 1,
 	class: "tvoice-connection-icon",
 	viewBox: "0 0 24 24",
 	fill: "none",
 	"aria-hidden": "true"
-}, YV = ["aria-label", "onClick"], XV = {
+}, oH = ["aria-label", "onClick"], sH = {
 	key: 2,
 	class: "tv-notice"
-}, ZV = {
+}, cH = {
 	key: 0,
 	class: "tvoice-device-workspace"
-}, QV = {
+}, lH = {
 	key: 0,
 	class: "tv-notice error",
 	role: "alert"
-}, $V = {
+}, uH = {
 	key: 1,
 	class: "tvoice-settings-overview"
-}, eH = {
+}, dH = {
 	class: "tset-subsection-nav tvoice-workspace-tabs",
 	"aria-label": "Satellite settings sections"
-}, tH = ["aria-current", "onClick"], nH = {
+}, fH = ["aria-current", "onClick"], pH = {
 	key: 2,
 	class: "tm-form-card tvoice-room-controls"
-}, rH = {
+}, mH = {
 	key: 0,
 	class: "tvoice-volume"
-}, iH = [
+}, hH = [
 	"min",
 	"max",
 	"step",
 	"disabled"
-], aH = {
+], gH = {
 	key: 2,
 	class: "tvoice-workspace-identify"
-}, oH = ["disabled"], sH = {
+}, _H = ["disabled"], vH = {
 	key: 4,
 	class: "tv-notice"
-}, cH = {
+}, yH = {
 	key: 5,
 	class: "tvoice-workspace-display"
-}, lH = {
+}, bH = {
 	key: 0,
 	class: "tvoice-settings-block tvoice-display-photos"
-}, uH = {
+}, xH = {
 	key: 0,
 	class: "tvoice-display-photo-grid"
-}, dH = ["src"], fH = ["disabled", "onClick"], pH = {
+}, SH = ["src"], CH = ["disabled", "onClick"], wH = {
 	key: 1,
 	class: "tvoice-display-photo-default"
-}, mH = ["disabled"], hH = { key: 1 }, gH = {
+}, TH = ["disabled"], EH = { key: 1 }, DH = {
 	key: 0,
 	class: "tv-notice warning"
-}, _H = {
+}, OH = {
 	key: 2,
 	class: "tv-notice"
-}, vH = {
+}, kH = {
 	key: 6,
 	class: "tvoice-workspace-info"
-}, yH = { class: "tm-form-card" }, bH = {
+}, AH = { class: "tm-form-card" }, jH = {
 	key: 0,
 	class: "tm-detail-list"
-}, xH = { class: "tvoice-info-sections" }, SH = {
+}, MH = { class: "tvoice-info-sections" }, NH = {
 	key: 0,
 	class: "tvoice-sensors"
-}, CH = { class: "tm-metrics" }, wH = { class: "tm-inline-actions tvoice-item-actions" }, TH = ["disabled"], EH = ["disabled"], DH = ["disabled"], OH = {
+}, PH = { class: "tm-metrics" }, FH = { class: "tm-inline-actions tvoice-item-actions" }, IH = ["disabled"], LH = ["disabled"], RH = ["disabled"], zH = {
 	class: "tv-modal tvoice-pairing-modal",
 	role: "dialog",
 	"aria-modal": "true",
 	"aria-labelledby": "tvoice-pairing-title"
-}, kH = { key: 0 }, AH = { key: 1 }, jH = { key: 2 }, MH = ["value"], NH = ["href"], PH = ["disabled"], FH = /* @__PURE__ */ Sr({
+}, BH = { key: 0 }, VH = { key: 1 }, HH = { key: 2 }, UH = ["value"], WH = ["href"], GH = ["disabled"], KH = /* @__PURE__ */ Sr({
 	__name: "VoiceSatellites",
 	props: {
 		payload: {},
@@ -26277,7 +26370,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 	},
 	emits: ["refresh", "notify"],
 	setup(e, { expose: t, emit: n }) {
-		let r = e, i = n, a = /* @__PURE__ */ Ft({}), o = /* @__PURE__ */ Ft({}), s = /* @__PURE__ */ Ft({}), c = /* @__PURE__ */ Ft({}), l = /* @__PURE__ */ Ft({}), u = /* @__PURE__ */ Ft({}), d = /* @__PURE__ */ Ft({}), f = /* @__PURE__ */ H(""), p = /* @__PURE__ */ H(""), m = /* @__PURE__ */ H(null), h = /* @__PURE__ */ H(!1), g = /* @__PURE__ */ H(0), _ = /* @__PURE__ */ H(""), v = /* @__PURE__ */ H("room"), y = null, b = Q(() => mM(r.payload, "satellite")), x = Q(() => b.value.filter((e) => !!e.connected).length), S = Q(() => b.value.find((e) => I(e) === _.value) || null), C = Q(() => S.value ? te(S.value) : null), w = Q(() => S.value ? ne(S.value) : []), T = Q(() => w.value.filter((e) => NV(e) === v.value)), E = Q(() => S.value ? fe(S.value) : !1), D = Q(() => {
+		let r = e, i = n, a = /* @__PURE__ */ Ft({}), o = /* @__PURE__ */ Ft({}), s = /* @__PURE__ */ Ft({}), c = /* @__PURE__ */ Ft({}), l = /* @__PURE__ */ Ft({}), u = /* @__PURE__ */ Ft({}), d = /* @__PURE__ */ Ft({}), f = /* @__PURE__ */ H(""), p = /* @__PURE__ */ H(""), m = /* @__PURE__ */ H(null), h = /* @__PURE__ */ H(!1), g = /* @__PURE__ */ H(0), _ = /* @__PURE__ */ H(""), v = /* @__PURE__ */ H("room"), y = null, b = Q(() => mM(r.payload, "satellite")), x = Q(() => b.value.filter((e) => !!e.connected).length), S = Q(() => b.value.find((e) => I(e) === _.value) || null), C = Q(() => S.value ? te(S.value) : null), w = Q(() => S.value ? ne(S.value) : []), T = Q(() => w.value.filter((e) => WV(e) === v.value)), E = Q(() => S.value ? fe(S.value) : !1), D = Q(() => {
 			let e = S.value?.summary_rows;
 			return Array.isArray(e) ? e.slice(0, 4) : [];
 		}), O = Q(() => r.payload.ui && typeof r.payload.ui == "object" ? r.payload.ui : {}), k = Q(() => O.value.native_pairing && typeof O.value.native_pairing == "object" ? O.value.native_pairing : {}), A = Q(() => {
@@ -26408,7 +26501,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 		function pe(e, t) {
 			let n = S.value;
 			if (!n) return;
-			let r = MV(Array.isArray(n.popup_fields) ? n.popup_fields : [], e, t);
+			let r = UV(Array.isArray(n.popup_fields) ? n.popup_fields : [], e, t);
 			Object.entries(r).forEach(([e, t]) => oe(o, u, n, e, t));
 		}
 		function me(e, t) {
@@ -26535,9 +26628,9 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 		return Un(() => r.payload, ae, {
 			deep: !0,
 			immediate: !0
-		}), Gr(Oe), t({ hasUnsavedChanges: () => b.value.some(fe) }), (t, n) => (K(), q("section", PV, [
-			p.value && !S.value ? (K(), q("div", FV, B(p.value), 1)) : Z("", !0),
-			J("article", IV, [J("header", null, [n[10] ||= J("div", null, [
+		}), Gr(Oe), t({ hasUnsavedChanges: () => b.value.some(fe) }), (t, n) => (K(), q("section", GV, [
+			p.value && !S.value ? (K(), q("div", KV, B(p.value), 1)) : Z("", !0),
+			J("article", qV, [J("header", null, [n[10] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Tater Native"),
 				J("h3", null, "Add a satellite"),
 				J("p", null, "Pair official Tater hardware with a secure, short-lived setup code.")
@@ -26546,7 +26639,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				type: "button",
 				disabled: !!f.value,
 				onClick: Te
-			}, B(f.value === "pairing" ? "Creating…" : M.value === "waiting" && N.value > 0 ? "View pairing code" : "Add Satellite"), 9, LV)]), n[11] ||= J("div", {
+			}, B(f.value === "pairing" ? "Creating…" : M.value === "waiting" && N.value > 0 ? "View pairing code" : "Add Satellite"), 9, JV)]), n[11] ||= J("div", {
 				class: "tvoice-pairing-steps",
 				"aria-label": "Satellite pairing steps"
 			}, [
@@ -26554,23 +26647,23 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				J("span", null, [J("b", null, "2"), X("Enter the code on the satellite")]),
 				J("span", null, [J("b", null, "3"), X("Tater connects it automatically")])
 			], -1)]),
-			b.value.length ? (K(), q("div", RV, [J("div", null, [n[12] ||= J("h3", null, "Satellite devices", -1), J("p", null, B(x.value) + " connected · " + B(b.value.length) + " known. Open Device settings for room, playback, and device controls.", 1)]), n[13] ||= J("span", { class: "tvoice-network-state" }, [J("i"), X("Live")], -1)])) : Z("", !0),
-			J("div", zV, [(K(!0), q(G, null, W(b.value, (e) => (K(), q("article", {
+			b.value.length ? (K(), q("div", YV, [J("div", null, [n[12] ||= J("h3", null, "Satellite devices", -1), J("p", null, B(x.value) + " connected · " + B(b.value.length) + " known. Open Device settings for room, playback, and device controls.", 1)]), n[13] ||= J("span", { class: "tvoice-network-state" }, [J("i"), X("Live")], -1)])) : Z("", !0),
+			J("div", XV, [(K(!0), q(G, null, W(b.value, (e) => (K(), q("article", {
 				key: I(e),
 				class: "tm-form-card tvoice-satellite-card"
-			}, [J("header", BV, [J("div", VV, [e.hero_image_src ? (K(), q("img", {
+			}, [J("header", ZV, [J("div", QV, [e.hero_image_src ? (K(), q("img", {
 				key: 0,
 				src: String(e.hero_image_src),
 				alt: String(e.hero_image_alt || e.title)
-			}, null, 8, HV)) : Z("", !0), J("div", null, [
+			}, null, 8, $V)) : Z("", !0), J("div", null, [
 				J("h3", null, B(e.title || I(e)), 1),
 				J("p", null, B(e.subtitle), 1),
-				Array.isArray(e.hero_badges) ? (K(), q("div", UV, [(K(!0), q(G, null, W(e.hero_badges, (e) => (K(), q("span", {
+				Array.isArray(e.hero_badges) ? (K(), q("div", eH, [(K(!0), q(G, null, W(e.hero_badges, (e) => (K(), q("span", {
 					key: String(e.label),
 					class: z(`tone-${e.tone || "muted"}`)
 				}, B(e.label), 3))), 128))])) : Z("", !0),
-				fe(e) ? (K(), q("span", WV, "Unsaved changes")) : Z("", !0)
-			])]), J("div", GV, [J("span", {
+				fe(e) ? (K(), q("span", tH, "Unsaved changes")) : Z("", !0)
+			])]), J("div", nH, [J("span", {
 				class: z(["tv-live-pill tvoice-connection-pill", {
 					offline: !e.connected,
 					degraded: e.connected && e.connection_degraded
@@ -26579,7 +26672,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				"aria-label": String(e.connection_note || (e.connected ? "Connected by Wi-Fi." : "Satellite is offline."))
 			}, [
 				n[16] ||= J("i", null, null, -1),
-				e.connected && e.connection_transport === "ethernet" ? (K(), q("svg", qV, [...n[14] ||= [J("path", { d: "M6 8V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v3M3 8h18v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Zm5 4v3m4-3v3m4-3v3" }, null, -1)]])) : e.connected ? (K(), q("svg", JV, [...n[15] ||= [J("path", { d: "M4.5 10.5a11 11 0 0 1 15 0M7.5 13.5a6.7 6.7 0 0 1 9 0M10.5 16.5a2.4 2.4 0 0 1 3 0" }, null, -1), J("circle", {
+				e.connected && e.connection_transport === "ethernet" ? (K(), q("svg", iH, [...n[14] ||= [J("path", { d: "M6 8V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v3M3 8h18v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Zm5 4v3m4-3v3m4-3v3" }, null, -1)]])) : e.connected ? (K(), q("svg", aH, [...n[15] ||= [J("path", { d: "M4.5 10.5a11 11 0 0 1 15 0M7.5 13.5a6.7 6.7 0 0 1 9 0M10.5 16.5a2.4 2.4 0 0 1 3 0" }, null, -1), J("circle", {
 					cx: "12",
 					cy: "19",
 					r: "1",
@@ -26587,13 +26680,13 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 					stroke: "none"
 				}, null, -1)]])) : Z("", !0),
 				X(" " + B(e.connected ? e.connection_degraded ? "Wi-Fi rescue" : "Connected" : "Offline"), 1)
-			], 10, KV), J("button", {
+			], 10, rH), J("button", {
 				class: "tv-button",
 				type: "button",
 				"aria-label": `Device settings for ${e.title || I(e)}`,
 				onClick: (t) => ue(e)
-			}, [n[17] ||= X("Device settings", -1), Y(il, { name: "chevron" })], 8, YV)])])]))), 128))]),
-			b.value.length ? Z("", !0) : (K(), q("div", XV, B(e.payload.empty_message || "No native satellites are connected yet."), 1)),
+			}, [n[17] ||= X("Device settings", -1), Y(il, { name: "chevron" })], 8, oH)])])]))), 128))]),
+			b.value.length ? Z("", !0) : (K(), q("div", sH, B(e.payload.empty_message || "No native satellites are connected yet."), 1)),
 			Y(Kw, {
 				open: !!S.value,
 				title: String(S.value?.title || S.value?.settings_title || "Satellite settings"),
@@ -26614,19 +26707,19 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 					type: "button",
 					disabled: !!f.value || !E.value,
 					onClick: n[7] ||= (e) => S.value && he(S.value)
-				}, B(f.value ? "Saving…" : "Save device settings"), 9, DH)]),
-				default: In(() => [S.value ? (K(), q("div", ZV, [
-					p.value ? (K(), q("div", QV, B(p.value), 1)) : Z("", !0),
-					D.value.length ? (K(), q("div", $V, [J("dl", null, [(K(!0), q(G, null, W(D.value, (e) => (K(), q("div", { key: String(e.label) }, [J("dt", null, B(e.label), 1), J("dd", null, B(e.value || "—"), 1)]))), 128))])])) : Z("", !0),
-					J("nav", eH, [(K(!0), q(G, null, W(Zt(jV), (e) => (K(), q("button", {
+				}, B(f.value ? "Saving…" : "Save device settings"), 9, RH)]),
+				default: In(() => [S.value ? (K(), q("div", cH, [
+					p.value ? (K(), q("div", lH, B(p.value), 1)) : Z("", !0),
+					D.value.length ? (K(), q("div", uH, [J("dl", null, [(K(!0), q(G, null, W(D.value, (e) => (K(), q("div", { key: String(e.label) }, [J("dt", null, B(e.label), 1), J("dd", null, B(e.value || "—"), 1)]))), 128))])])) : Z("", !0),
+					J("nav", dH, [(K(!0), q(G, null, W(Zt(HV), (e) => (K(), q("button", {
 						key: e.id,
 						type: "button",
 						"aria-current": v.value === e.id ? "page" : void 0,
 						onClick: (t) => v.value = e.id
-					}, B(e.label), 9, tH))), 128))]),
-					v.value === "room" ? (K(), q("section", nH, [
+					}, B(e.label), 9, fH))), 128))]),
+					v.value === "room" ? (K(), q("section", pH, [
 						n[22] ||= J("header", null, [J("h2", null, "Name, room and playback"), J("p", null, "Save the name and room on this satellite, and choose its playback level.")], -1),
-						S.value.volume_control && Object.keys(S.value.volume_control).length ? (K(), q("label", rH, [
+						S.value.volume_control && Object.keys(S.value.volume_control).length ? (K(), q("label", mH, [
 							J("span", null, [n[19] ||= J("strong", null, "Volume", -1), J("output", null, B(c[I(S.value)] ?? S.value.volume_control.value) + "%", 1)]),
 							U(J("input", {
 								"onUpdate:modelValue": n[0] ||= (e) => c[I(S.value)] = e,
@@ -26637,7 +26730,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 								disabled: !!f.value,
 								onInput: n[1] ||= (e) => l[`${I(S.value)}:volume`] = !0,
 								onChange: n[2] ||= (e) => ye(S.value)
-							}, null, 40, iH), [[
+							}, null, 40, hH), [[
 								$,
 								c[I(S.value)],
 								void 0,
@@ -26656,12 +26749,12 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 							"values",
 							"disabled"
 						])) : Z("", !0),
-						S.value.identify_action ? (K(), q("div", aH, [n[21] ||= J("div", null, [J("h3", null, "Identify this satellite"), J("p", null, "Locate the device in your room.")], -1), J("button", {
+						S.value.identify_action ? (K(), q("div", gH, [n[21] ||= J("div", null, [J("h3", null, "Identify this satellite"), J("p", null, "Locate the device in your room.")], -1), J("button", {
 							class: "tv-button",
 							type: "button",
 							disabled: !!f.value || !S.value.connected,
 							onClick: n[4] ||= (e) => be(S.value)
-						}, B(S.value.identify_label || "Identify"), 9, oH)])) : Z("", !0)
+						}, B(S.value.identify_label || "Identify"), 9, _H)])) : Z("", !0)
 					])) : Z("", !0),
 					T.value.length ? (K(), Aa(iE, {
 						key: 3,
@@ -26675,29 +26768,29 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						"values",
 						"disabled"
 					])) : Z("", !0),
-					v.value === "voice" && !T.value.length ? (K(), q("p", sH, "This device has no additional voice or lighting controls.")) : Z("", !0),
-					v.value === "display" ? (K(), q("div", cH, [
-						S.value.display_photos_supported ? (K(), q("section", lH, [
+					v.value === "voice" && !T.value.length ? (K(), q("p", vH, "This device has no additional voice or lighting controls.")) : Z("", !0),
+					v.value === "display" ? (K(), q("div", yH, [
+						S.value.display_photos_supported ? (K(), q("section", bH, [
 							n[24] ||= J("header", null, [J("span", { class: "tvoice-section-mark" }, "PIC"), J("div", null, [J("h3", null, "Home screen photos"), J("p", null, "With no uploads, Tater rotates seven built-in landscapes using the Photo Rotation setting above. After you add a photo, this satellite rotates only your photos; a single photo stays fixed.")])], -1),
-							L(S.value).length ? (K(), q("div", uH, [(K(!0), q(G, null, W(L(S.value), (e) => (K(), q("article", { key: String(e.id) }, [J("img", {
+							L(S.value).length ? (K(), q("div", xH, [(K(!0), q(G, null, W(L(S.value), (e) => (K(), q("article", { key: String(e.id) }, [J("img", {
 								src: String(e.url),
 								alt: "Uploaded satellite background"
-							}, null, 8, dH), J("button", {
+							}, null, 8, SH), J("button", {
 								type: "button",
 								disabled: !!f.value,
 								"aria-label": "Remove display photo",
 								onClick: (t) => ve(S.value, e)
-							}, "Remove", 8, fH)]))), 128))])) : (K(), q("div", pH, [...n[23] ||= [J("strong", null, "Seven Tater scenery photos are active", -1), J("span", null, "Mountains, forest, ocean, desert, meadow, waterfall, and night sky follow this satellite's rotation schedule.", -1)]])),
+							}, "Remove", 8, CH)]))), 128))])) : (K(), q("div", wH, [...n[23] ||= [J("strong", null, "Seven Tater scenery photos are active", -1), J("span", null, "Mountains, forest, ocean, desert, meadow, waterfall, and night sky follow this satellite's rotation schedule.", -1)]])),
 							J("label", { class: z(["tv-button tvoice-display-photo-upload", { disabled: !!f.value || L(S.value).length >= Number(S.value.display_photo_limit || 12) }]) }, [J("input", {
 								type: "file",
 								multiple: "",
 								accept: "image/jpeg,image/png,image/webp",
 								disabled: !!f.value || L(S.value).length >= Number(S.value.display_photo_limit || 12),
 								onChange: _e
-							}, null, 40, mH), X(B(f.value === `${I(S.value)}:photo-upload` ? "Uploading…" : "Add photos"), 1)], 2),
+							}, null, 40, TH), X(B(f.value === `${I(S.value)}:photo-upload` ? "Uploading…" : "Add photos"), 1)], 2),
 							J("small", null, B(L(S.value).length) + " / " + B(S.value.display_photo_limit || 12) + " custom photos", 1)
 						])) : Z("", !0),
-						C.value ? (K(), q("section", hH, [
+						C.value ? (K(), q("section", EH, [
 							J("header", null, [n[26] ||= J("span", { class: "tvoice-section-mark" }, "DSP", -1), J("div", null, [n[25] ||= J("h3", null, "Weather & climate", -1), J("p", null, B(C.value.detail || "Choose this satellite's thermostat, weather readings, and room-temperature sensors."), 1)])]),
 							Y(iE, {
 								sections: R("Display settings", Array.isArray(C.value.fields) ? C.value.fields : []),
@@ -26709,34 +26802,34 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 								"values",
 								"disabled"
 							]),
-							j.value ? Z("", !0) : (K(), q("div", gH, B(e.payload.display_sensors?.message || "No compatible display integrations or sensors are available yet."), 1))
+							j.value ? Z("", !0) : (K(), q("div", DH, B(e.payload.display_sensors?.message || "No compatible display integrations or sensors are available yet."), 1))
 						])) : Z("", !0),
-						!T.value.length && !S.value.display_photos_supported && !C.value ? (K(), q("p", _H, "Display controls are not available for this satellite.")) : Z("", !0)
+						!T.value.length && !S.value.display_photos_supported && !C.value ? (K(), q("p", OH, "Display controls are not available for this satellite.")) : Z("", !0)
 					])) : Z("", !0),
-					v.value === "info" ? (K(), q("div", vH, [
-						J("section", yH, [
+					v.value === "info" ? (K(), q("div", kH, [
+						J("section", AH, [
 							n[27] ||= J("header", null, [J("h2", null, "Device information"), J("p", null, "Live identity, connection, diagnostics, and firmware details.")], -1),
-							Array.isArray(S.value.summary_rows) ? (K(), q("dl", bH, [(K(!0), q(G, null, W(S.value.summary_rows, (e) => (K(), q(G, { key: String(e.label) }, [J("dt", null, B(e.label), 1), J("dd", null, B(e.value || "—"), 1)], 64))), 128))])) : Z("", !0),
+							Array.isArray(S.value.summary_rows) ? (K(), q("dl", jH, [(K(!0), q(G, null, W(S.value.summary_rows, (e) => (K(), q(G, { key: String(e.label) }, [J("dt", null, B(e.label), 1), J("dd", null, B(e.value || "—"), 1)], 64))), 128))])) : Z("", !0),
 							(K(!0), q(G, null, W(S.value.detail_sections || [], (e) => (K(), q("section", {
 								key: String(e.title),
 								class: "tvoice-device-overview"
 							}, [J("header", null, [J("span", null, B(e.title), 1)]), J("dl", null, [(K(!0), q(G, null, W(e.rows || [], (e) => (K(), q("div", { key: String(e.label) }, [J("dt", null, B(e.label), 1), J("dd", null, B(e.value || "—"), 1)]))), 128))])]))), 128)),
-							J("div", xH, [(K(!0), q(G, null, W(re(S.value), (e) => (K(), q("section", { key: String(e.title) }, [J("h3", null, B(e.title), 1), J("dl", null, [(K(!0), q(G, null, W(e.rows || [], (e) => (K(), q("div", { key: String(e.label) }, [J("dt", null, B(e.label), 1), J("dd", null, B(e.value || "—"), 1)]))), 128))])]))), 128))])
+							J("div", MH, [(K(!0), q(G, null, W(re(S.value), (e) => (K(), q("section", { key: String(e.title) }, [J("h3", null, B(e.title), 1), J("dl", null, [(K(!0), q(G, null, W(e.rows || [], (e) => (K(), q("div", { key: String(e.label) }, [J("dt", null, B(e.label), 1), J("dd", null, B(e.value || "—"), 1)]))), 128))])]))), 128))])
 						]),
-						Array.isArray(S.value.sensor_rows) && S.value.sensor_rows.length ? (K(), q("div", SH, [J("h3", null, B(S.value.sensor_title || "Live entities"), 1), J("div", CH, [(K(!0), q(G, null, W(S.value.sensor_rows, (e) => (K(), q("article", { key: String(e.key) }, [J("span", null, B(e.label), 1), J("strong", null, B(e.value || "—"), 1)]))), 128))])])) : Z("", !0),
-						J("div", wH, [ee(S.value) ? (K(), q("button", {
+						Array.isArray(S.value.sensor_rows) && S.value.sensor_rows.length ? (K(), q("div", NH, [J("h3", null, B(S.value.sensor_title || "Live entities"), 1), J("div", PH, [(K(!0), q(G, null, W(S.value.sensor_rows, (e) => (K(), q("article", { key: String(e.key) }, [J("span", null, B(e.label), 1), J("strong", null, B(e.value || "—"), 1)]))), 128))])])) : Z("", !0),
+						J("div", FH, [ee(S.value) ? (K(), q("button", {
 							key: 0,
 							class: "tv-button",
 							type: "button",
 							disabled: !!f.value,
 							onClick: n[5] ||= (e) => xe(S.value)
-						}, B(f.value === `${I(S.value)}:run` ? "Working…" : S.value.run_label || "Run"), 9, TH)) : Z("", !0), S.value.remove_action ? (K(), q("button", {
+						}, B(f.value === `${I(S.value)}:run` ? "Working…" : S.value.run_label || "Run"), 9, IH)) : Z("", !0), S.value.remove_action ? (K(), q("button", {
 							key: 1,
 							class: "tv-button danger",
 							type: "button",
 							disabled: !!f.value,
 							onClick: n[6] ||= (e) => Se(S.value)
-						}, B(S.value.remove_label || "Forget"), 9, EH)) : Z("", !0)])
+						}, B(S.value.remove_label || "Forget"), 9, LH)) : Z("", !0)])
 					])) : Z("", !0)
 				])) : Z("", !0)]),
 				_: 1
@@ -26750,7 +26843,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				"backdrop-class": "tv-modal-backdrop tset-modal",
 				onClose: n[9] ||= (e) => h.value = !1
 			}, {
-				default: In(() => [J("section", OH, [
+				default: In(() => [J("section", zH, [
 					J("header", null, [n[29] ||= J("div", null, [
 						J("span", { class: "tv-eyebrow" }, "Secure satellite pairing"),
 						J("h2", { id: "tvoice-pairing-title" }, "Connect a Tater satellite"),
@@ -26763,12 +26856,12 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 					J("div", { class: z(["tvoice-pairing-code", `state-${M.value}`]) }, [
 						J("span", null, B(F.value), 1),
 						J("strong", null, B(m.value?.pairing_code || m.value?.display_code || m.value?.code || "—"), 1),
-						M.value === "waiting" ? (K(), q("small", kH, "Expires in " + B(ie(N.value)), 1)) : M.value === "paired" ? (K(), q("small", AH, "The satellite is paired and ready to appear in this list.")) : (K(), q("small", jH, "Create a fresh code to continue.")),
+						M.value === "waiting" ? (K(), q("small", BH, "Expires in " + B(ie(N.value)), 1)) : M.value === "paired" ? (K(), q("small", VH, "The satellite is paired and ready to appear in this list.")) : (K(), q("small", HH, "Create a fresh code to continue.")),
 						M.value === "waiting" ? (K(), q("progress", {
 							key: 3,
 							value: P.value,
 							max: "100"
-						}, null, 8, MH)) : Z("", !0)
+						}, null, 8, UH)) : Z("", !0)
 					], 2),
 					n[30] ||= J("ol", { class: "tvoice-pairing-guide" }, [
 						J("li", null, [J("b", null, "Open setup on the satellite."), J("span", null, "Connect the satellite to power and continue until it asks for a Tater pairing code.")]),
@@ -26781,28 +26874,28 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						href: String(m.value.pairing_url || m.value.url),
 						target: "_blank",
 						rel: "noreferrer"
-					}, "Open setup page ↗", 8, NH)) : Z("", !0),
+					}, "Open setup page ↗", 8, WH)) : Z("", !0),
 					J("footer", null, [J("span", null, B(M.value === "waiting" ? "Checking for your satellite…" : F.value), 1), J("button", {
 						class: "tv-button primary",
 						type: "button",
 						disabled: !!f.value,
 						onClick: we
-					}, B(f.value === "pairing" ? "Creating…" : "Create new code"), 9, PH)])
+					}, B(f.value === "pairing" ? "Creating…" : "Create new code"), 9, GH)])
 				])]),
 				_: 1
 			}, 8, ["open"])
 		]));
 	}
-}), IH = { class: "tm-stack tvoice-stats" }, LH = {
+}), qH = { class: "tm-stack tvoice-stats" }, JH = {
 	key: 0,
 	class: "tv-notice error"
-}, RH = { class: "tm-form-card tvoice-subhero tvoice-stats-hero" }, zH = { class: "tvoice-subhero-metrics" }, BH = { class: "tm-card-grid tvoice-stat-sections" }, VH = { class: "tvoice-card-identity" }, HH = { class: "tvoice-card-mark" }, UH = { class: "tm-metrics tvoice-metric-grid" }, WH = { class: "tm-table-wrap" }, GH = { key: 0 }, KH = ["colspan"], qH = {
+}, YH = { class: "tm-form-card tvoice-subhero tvoice-stats-hero" }, XH = { class: "tvoice-subhero-metrics" }, ZH = { class: "tm-card-grid tvoice-stat-sections" }, QH = { class: "tvoice-card-identity" }, $H = { class: "tvoice-card-mark" }, eU = { class: "tm-metrics tvoice-metric-grid" }, tU = { class: "tm-table-wrap" }, nU = { key: 0 }, rU = ["colspan"], iU = {
 	key: 1,
 	class: "tv-notice"
-}, JH = {
+}, aU = {
 	key: 2,
 	class: "tset-save-bar tvoice-save-bar"
-}, YH = ["disabled"], XH = /* @__PURE__ */ Sr({
+}, oU = ["disabled"], sU = /* @__PURE__ */ Sr({
 	__name: "VoiceStats",
 	props: {
 		payload: {},
@@ -26824,43 +26917,43 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				}
 			}
 		}
-		return (e, t) => (K(), q("section", IH, [
-			a.value ? (K(), q("div", LH, B(a.value), 1)) : Z("", !0),
-			J("section", RH, [t[2] ||= J("div", null, [
+		return (e, t) => (K(), q("section", qH, [
+			a.value ? (K(), q("div", JH, B(a.value), 1)) : Z("", !0),
+			J("section", YH, [t[2] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Live voice health"),
 				J("h3", null, "See how every conversation performs"),
 				J("p", null, "Quality, latency, backend fallbacks, and device outcomes update automatically while this tab is open.")
-			], -1), J("div", zH, [J("span", null, [J("b", null, B(l.value), 1), t[0] ||= X("Live signals", -1)]), J("span", null, [J("b", null, B(u.value), 1), t[1] ||= X("Device rows", -1)])])]),
-			J("div", BH, [(K(!0), q(G, null, W(o.value, (e, n) => (K(), q("article", {
+			], -1), J("div", XH, [J("span", null, [J("b", null, B(l.value), 1), t[0] ||= X("Live signals", -1)]), J("span", null, [J("b", null, B(u.value), 1), t[1] ||= X("Device rows", -1)])])]),
+			J("div", ZH, [(K(!0), q(G, null, W(o.value, (e, n) => (K(), q("article", {
 				key: String(e.title),
 				class: "tm-form-card tvoice-stat-card"
-			}, [J("header", null, [J("div", VH, [J("span", HH, B(n + 1), 1), J("div", null, [t[3] ||= J("span", { class: "tv-eyebrow" }, "Live measurements", -1), J("h3", null, B(e.title), 1)])]), J("span", null, B((e.metrics || []).length) + " signals", 1)]), J("div", UH, [(K(!0), q(G, null, W(e.metrics || [], (e) => (K(), q("article", { key: String(e.label) }, [J("span", null, B(e.label), 1), J("strong", null, B(e.value), 1)]))), 128))])]))), 128))]),
+			}, [J("header", null, [J("div", QH, [J("span", $H, B(n + 1), 1), J("div", null, [t[3] ||= J("span", { class: "tv-eyebrow" }, "Live measurements", -1), J("h3", null, B(e.title), 1)])]), J("span", null, B((e.metrics || []).length) + " signals", 1)]), J("div", eU, [(K(!0), q(G, null, W(e.metrics || [], (e) => (K(), q("article", { key: String(e.label) }, [J("span", null, B(e.label), 1), J("strong", null, B(e.value), 1)]))), 128))])]))), 128))]),
 			(K(!0), q(G, null, W(s.value, (e) => (K(), q("article", {
 				key: String(e.title),
 				class: "tm-form-card tvoice-stats-table"
-			}, [J("header", null, [J("div", null, [t[4] ||= J("span", { class: "tv-eyebrow" }, "Per-satellite detail", -1), J("h3", null, B(e.title), 1)]), J("span", null, B((e.rows || []).length) + " rows", 1)]), J("div", WH, [J("table", null, [J("thead", null, [J("tr", null, [(K(!0), q(G, null, W(e.columns || [], (e) => (K(), q("th", { key: String(e.key) }, B(e.label || e.key), 1))), 128))])]), J("tbody", null, [(K(!0), q(G, null, W(e.rows || [], (t, n) => (K(), q("tr", { key: n }, [(K(!0), q(G, null, W(e.columns || [], (e) => (K(), q("td", { key: String(e.key) }, B(t[String(e.key)] ?? "—"), 1))), 128))]))), 128)), (e.rows || []).length ? Z("", !0) : (K(), q("tr", GH, [J("td", { colspan: Math.max(1, (e.columns || []).length) }, B(e.empty_message || "No measurements yet."), 9, KH)]))])])])]))), 128)),
-			!o.value.length && !s.value.length ? (K(), q("div", qH, "No voice statistics are available yet.")) : Z("", !0),
-			c.value.reset_action ? (K(), q("footer", JH, [J("div", null, [t[5] ||= J("strong", null, "Statistics update automatically", -1), J("span", null, B(c.value.description), 1)]), J("button", {
+			}, [J("header", null, [J("div", null, [t[4] ||= J("span", { class: "tv-eyebrow" }, "Per-satellite detail", -1), J("h3", null, B(e.title), 1)]), J("span", null, B((e.rows || []).length) + " rows", 1)]), J("div", tU, [J("table", null, [J("thead", null, [J("tr", null, [(K(!0), q(G, null, W(e.columns || [], (e) => (K(), q("th", { key: String(e.key) }, B(e.label || e.key), 1))), 128))])]), J("tbody", null, [(K(!0), q(G, null, W(e.rows || [], (t, n) => (K(), q("tr", { key: n }, [(K(!0), q(G, null, W(e.columns || [], (e) => (K(), q("td", { key: String(e.key) }, B(t[String(e.key)] ?? "—"), 1))), 128))]))), 128)), (e.rows || []).length ? Z("", !0) : (K(), q("tr", nU, [J("td", { colspan: Math.max(1, (e.columns || []).length) }, B(e.empty_message || "No measurements yet."), 9, rU)]))])])])]))), 128)),
+			!o.value.length && !s.value.length ? (K(), q("div", iU, "No voice statistics are available yet.")) : Z("", !0),
+			c.value.reset_action ? (K(), q("footer", aU, [J("div", null, [t[5] ||= J("strong", null, "Statistics update automatically", -1), J("span", null, B(c.value.description), 1)]), J("button", {
 				class: "tv-button danger",
 				type: "button",
 				disabled: i.value,
 				onClick: d
-			}, B(i.value ? "Resetting…" : c.value.reset_label || "Reset Voice Statistics"), 9, YH)])) : Z("", !0)
+			}, B(i.value ? "Resetting…" : c.value.reset_label || "Reset Voice Statistics"), 9, oU)])) : Z("", !0)
 		]));
 	}
-}), ZH = { class: "tm-stack tvoice-stereo" }, QH = {
+}), cU = { class: "tm-stack tvoice-stereo" }, lU = {
 	key: 0,
 	class: "tv-notice error"
-}, $H = { class: "tm-form-card tvoice-subhero tvoice-stereo-hero" }, eU = { class: "tvoice-subhero-metrics" }, tU = { class: "tvoice-pair-head" }, nU = { class: "tvoice-card-identity" }, rU = { class: "tvoice-card-mark" }, iU = { class: "tv-eyebrow" }, aU = {
+}, uU = { class: "tm-form-card tvoice-subhero tvoice-stereo-hero" }, dU = { class: "tvoice-subhero-metrics" }, fU = { class: "tvoice-pair-head" }, pU = { class: "tvoice-card-identity" }, mU = { class: "tvoice-card-mark" }, hU = { class: "tv-eyebrow" }, gU = {
 	key: 0,
 	class: "tm-detail-list tvoice-pair-summary"
-}, oU = { class: "tm-inline-actions tvoice-item-actions" }, sU = ["disabled", "onClick"], cU = ["disabled", "onClick"], lU = {
+}, _U = { class: "tm-inline-actions tvoice-item-actions" }, vU = ["disabled", "onClick"], yU = ["disabled", "onClick"], bU = {
 	key: 1,
 	class: "tm-unsaved-label"
-}, uU = {
+}, xU = {
 	key: 1,
 	class: "tv-notice"
-}, dU = /* @__PURE__ */ Sr({
+}, SU = /* @__PURE__ */ Sr({
 	__name: "VoiceStereo",
 	props: {
 		payload: {},
@@ -26928,23 +27021,23 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 		return Un(() => n.payload, p, {
 			deep: !0,
 			immediate: !0
-		}), (e, t) => (K(), q("section", ZH, [
-			s.value ? (K(), q("div", QH, B(s.value), 1)) : Z("", !0),
-			J("section", $H, [t[2] ||= J("div", null, [
+		}), (e, t) => (K(), q("section", cU, [
+			s.value ? (K(), q("div", lU, B(s.value), 1)) : Z("", !0),
+			J("section", uU, [t[2] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Room-filling playback"),
 				J("h3", null, "Build synchronized stereo rooms"),
 				J("p", null, "Pair two compatible satellites as left and right speakers while keeping each device available for normal voice turns.")
-			], -1), J("div", eU, [J("span", null, [J("b", null, B(l.value.length), 1), t[0] ||= X("Saved pairs", -1)]), J("span", null, [J("b", null, B(u.value), 1), t[1] ||= X("Ready now", -1)])])]),
+			], -1), J("div", dU, [J("span", null, [J("b", null, B(l.value.length), 1), t[0] ||= X("Saved pairs", -1)]), J("span", null, [J("b", null, B(u.value), 1), t[1] ||= X("Ready now", -1)])])]),
 			(K(!0), q(G, null, W(c.value, (e) => (K(), q("article", {
 				key: d(e),
 				class: z(["tm-form-card tvoice-pair-card", { "is-new": e.group === "stereo_pair_create" }])
 			}, [
-				J("header", tU, [J("div", nU, [J("span", rU, B(e.group === "stereo_pair_create" ? "+" : "2X"), 1), J("div", null, [
-					J("span", iU, B(e.group === "stereo_pair_create" ? "Create a room" : "Stereo destination"), 1),
+				J("header", fU, [J("div", pU, [J("span", mU, B(e.group === "stereo_pair_create" ? "+" : "2X"), 1), J("div", null, [
+					J("span", hU, B(e.group === "stereo_pair_create" ? "Create a room" : "Stereo destination"), 1),
 					J("h3", null, B(e.title || "Stereo Pair"), 1),
 					J("p", null, [X(B(e.subtitle), 1), e.detail ? (K(), q(G, { key: 0 }, [X(" · " + B(e.detail), 1)], 64)) : Z("", !0)])
 				])]), J("span", { class: z(["tv-live-pill", { warning: e.group !== "stereo_pair_create" && !e.connected }]) }, [t[3] ||= J("i", null, null, -1), X(B(e.group === "stereo_pair_create" ? "New pair" : e.connected ? "Ready" : "Unavailable"), 1)], 2)]),
-				Array.isArray(e.summary_rows) && e.summary_rows.length ? (K(), q("dl", aU, [(K(!0), q(G, null, W(e.summary_rows, (e) => (K(), q(G, { key: String(e.label) }, [J("dt", null, B(e.label), 1), J("dd", null, B(e.value || "—"), 1)], 64))), 128))])) : Z("", !0),
+				Array.isArray(e.summary_rows) && e.summary_rows.length ? (K(), q("dl", gU, [(K(!0), q(G, null, W(e.summary_rows, (e) => (K(), q(G, { key: String(e.label) }, [J("dt", null, B(e.label), 1), J("dd", null, B(e.value || "—"), 1)], 64))), 128))])) : Z("", !0),
 				Y(iE, {
 					sections: f(e),
 					values: i[d(e)] || {},
@@ -26956,47 +27049,47 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 					"disabled",
 					"onChange"
 				]),
-				J("div", oU, [
+				J("div", _U, [
 					J("button", {
 						class: "tv-button primary",
 						type: "button",
 						disabled: !!o.value,
 						onClick: (t) => h(e)
-					}, B(o.value === d(e) ? "Saving…" : e.save_label || "Save Pair"), 9, sU),
+					}, B(o.value === d(e) ? "Saving…" : e.save_label || "Save Pair"), 9, vU),
 					e.remove_action ? (K(), q("button", {
 						key: 0,
 						class: "tv-button danger",
 						type: "button",
 						disabled: !!o.value,
 						onClick: (t) => g(e)
-					}, B(e.remove_label || "Delete Pair"), 9, cU)) : Z("", !0),
-					a[d(e)] ? (K(), q("span", lU, "Unsaved changes")) : Z("", !0)
+					}, B(e.remove_label || "Delete Pair"), 9, yU)) : Z("", !0),
+					a[d(e)] ? (K(), q("span", bU, "Unsaved changes")) : Z("", !0)
 				])
 			], 2))), 128)),
-			c.value.length ? Z("", !0) : (K(), q("div", uU, "No stereo-pair configuration is available."))
+			c.value.length ? Z("", !0) : (K(), q("div", xU, "No stereo-pair configuration is available."))
 		]));
 	}
-}), fU = { class: "tset-resource tvoice-resource" }, pU = {
+}), CU = { class: "tset-resource tvoice-resource" }, wU = {
 	key: 0,
 	class: "tv-panel tvoice-hero"
-}, mU = {
+}, TU = {
 	key: 1,
 	class: "tv-tabs tvoice-tabs",
 	"aria-label": "Satellite settings sections"
-}, hU = ["onClick"], gU = {
+}, EU = ["onClick"], DU = {
 	key: 2,
 	class: "tset-context"
-}, _U = {
+}, OU = {
 	key: 3,
 	class: "tv-notice error",
 	"aria-live": "polite"
-}, vU = {
+}, kU = {
 	key: 4,
 	class: "tv-notice"
-}, yU = {
+}, AU = {
 	key: 12,
 	class: "tset-runtime-details"
-}, bU = { class: "tm-metrics tvoice-metrics" }, xU = /* @__PURE__ */ Sr({
+}, jU = { class: "tm-metrics tvoice-metrics" }, MU = /* @__PURE__ */ Sr({
 	__name: "VoiceSettings",
 	props: {
 		runtimeEndpoint: {},
@@ -27080,8 +27173,8 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 			!u.value && !d.value && v(!0);
 		}, 1e4), Gr(() => {
 			m += 1;
-		}), (t, n) => (K(), q("section", fU, [
-			e.embedded ? Z("", !0) : (K(), q("section", pU, [n[7] ||= J("div", { class: "tvoice-hero-copy" }, [
+		}), (t, n) => (K(), q("section", CU, [
+			e.embedded ? Z("", !0) : (K(), q("section", wU, [n[7] ||= J("div", { class: "tvoice-hero-copy" }, [
 				J("span", { class: "tv-eyebrow" }, "Tater satellite control center"),
 				J("h2", null, "Your voice hardware, in one friendly workspace"),
 				J("p", null, "Pair satellites, keep firmware current, build stereo rooms, and tune Tater’s live voice pipeline without leaving Settings.")
@@ -27090,16 +27183,16 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				J("i"),
 				J("i")
 			], -1), J("div", null, [J("strong", null, B(d.value ? "Refreshing devices" : `${h.value.label} ready`), 1), J("small", null, B(f.value ? "Runtime needs attention" : "Live satellite state"), 1)])], 2)])),
-			e.embedded ? Z("", !0) : (K(), q("nav", mU, [(K(), q(G, null, W(a, (e) => J("button", {
+			e.embedded ? Z("", !0) : (K(), q("nav", TU, [(K(), q(G, null, W(a, (e) => J("button", {
 				key: e.id,
 				type: "button",
 				class: z({ active: c.value === e.id }),
 				onClick: (t) => y(e.id)
-			}, B(e.label), 11, hU)), 64))])),
-			e.embedded ? Z("", !0) : (K(), q("div", gU, [J("span", null, B(h.value.label), 1), J("p", null, B(h.value.description), 1)])),
-			f.value ? (K(), q("div", _U, B(f.value), 1)) : Z("", !0),
-			u.value ? (K(), q("div", vU, "Loading " + B(h.value.label) + "…", 1)) : Z("", !0),
-			c.value === "satellites" && !u.value ? (K(), Aa(FH, {
+			}, B(e.label), 11, EU)), 64))])),
+			e.embedded ? Z("", !0) : (K(), q("div", DU, [J("span", null, B(h.value.label), 1), J("p", null, B(h.value.description), 1)])),
+			f.value ? (K(), q("div", OU, B(f.value), 1)) : Z("", !0),
+			u.value ? (K(), q("div", kU, "Loading " + B(h.value.label) + "…", 1)) : Z("", !0),
+			c.value === "satellites" && !u.value ? (K(), Aa(KH, {
 				key: 5,
 				ref_key: "satellitePanel",
 				ref: p,
@@ -27107,73 +27200,73 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				"action-endpoint": e.actionEndpoint,
 				onRefresh: n[0] ||= (e) => v(!0),
 				onNotify: b
-			}, null, 8, ["payload", "action-endpoint"])) : c.value === "bluetooth" && !u.value ? (K(), Aa(AV, {
+			}, null, 8, ["payload", "action-endpoint"])) : c.value === "bluetooth" && !u.value ? (K(), Aa(VV, {
 				key: 6,
 				endpoint: e.bluetoothEndpoint,
 				onNotify: b
-			}, null, 8, ["endpoint"])) : c.value === "firmware" && !u.value ? (K(), Aa(bB, {
+			}, null, 8, ["endpoint"])) : c.value === "firmware" && !u.value ? (K(), Aa(jB, {
 				key: 7,
 				payload: l.value,
 				"action-endpoint": e.actionEndpoint,
 				onRefresh: n[1] ||= (e) => v(!0),
 				onNotify: b
-			}, null, 8, ["payload", "action-endpoint"])) : c.value === "stereo" && !u.value ? (K(), Aa(dU, {
+			}, null, 8, ["payload", "action-endpoint"])) : c.value === "stereo" && !u.value ? (K(), Aa(SU, {
 				key: 8,
 				payload: l.value,
 				"action-endpoint": e.actionEndpoint,
 				onRefresh: n[2] ||= (e) => v(!0),
 				onNotify: b
-			}, null, 8, ["payload", "action-endpoint"])) : c.value === "airplay" && !u.value ? (K(), Aa(GB, {
+			}, null, 8, ["payload", "action-endpoint"])) : c.value === "airplay" && !u.value ? (K(), Aa(nV, {
 				key: 9,
 				payload: l.value,
 				"action-endpoint": e.actionEndpoint,
 				onRefresh: n[3] ||= (e) => v(!0),
 				onNotify: b
-			}, null, 8, ["payload", "action-endpoint"])) : c.value === "stats" && !u.value ? (K(), Aa(XH, {
+			}, null, 8, ["payload", "action-endpoint"])) : c.value === "stats" && !u.value ? (K(), Aa(sU, {
 				key: 10,
 				payload: l.value,
 				"action-endpoint": e.actionEndpoint,
 				onRefresh: n[4] ||= (e) => v(!0),
 				onNotify: b
-			}, null, 8, ["payload", "action-endpoint"])) : c.value === "platform" && !u.value ? (K(), Aa(uV, {
+			}, null, 8, ["payload", "action-endpoint"])) : c.value === "platform" && !u.value ? (K(), Aa(xV, {
 				key: 11,
 				payload: l.value,
 				"action-endpoint": e.actionEndpoint,
 				onRefresh: n[5] ||= (e) => v(!0),
 				onNotify: b
 			}, null, 8, ["payload", "action-endpoint"])) : Z("", !0),
-			g.value.length && c.value !== "stats" ? (K(), q("details", yU, [n[8] ||= J("summary", null, "Satellite runtime details", -1), J("div", bU, [(K(!0), q(G, null, W(g.value, (e) => (K(), q("article", { key: String(e.label) }, [J("span", null, B(e.label), 1), J("strong", null, B(e.value), 1)]))), 128))])])) : Z("", !0)
+			g.value.length && c.value !== "stats" ? (K(), q("details", AU, [n[8] ||= J("summary", null, "Satellite runtime details", -1), J("div", jU, [(K(!0), q(G, null, W(g.value, (e) => (K(), q("article", { key: String(e.label) }, [J("span", null, B(e.label), 1), J("strong", null, B(e.value), 1)]))), 128))])])) : Z("", !0)
 		]));
 	}
-}), SU = { class: "tater-vue-surface tset-settings" }, CU = { class: "tset-sidebar" }, wU = { class: "tset-sidebar-label" }, TU = {
+}), NU = { class: "tater-vue-surface tset-settings" }, PU = { class: "tset-sidebar" }, FU = { class: "tset-sidebar-label" }, IU = {
 	class: "tset-category-nav",
 	"aria-label": "Settings categories"
-}, EU = ["aria-current", "onClick"], DU = {
+}, LU = ["aria-current", "onClick"], RU = {
 	key: 1,
 	class: "tset-service-summary"
-}, OU = {
+}, zU = {
 	class: "tset-main",
 	"aria-label": "Settings content"
-}, kU = ["inert"], AU = { class: "tset-search" }, jU = {
+}, BU = ["inert"], VU = { class: "tset-search" }, HU = {
 	key: 0,
 	class: "tset-search-results",
 	"aria-label": "Settings search results"
-}, MU = { class: "tset-page-heading" }, NU = { role: "status" }, PU = {
+}, UU = { class: "tset-page-heading" }, WU = { role: "status" }, GU = {
 	key: 0,
 	class: "tset-result-list"
-}, FU = ["onClick"], IU = {
+}, KU = ["onClick"], qU = {
 	key: 1,
 	class: "tv-empty"
-}, LU = { class: "tset-page-content" }, RU = { class: "tset-page-heading" }, zU = ["aria-label"], BU = [
+}, JU = { class: "tset-page-content" }, YU = { class: "tset-page-heading" }, XU = ["aria-label"], ZU = [
 	"aria-current",
 	"data-settings-vue-tab",
 	"onClick"
-], VU = ["aria-label"], HU = ["aria-current", "onClick"], UU = {
+], QU = ["aria-label"], $U = ["aria-current", "onClick"], eW = {
 	class: "tv-modal tset-unsaved-dialog",
 	role: "dialog",
 	"aria-modal": "true",
 	"aria-labelledby": "tset-unsaved-title"
-}, WU = /* @__PURE__ */ Sr({
+}, tW = /* @__PURE__ */ Sr({
 	__name: "SettingsApp",
 	props: {
 		state: {},
@@ -27249,32 +27342,32 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 		function L(e, t = "success") {
 			n.options.onToast?.(e, t);
 		}
-		return t({ select: (e, t = "") => T(e, !1, t) }), (t, n) => (K(), q("div", SU, [
-			J("aside", CU, [
+		return t({ select: (e, t = "") => T(e, !1, t) }), (t, n) => (K(), q("div", NU, [
+			J("aside", PU, [
 				e.options.onExitSettings ? (K(), q("button", {
 					key: 0,
 					class: "tset-back",
 					type: "button",
 					onClick: n[0] ||= (t) => e.options.onExitSettings()
 				}, [Y(zc, { name: "back" }), X("Back to " + B(e.state.general.tater_first_name || "Tater"), 1)])) : Z("", !0),
-				J("div", wU, "Your " + B(e.state.general.tater_first_name || "Tater"), 1),
-				J("nav", TU, [(K(!0), q(G, null, W(a.value, (e) => (K(), q("button", {
+				J("div", FU, "Your " + B(e.state.general.tater_first_name || "Tater"), 1),
+				J("nav", IU, [(K(!0), q(G, null, W(a.value, (e) => (K(), q("button", {
 					key: e.id,
 					type: "button",
 					"aria-current": c.value.id === e.id ? "page" : void 0,
 					onClick: (t) => E(e.id)
-				}, [Y(zc, { name: e.icon }, null, 8, ["name"]), J("span", null, B(e.label), 1)], 8, EU))), 128))]),
-				e.options.accountOnly ? Z("", !0) : (K(), q("div", DU, [J("button", {
+				}, [Y(zc, { name: e.icon }, null, 8, ["name"]), J("span", null, B(e.label), 1)], 8, LU))), 128))]),
+				e.options.accountOnly ? Z("", !0) : (K(), q("div", RU, [J("button", {
 					type: "button",
 					class: z({ warning: !h.value.redisConnected }),
 					onClick: n[1] ||= (e) => S(Zt(w8)("redis"))
 				}, [Y(zc, { name: "check" }), X(B(h.value.redisConnected ? "Services connected" : "Redis needs attention"), 1)], 2), n[12] ||= J("span", null, "Diagnostics live in System", -1)]))
 			]),
-			J("section", OU, [U(J("div", {
+			J("section", zU, [U(J("div", {
 				inert: !!Zt(x),
 				class: "tset-workspace-origin"
 			}, [
-				J("label", AU, [
+				J("label", VU, [
 					Y(zc, { name: "search" }),
 					U(J("input", {
 						"onUpdate:modelValue": n[2] ||= (e) => p.value = e,
@@ -27290,13 +27383,13 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						onClick: n[3] ||= (e) => p.value = ""
 					}, "×")) : Z("", !0)
 				]),
-				p.value.trim() ? (K(), q("section", jU, [J("header", MU, [n[13] ||= J("h1", null, "Search settings", -1), J("p", NU, B(m.value.length) + " " + B(m.value.length === 1 ? "result" : "results") + " for “" + B(p.value.trim()) + "”", 1)]), m.value.length ? (K(), q("div", PU, [(K(!0), q(G, null, W(m.value, (e) => (K(), q("button", {
+				p.value.trim() ? (K(), q("section", HU, [J("header", UU, [n[13] ||= J("h1", null, "Search settings", -1), J("p", WU, B(m.value.length) + " " + B(m.value.length === 1 ? "result" : "results") + " for “" + B(p.value.trim()) + "”", 1)]), m.value.length ? (K(), q("div", GU, [(K(!0), q(G, null, W(m.value, (e) => (K(), q("button", {
 					key: e.id,
 					type: "button",
 					onClick: (t) => S(e)
-				}, [J("span", null, [J("strong", null, B(e.label), 1), J("small", null, B(Zt(S8).find((t) => t.id === e.category)?.label) + " · " + B(e.description), 1)]), Y(zc, { name: "chevron" })], 8, FU))), 128))])) : (K(), q("p", IU, "Try a setting name such as “wake word,” “password,” “Hydra,” or “Redis.”"))])) : Z("", !0),
-				U(J("div", LU, [
-					J("header", RU, [J("h1", null, B(e.options.accountOnly ? "Your settings" : c.value.label), 1), J("p", null, B(e.options.accountOnly ? "Manage your account, sign-in methods, and recovery options." : c.value.description), 1)]),
+				}, [J("span", null, [J("strong", null, B(e.label), 1), J("small", null, B(Zt(S8).find((t) => t.id === e.category)?.label) + " · " + B(e.description), 1)]), Y(zc, { name: "chevron" })], 8, KU))), 128))])) : (K(), q("p", qU, "Try a setting name such as “wake word,” “password,” “Hydra,” or “Redis.”"))])) : Z("", !0),
+				U(J("div", JU, [
+					J("header", YU, [J("h1", null, B(e.options.accountOnly ? "Your settings" : c.value.label), 1), J("p", null, B(e.options.accountOnly ? "Manage your account, sign-in methods, and recovery options." : c.value.description), 1)]),
 					u.value.length > 1 ? (K(), q("nav", {
 						key: 0,
 						class: "tset-section-nav",
@@ -27307,7 +27400,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						"aria-current": o.value.section === e.section ? "page" : void 0,
 						"data-settings-vue-tab": e.panel,
 						onClick: (t) => S(e)
-					}, B(e.sectionLabel), 9, BU))), 128))], 8, zU)) : Z("", !0),
+					}, B(e.sectionLabel), 9, ZU))), 128))], 8, XU)) : Z("", !0),
 					d.value.length > 1 ? (K(), q("nav", {
 						key: 1,
 						class: "tset-subsection-nav",
@@ -27317,7 +27410,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						type: "button",
 						"aria-current": o.value.id === e.id ? "page" : void 0,
 						onClick: (t) => S(e)
-					}, B(e.label), 9, HU))), 128))], 8, VU)) : Z("", !0),
+					}, B(e.label), 9, $U))), 128))], 8, QU)) : Z("", !0),
 					(K(), q("div", {
 						key: _.value,
 						class: "tset-active-panel"
@@ -27357,7 +27450,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						"metrics-endpoint",
 						"data-endpoint",
 						"clear-data-endpoint"
-					])) : s.value === "models" ? (K(), Aa(KP, {
+					])) : s.value === "models" ? (K(), Aa(rF, {
 						key: 3,
 						ref_key: "activePanel",
 						ref: g,
@@ -27372,7 +27465,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						"settings",
 						"endpoints",
 						"initial-tab"
-					])) : s.value === "people" ? (K(), Aa(iL, {
+					])) : s.value === "people" ? (K(), Aa(hL, {
 						key: 4,
 						payload: e.state.people,
 						endpoint: e.options.endpoints.people,
@@ -27390,7 +27483,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						"action-endpoint",
 						"initial-tab",
 						"initial-sort"
-					])) : s.value === "spudhub" ? (K(), Aa(QR, {
+					])) : s.value === "spudhub" ? (K(), Aa(lz, {
 						key: 5,
 						ref_key: "activePanel",
 						ref: g,
@@ -27418,7 +27511,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						"models-api-url",
 						"pair-api-url",
 						"initial-tab"
-					])) : s.value === "esphome" ? (K(), Aa(xU, {
+					])) : s.value === "esphome" ? (K(), Aa(MU, {
 						key: 6,
 						ref_key: "activePanel",
 						ref: g,
@@ -27434,7 +27527,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						"action-endpoint",
 						"bluetooth-endpoint",
 						"initial-tab"
-					])) : s.value === "redis" ? (K(), Aa(HL, {
+					])) : s.value === "redis" ? (K(), Aa($L, {
 						key: 7,
 						ref_key: "activePanel",
 						ref: g,
@@ -27482,7 +27575,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						"clear-chat-endpoint",
 						"chat-api-url",
 						"models-api-url"
-					])) : s.value === "system" ? (K(), Aa(kz, {
+					])) : s.value === "system" ? (K(), Aa(Bz, {
 						key: 10,
 						endpoint: e.options.endpoints.systemTasks,
 						"core-run-endpoint": e.options.endpoints.coreTaskRun,
@@ -27495,7 +27588,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						onNotify: L
 					}, null, 8, ["endpoint", "initial-auto-scroll"])) : Z("", !0)]))
 				], 512), [[Ko, !p.value.trim()]])
-			], 8, kU), [[Ko, !Zt(x)]]), U(J("div", {
+			], 8, BU), [[Ko, !Zt(x)]]), U(J("div", {
 				ref_key: "workspaceTarget",
 				ref: b,
 				class: "tset-workspace-host"
@@ -27505,7 +27598,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				"backdrop-class": "tv-modal-backdrop tset-modal",
 				onClose: n[11] ||= (e) => v.value = null
 			}, {
-				default: In(() => [J("section", UU, [J("header", null, [n[14] ||= J("h2", { id: "tset-unsaved-title" }, "Unsaved settings", -1), J("p", null, "Save your changes before moving to " + B(v.value?.page.label) + ". You can also discard them and continue.", 1)]), J("footer", null, [J("button", {
+				default: In(() => [J("section", eW, [J("header", null, [n[14] ||= J("h2", { id: "tset-unsaved-title" }, "Unsaved settings", -1), J("p", null, "Save your changes before moving to " + B(v.value?.page.label) + ". You can also discard them and continue.", 1)]), J("footer", null, [J("button", {
 					class: "tv-button",
 					type: "button",
 					onClick: n[10] ||= (e) => v.value = null
@@ -27518,90 +27611,90 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 			}, 8, ["open"])
 		]));
 	}
-}), GU = ["title", "aria-expanded"], KU = {
+}), nW = ["title", "aria-expanded"], rW = {
 	key: 0,
 	class: "workspace-runtime-label"
-}, qU = { class: "tr-pill-brand" }, JU = { class: "tr-pill-copy" }, YU = {
+}, iW = { class: "tr-pill-brand" }, aW = { class: "tr-pill-copy" }, oW = {
 	key: 1,
 	class: "tr-pill-resources"
-}, XU = { class: "tr-resource-track" }, ZU = { class: "tr-pill-end" }, QU = ["aria-labelledby", "aria-describedby"], $U = { class: "trc-header" }, eW = { class: "trc-title" }, tW = ["id"], nW = ["id"], rW = { class: "trc-header-actions" }, iW = [
+}, sW = { class: "tr-resource-track" }, cW = { class: "tr-pill-end" }, lW = ["aria-labelledby", "aria-describedby"], uW = { class: "trc-header" }, dW = { class: "trc-title" }, fW = ["id"], pW = ["id"], mW = { class: "trc-header-actions" }, hW = [
 	"id",
 	"data-runtime-tab",
 	"aria-selected",
 	"aria-controls",
 	"tabindex",
 	"onClick"
-], aW = {
+], gW = {
 	key: 0,
 	class: "trc-count"
-}, oW = ["id", "aria-labelledby"], sW = {
+}, _W = ["id", "aria-labelledby"], vW = {
 	key: 0,
 	class: "trc-notice error",
 	role: "alert"
-}, cW = {
+}, yW = {
 	key: 1,
 	class: "trc-empty",
 	role: "status"
-}, lW = {
+}, bW = {
 	key: 2,
 	class: "trc-overview"
-}, uW = { class: "trc-ready-icon" }, dW = { class: "trc-resources" }, fW = { class: "trc-meter-heading" }, pW = {
+}, xW = { class: "trc-ready-icon" }, SW = { class: "trc-resources" }, CW = { class: "trc-meter-heading" }, wW = {
 	class: "trc-track",
 	"aria-hidden": "true"
-}, mW = {
+}, TW = {
 	key: 0,
 	class: "trc-meter-details"
-}, hW = { key: 1 }, gW = { class: "trc-section-heading" }, _W = { class: "trc-activity-summary" }, vW = { class: "trc-section-heading" }, yW = { class: "trc-count" }, bW = {
+}, EW = { key: 1 }, DW = { class: "trc-section-heading" }, OW = { class: "trc-activity-summary" }, kW = { class: "trc-section-heading" }, AW = { class: "trc-count" }, jW = {
 	key: 0,
 	class: "trc-preview-models"
-}, xW = { class: "trc-tag" }, SW = {
+}, MW = { class: "trc-tag" }, NW = {
 	key: 1,
 	class: "trc-help"
-}, CW = { class: "trc-section-heading" }, wW = { class: "trc-help" }, TW = {
+}, PW = { class: "trc-section-heading" }, FW = { class: "trc-help" }, IW = {
 	key: 3,
 	class: "trc-activity-view"
-}, EW = { class: "trc-view-heading" }, DW = { class: "trc-work-group" }, OW = { class: "trc-work-icon" }, kW = {
+}, LW = { class: "trc-view-heading" }, RW = { class: "trc-work-group" }, zW = { class: "trc-work-icon" }, BW = {
 	key: 0,
 	class: "trc-work-list"
-}, AW = { class: "trc-call-heading" }, jW = { class: "trc-tag" }, MW = { key: 0 }, NW = { key: 0 }, PW = { key: 0 }, FW = { key: 1 }, IW = { class: "trc-work-details" }, LW = { class: "trc-work-group" }, RW = { class: "trc-work-icon" }, zW = {
+}, VW = { class: "trc-call-heading" }, HW = { class: "trc-tag" }, UW = { key: 0 }, WW = { key: 0 }, GW = { key: 0 }, KW = { key: 1 }, qW = { class: "trc-work-details" }, JW = { class: "trc-work-group" }, YW = { class: "trc-work-icon" }, XW = {
 	key: 0,
 	class: "trc-work-list"
-}, BW = { class: "trc-call-heading" }, VW = { class: "trc-tag" }, HW = { class: "trc-work-details" }, UW = { class: "trc-work-group" }, WW = { class: "trc-work-icon" }, GW = {
+}, ZW = { class: "trc-call-heading" }, QW = { class: "trc-tag" }, $W = { class: "trc-work-details" }, eG = { class: "trc-work-group" }, tG = { class: "trc-work-icon" }, nG = {
 	key: 0,
 	class: "trc-work-list"
-}, KW = { class: "trc-call-heading" }, qW = { class: "trc-tag" }, JW = { class: "trc-work-details" }, YW = {
+}, rG = { class: "trc-call-heading" }, iG = { class: "trc-tag" }, aG = { class: "trc-work-details" }, oG = {
 	key: 4,
 	class: "trc-models-view"
-}, XW = { class: "trc-view-heading" }, ZW = { class: "trc-count" }, QW = { key: 0 }, $W = { key: 0 }, eG = { class: "trc-hardware-details" }, tG = { key: 0 }, nG = {
+}, sG = { class: "trc-view-heading" }, cG = { class: "trc-count" }, lG = { key: 0 }, uG = { key: 0 }, dG = { class: "trc-hardware-details" }, fG = { key: 0 }, pG = {
 	class: "trc-track",
 	"aria-hidden": "true"
-}, rG = {
+}, mG = {
 	key: 0,
 	class: "trc-model-list"
-}, iG = { class: "trc-model-copy" }, aG = {
+}, hG = { class: "trc-model-copy" }, gG = {
 	key: 0,
 	class: "trc-warning"
-}, oG = { class: "trc-model-technical" }, sG = { class: "trc-model-action" }, cG = [
+}, _G = { class: "trc-model-technical" }, vG = { class: "trc-model-action" }, yG = [
 	"disabled",
 	"aria-label",
 	"onClick"
-], lG = {
+], bG = {
 	key: 1,
 	class: "trc-tag"
-}, uG = {
+}, xG = {
 	key: 1,
 	class: "trc-empty"
-}, dG = {
+}, SG = {
 	key: 5,
 	class: "trc-context-view"
-}, fG = { class: "trc-view-heading" }, pG = {
+}, CG = { class: "trc-view-heading" }, wG = {
 	key: 0,
 	class: "trc-warning",
 	role: "alert"
-}, mG = { key: 1 }, hG = { key: 2 }, gG = { class: "trc-budget" }, _G = { class: "trc-context-rows" }, vG = {
+}, TG = { key: 1 }, EG = { key: 2 }, DG = { class: "trc-budget" }, OG = { class: "trc-context-rows" }, kG = {
 	class: "trc-track",
 	"aria-hidden": "true"
-}, yG = { class: "trc-context-details" }, bG = { key: 0 }, xG = { class: "trc-footer" }, SG = { key: 0 }, CG = /* @__PURE__ */ Sr({
+}, AG = { class: "trc-context-details" }, jG = { key: 0 }, MG = { class: "trc-footer" }, NG = { key: 0 }, PG = /* @__PURE__ */ Sr({
 	__name: "RuntimeStatus",
 	props: {
 		state: {},
@@ -27976,18 +28069,18 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 			"aria-controls": _,
 			onClick: ot
 		}, [
-			e.compact ? (K(), q("span", KU, [
+			e.compact ? (K(), q("span", rW, [
 				n[3] ||= J("i", null, null, -1),
 				X(B(e.state.tone === "offline" ? "Backend offline" : e.state.tone === "degraded" ? "Needs attention" : M.value ? `${M.value} active operations` : e.state.health ? "System connected" : e.state.text || "Checking system…"), 1),
 				n[4] ||= J("span", { "aria-hidden": "true" }, "›", -1)
 			])) : Z("", !0),
-			J("span", qU, [J("span", JU, [J("strong", null, B(x.value), 1), J("small", null, B(j.value), 1)])]),
-			e.state.health ? (K(), q("span", YU, [(K(!0), q(G, null, W(P.value, (e) => (K(), q("span", {
+			J("span", iW, [J("span", aW, [J("strong", null, B(x.value), 1), J("small", null, B(j.value), 1)])]),
+			e.state.health ? (K(), q("span", oW, [(K(!0), q(G, null, W(P.value, (e) => (K(), q("span", {
 				key: e.label,
 				class: z(["tr-resource", { unavailable: e.unavailable }])
-			}, [J("span", null, [J("b", null, B(e.label), 1), J("em", null, B(e.value), 1)]), J("span", XU, [J("i", { style: re({ width: `${e.percent}%` }) }, null, 4)])], 2))), 128))])) : Z("", !0),
-			J("span", ZU, [J("span", null, [J("b", null, B(k.value), 1), n[5] ||= J("small", null, "models", -1)]), n[6] ||= J("i", null, "›", -1)])
-		], 10, GU), Y(Nf, {
+			}, [J("span", null, [J("b", null, B(e.label), 1), J("em", null, B(e.value), 1)]), J("span", sW, [J("i", { style: re({ width: `${e.percent}%` }) }, null, 4)])], 2))), 128))])) : Z("", !0),
+			J("span", cW, [J("span", null, [J("b", null, B(k.value), 1), n[5] ||= J("small", null, "models", -1)]), n[6] ||= J("i", null, "›", -1)])
+		], 10, nW), Y(Nf, {
 			open: r.value,
 			"backdrop-class": "tv-modal-backdrop tr-backdrop",
 			onClose: st
@@ -28002,7 +28095,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				"aria-labelledby": `${_}-title`,
 				"aria-describedby": `${_}-description`
 			}, [
-				J("header", $U, [J("div", null, [J("div", eW, [Y(il, { name: "activity" }), J("h2", { id: `${_}-title` }, "System monitor", 8, tW)]), J("p", { id: `${_}-description` }, "A clear view of what " + B(me.value) + " is doing.", 9, nW)]), J("div", rW, [J("span", { class: z(["trc-live", `stream-${d.value}`]) }, [n[7] ||= J("i", null, null, -1), X(B(N.value), 1)], 2), J("button", {
+				J("header", uW, [J("div", null, [J("div", dW, [Y(il, { name: "activity" }), J("h2", { id: `${_}-title` }, "System monitor", 8, fW)]), J("p", { id: `${_}-description` }, "A clear view of what " + B(me.value) + " is doing.", 9, pW)]), J("div", mW, [J("span", { class: z(["trc-live", `stream-${d.value}`]) }, [n[7] ||= J("i", null, null, -1), X(B(N.value), 1)], 2), J("button", {
 					ref_key: "closeButton",
 					ref: p,
 					class: "trc-icon-button",
@@ -28030,16 +28123,16 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				}, [
 					Y(il, { name: e.icon }, null, 8, ["name"]),
 					J("span", null, B(e.label), 1),
-					e.meta ? (K(), q("small", aW, B(e.meta), 1)) : Z("", !0)
-				], 40, iW))), 128))], 512),
+					e.meta ? (K(), q("small", gW, B(e.meta), 1)) : Z("", !0)
+				], 40, hW))), 128))], 512),
 				J("div", {
 					id: `${_}-panel`,
 					class: "trc-content",
 					role: "tabpanel",
 					"aria-labelledby": `${_}-${f.value}`
-				}, [a.value ? (K(), q("p", sW, B(a.value), 1)) : Z("", !0), !Object.keys(l.value).length && i.value ? (K(), q("div", cW, "Loading runtime state…")) : f.value === "overview" ? (K(), q("section", lW, [
+				}, [a.value ? (K(), q("p", vW, B(a.value), 1)) : Z("", !0), !Object.keys(l.value).length && i.value ? (K(), q("div", yW, "Loading runtime state…")) : f.value === "overview" ? (K(), q("section", bW, [
 					J("article", { class: z(["trc-ready", he.value]) }, [
-						J("span", uW, [Y(il, { name: he.value === "normal" ? pe.value || V(I.value.queued_total) ? "activity" : "check" : "alert" }, null, 8, ["name"])]),
+						J("span", xW, [Y(il, { name: he.value === "normal" ? pe.value || V(I.value.queued_total) ? "activity" : "check" : "alert" }, null, 8, ["name"])]),
 						J("div", null, [J("h3", null, B(ge.value), 1), J("p", null, B(_e.value), 1)]),
 						J("button", {
 							class: "trc-button trc-ready-action",
@@ -28047,48 +28140,48 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 							onClick: n[0] ||= (e) => Ze("activity", !0)
 						}, "View details")
 					], 2),
-					J("div", dW, [(K(!0), q(G, null, W(Je.value, (e) => (K(), q("article", {
+					J("div", SW, [(K(!0), q(G, null, W(Je.value, (e) => (K(), q("article", {
 						key: e.label,
 						class: z(["trc-meter", { unavailable: e.unavailable }])
 					}, [
-						J("div", fW, [J("strong", null, B(Ye(e.label)), 1), J("span", null, B(e.value), 1)]),
-						J("span", pW, [J("i", { style: re({ width: `${e.percent}%` }) }, null, 4)]),
-						e.detail ? (K(), q("details", mW, [J("summary", null, B(Xe(e.label)), 1), J("p", null, B(e.detail), 1)])) : (K(), q("small", hW, B(Xe(e.label)), 1))
+						J("div", CW, [J("strong", null, B(Ye(e.label)), 1), J("span", null, B(e.value), 1)]),
+						J("span", wW, [J("i", { style: re({ width: `${e.percent}%` }) }, null, 4)]),
+						e.detail ? (K(), q("details", TW, [J("summary", null, B(Xe(e.label)), 1), J("p", null, B(e.detail), 1)])) : (K(), q("small", EW, B(Xe(e.label)), 1))
 					], 2))), 128))]),
-					J("section", null, [J("header", gW, [n[9] ||= J("h3", null, "Current activity", -1), J("button", {
+					J("section", null, [J("header", DW, [n[9] ||= J("h3", null, "Current activity", -1), J("button", {
 						class: "trc-link",
 						type: "button",
 						onClick: n[1] ||= (e) => Ze("activity", !0)
-					}, [n[8] ||= X("View activity ", -1), Y(il, { name: "chevron" })])]), J("div", _W, [Y(il, { name: pe.value || V(I.value.queued_total) ? "activity" : "coffee" }, null, 8, ["name"]), J("div", null, [J("strong", null, B(be.value), 1), J("p", null, B(xe.value), 1)])])]),
-					J("section", null, [J("header", vW, [J("h3", null, [n[10] ||= X("Loaded models ", -1), J("small", yW, B(k.value), 1)]), J("button", {
+					}, [n[8] ||= X("View activity ", -1), Y(il, { name: "chevron" })])]), J("div", OW, [Y(il, { name: pe.value || V(I.value.queued_total) ? "activity" : "coffee" }, null, 8, ["name"]), J("div", null, [J("strong", null, B(be.value), 1), J("p", null, B(xe.value), 1)])])]),
+					J("section", null, [J("header", kW, [J("h3", null, [n[10] ||= X("Loaded models ", -1), J("small", AW, B(k.value), 1)]), J("button", {
 						class: "trc-link",
 						type: "button",
 						onClick: n[2] ||= (e) => Ze("models", !0)
-					}, [n[11] ||= X("View all ", -1), Y(il, { name: "chevron" })])]), ye.value.length ? (K(), q("div", bW, [(K(!0), q(G, null, W(ye.value, (e) => (K(), q("article", { key: e.cache_key || `${e.provider}:${e.model}` }, [
+					}, [n[11] ||= X("View all ", -1), Y(il, { name: "chevron" })])]), ye.value.length ? (K(), q("div", jW, [(K(!0), q(G, null, W(ye.value, (e) => (K(), q("article", { key: e.cache_key || `${e.provider}:${e.model}` }, [
 						Y(il, { name: He(e) }, null, 8, ["name"]),
 						J("div", null, [J("strong", null, B(Ve(e)), 1), J("small", null, B(Be(e)[0] || e.kind_label || e.category || "Model"), 1)]),
-						J("span", xW, B(e.remote ? "Spud Hub" : V(e.estimated_bytes) ? Fe(e.estimated_bytes) : "Loaded"), 1)
-					]))), 128))])) : (K(), q("p", SW, B(k.value ? "Model details are not available yet." : "No runtime models are loaded right now."), 1))]),
-					J("section", null, [J("header", CW, [n[12] ||= J("h3", null, "Connected services", -1), J("span", { class: z(["trc-connection-state", he.value]) }, [Y(il, { name: he.value === "normal" ? "check" : "alert" }, null, 8, ["name"]), X(B(he.value === "normal" ? "All connected" : he.value === "offline" ? "Backend offline" : "Needs attention"), 1)], 2)]), J("p", wW, B(V(S.value.verbas_enabled)) + " Verba enabled · " + B(V(S.value.cores_running)) + " cores running · " + B(V(S.value.portals_running)) + " portals running", 1)])
-				])) : f.value === "activity" ? (K(), q("section", TW, [
-					J("header", EW, [n[13] ||= J("h3", null, "Current activity", -1), J("p", null, "What " + B(me.value) + " is working on right now.", 1)]),
-					J("section", DW, [
+						J("span", MW, B(e.remote ? "Spud Hub" : V(e.estimated_bytes) ? Fe(e.estimated_bytes) : "Loaded"), 1)
+					]))), 128))])) : (K(), q("p", NW, B(k.value ? "Model details are not available yet." : "No runtime models are loaded right now."), 1))]),
+					J("section", null, [J("header", PW, [n[12] ||= J("h3", null, "Connected services", -1), J("span", { class: z(["trc-connection-state", he.value]) }, [Y(il, { name: he.value === "normal" ? "check" : "alert" }, null, 8, ["name"]), X(B(he.value === "normal" ? "All connected" : he.value === "offline" ? "Backend offline" : "Needs attention"), 1)], 2)]), J("p", FW, B(V(S.value.verbas_enabled)) + " Verba enabled · " + B(V(S.value.cores_running)) + " cores running · " + B(V(S.value.portals_running)) + " portals running", 1)])
+				])) : f.value === "activity" ? (K(), q("section", IW, [
+					J("header", LW, [n[13] ||= J("h3", null, "Current activity", -1), J("p", null, "What " + B(me.value) + " is working on right now.", 1)]),
+					J("section", RW, [
 						J("header", null, [
-							J("span", OW, [Y(il, { name: "activity" })]),
+							J("span", zW, [Y(il, { name: "activity" })]),
 							J("div", null, [n[14] ||= J("h4", null, "Hydra tasks", -1), J("p", null, B(ce.value.length ? Me(ce.value.length, "active task") : "No active tasks"), 1)]),
 							J("span", { class: z(["trc-tag", { good: !ce.value.length }]) }, B(ce.value.length ? "Working" : "Ready"), 3)
 						]),
-						ce.value.length ? (K(), q("div", kW, [(K(!0), q(G, null, W(ce.value, (e) => (K(), q("article", { key: e.id }, [
-							J("div", AW, [J("strong", null, B(e.task_name || "Hydra task"), 1), J("span", jW, "Running " + B(Le(e.age_seconds)), 1)]),
-							J("p", null, [X(B(e.platform_label || e.platform || "Unknown"), 1), e.source ? (K(), q("span", MW, " · " + B(e.source), 1)) : Z("", !0)]),
-							e.current_tool ? (K(), q("p", NW, "Current Verba/tool: " + B(e.current_tool), 1)) : Z("", !0),
+						ce.value.length ? (K(), q("div", BW, [(K(!0), q(G, null, W(ce.value, (e) => (K(), q("article", { key: e.id }, [
+							J("div", VW, [J("strong", null, B(e.task_name || "Hydra task"), 1), J("span", HW, "Running " + B(Le(e.age_seconds)), 1)]),
+							J("p", null, [X(B(e.platform_label || e.platform || "Unknown"), 1), e.source ? (K(), q("span", UW, " · " + B(e.source), 1)) : Z("", !0)]),
+							e.current_tool ? (K(), q("p", WW, "Current Verba/tool: " + B(e.current_tool), 1)) : Z("", !0),
 							J("details", null, [
 								n[15] ||= J("summary", null, "Task details", -1),
-								e.id ? (K(), q("p", PW, "Turn " + B(e.id), 1)) : Z("", !0),
-								e.scope ? (K(), q("p", FW, "Scope: " + B(e.scope), 1)) : Z("", !0)
+								e.id ? (K(), q("p", GW, "Turn " + B(e.id), 1)) : Z("", !0),
+								e.scope ? (K(), q("p", KW, "Scope: " + B(e.scope), 1)) : Z("", !0)
 							])
 						]))), 128))])) : Z("", !0),
-						J("details", IW, [n[19] ||= J("summary", null, "Runtime details", -1), J("p", null, [
+						J("details", qW, [n[19] ||= J("summary", null, "Runtime details", -1), J("p", null, [
 							J("b", null, B(V(F.value.total)), 1),
 							n[16] ||= X(" total · ", -1),
 							J("b", null, B(V(F.value.webui_jobs)), 1),
@@ -28097,14 +28190,14 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 							n[18] ||= X(" surface turns", -1)
 						])])
 					]),
-					J("section", LW, [
+					J("section", JW, [
 						J("header", null, [
-							J("span", RW, [Y(il, { name: "brain" })]),
+							J("span", YW, [Y(il, { name: "brain" })]),
 							J("div", null, [n[20] ||= J("h4", null, "Language model calls", -1), J("p", null, B(V(I.value.running_total ?? I.value.active_total)) + " running · " + B(V(I.value.queued_total)) + " queued", 1)]),
 							J("span", { class: z(["trc-tag", { good: !V(I.value.running_total ?? I.value.active_total) && !V(I.value.queued_total) }]) }, B(V(I.value.running_total ?? I.value.active_total) ? "Working" : V(I.value.queued_total) ? "Queued" : "Ready"), 3)
 						]),
-						le.value.length ? (K(), q("div", zW, [(K(!0), q(G, null, W(le.value, (e, t) => (K(), q("article", { key: e.id || t }, [J("div", BW, [J("strong", null, B(e.source_label || e.label || "Unknown source"), 1), J("span", VW, B(e.state_label || (Ae(e.state) === "queued" ? "Queued" : "Running")) + " " + B(Le(e.state_age_seconds ?? e.age_seconds)), 1)]), J("details", null, [n[21] ||= J("summary", null, "Call details", -1), J("p", null, B(Ke(e, "llm")), 1)])]))), 128))])) : Z("", !0),
-						J("details", HW, [n[25] ||= J("summary", null, "Runtime details", -1), J("p", null, [
+						le.value.length ? (K(), q("div", XW, [(K(!0), q(G, null, W(le.value, (e, t) => (K(), q("article", { key: e.id || t }, [J("div", ZW, [J("strong", null, B(e.source_label || e.label || "Unknown source"), 1), J("span", QW, B(e.state_label || (Ae(e.state) === "queued" ? "Queued" : "Running")) + " " + B(Le(e.state_age_seconds ?? e.age_seconds)), 1)]), J("details", null, [n[21] ||= J("summary", null, "Call details", -1), J("p", null, B(Ke(e, "llm")), 1)])]))), 128))])) : Z("", !0),
+						J("details", $W, [n[25] ||= J("summary", null, "Runtime details", -1), J("p", null, [
 							J("b", null, B(V(I.value.running_total ?? I.value.active_total)), 1),
 							n[22] ||= X(" running · ", -1),
 							J("b", null, B(V(I.value.queued_total)), 1),
@@ -28113,14 +28206,14 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 							n[24] ||= X(" completed", -1)
 						])])
 					]),
-					J("section", UW, [
+					J("section", eG, [
 						J("header", null, [
-							J("span", WW, [Y(il, { name: "eye" })]),
+							J("span", tG, [Y(il, { name: "eye" })]),
 							J("div", null, [n[26] ||= J("h4", null, "Vision calls", -1), J("p", null, B(V(L.value.active_total) ? Me(L.value.active_total, "active call") : "No active vision calls"), 1)]),
 							J("span", { class: z(["trc-tag", { good: !V(L.value.active_total) }]) }, B(V(L.value.active_total) ? "Working" : "Ready"), 3)
 						]),
-						ue.value.length ? (K(), q("div", GW, [(K(!0), q(G, null, W(ue.value, (e, t) => (K(), q("article", { key: e.id || t }, [J("div", KW, [J("strong", null, B(e.source_label || e.label || "Unknown source"), 1), J("span", qW, "Running " + B(Le(e.age_seconds)), 1)]), J("details", null, [n[27] ||= J("summary", null, "Call details", -1), J("p", null, B(Ke(e, "vision")), 1)])]))), 128))])) : Z("", !0),
-						J("details", JW, [n[31] ||= J("summary", null, "Runtime details", -1), J("p", null, [
+						ue.value.length ? (K(), q("div", nG, [(K(!0), q(G, null, W(ue.value, (e, t) => (K(), q("article", { key: e.id || t }, [J("div", rG, [J("strong", null, B(e.source_label || e.label || "Unknown source"), 1), J("span", iG, "Running " + B(Le(e.age_seconds)), 1)]), J("details", null, [n[27] ||= J("summary", null, "Call details", -1), J("p", null, B(Ke(e, "vision")), 1)])]))), 128))])) : Z("", !0),
+						J("details", aG, [n[31] ||= J("summary", null, "Runtime details", -1), J("p", null, [
 							J("b", null, B(V(L.value.active_total)), 1),
 							n[28] ||= X(" active · ", -1),
 							J("b", null, B(V(L.value.totals?.completed)), 1),
@@ -28129,43 +28222,43 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 							n[30] ||= X(" failed", -1)
 						])])
 					])
-				])) : f.value === "models" ? (K(), q("section", YW, [
-					J("header", XW, [J("h3", null, [n[32] ||= X("Loaded models ", -1), J("small", ZW, B(k.value), 1)]), Object.keys(ee.value).length ? (K(), q("p", QW, [X(B(Me(ee.value.local_llm_loaded_count, "language model")) + " · " + B(Me(ee.value.managed_loaded_count, "managed service")), 1), V(fe.value.estimated_total_bytes) ? (K(), q("span", $W, " · Estimated memory " + B(Fe(fe.value.estimated_total_bytes)), 1)) : Z("", !0)])) : Z("", !0)]),
-					J("details", eG, [
+				])) : f.value === "models" ? (K(), q("section", oG, [
+					J("header", sG, [J("h3", null, [n[32] ||= X("Loaded models ", -1), J("small", cG, B(k.value), 1)]), Object.keys(ee.value).length ? (K(), q("p", lG, [X(B(Me(ee.value.local_llm_loaded_count, "language model")) + " · " + B(Me(ee.value.managed_loaded_count, "managed service")), 1), V(fe.value.estimated_total_bytes) ? (K(), q("span", uG, " · Estimated memory " + B(Fe(fe.value.estimated_total_bytes)), 1)) : Z("", !0)])) : Z("", !0)]),
+					J("details", dG, [
 						n[34] ||= J("summary", null, "Compute & memory details", -1),
 						J("p", null, B(Se.value), 1),
-						se.value.length ? (K(), q("section", tG, [n[33] ||= J("h4", null, "GPU devices", -1), (K(!0), q(G, null, W(se.value, (e, t) => (K(), q("article", { key: e.index ?? t }, [
+						se.value.length ? (K(), q("section", fG, [n[33] ||= J("h4", null, "GPU devices", -1), (K(!0), q(G, null, W(se.value, (e, t) => (K(), q("article", { key: e.index ?? t }, [
 							J("strong", null, B(e.name || `GPU ${e.index ?? ""}`), 1),
 							J("p", null, B(Ge(e)), 1),
-							J("span", nG, [J("i", { style: re({ width: `${Ne(e.utilization_percent) ?? 0}%` }) }, null, 4)])
+							J("span", pG, [J("i", { style: re({ width: `${Ne(e.utilization_percent) ?? 0}%` }) }, null, 4)])
 						]))), 128))])) : Z("", !0)
 					]),
-					oe.value.length ? (K(), q("div", rG, [(K(!0), q(G, null, W(oe.value, (e) => (K(), q("article", {
+					oe.value.length ? (K(), q("div", mG, [(K(!0), q(G, null, W(oe.value, (e) => (K(), q("article", {
 						key: e.cache_key || `${e.provider}:${e.model}`,
 						class: "trc-model-entry"
 					}, [
 						Y(il, { name: He(e) }, null, 8, ["name"]),
-						J("div", iG, [
+						J("div", hG, [
 							J("strong", null, B(Ve(e)), 1),
 							J("p", null, B(e.kind_label || e.category || "Model") + " · " + B(Ue(e)), 1),
-							e.warning ? (K(), q("p", aG, B(e.warning), 1)) : Z("", !0),
-							J("details", null, [n[35] ||= J("summary", null, "Model details", -1), J("div", oG, [
+							e.warning ? (K(), q("p", gG, B(e.warning), 1)) : Z("", !0),
+							J("details", null, [n[35] ||= J("summary", null, "Model details", -1), J("div", _G, [
 								J("code", null, B(e.model || "model"), 1),
 								J("p", null, B(ze(e)), 1),
 								(K(!0), q(G, null, W(Be(e), (e, t) => (K(), q("p", { key: t }, B(e), 1))), 128))
 							])])
 						]),
-						J("div", sG, [e.unloadable && !e.managed ? (K(), q("button", {
+						J("div", vG, [e.unloadable && !e.managed ? (K(), q("button", {
 							key: 0,
 							class: "trc-button",
 							type: "button",
 							disabled: !!v.value,
 							"aria-label": `Unload ${Ve(e)}`,
 							onClick: (t) => ct(e)
-						}, B(v.value === Ae(e.cache_key || e.model) ? "Unloading…" : "Unload"), 9, cG)) : (K(), q("span", lG, B(e.remote ? "Spud Hub" : e.managed ? "Managed" : "Loaded"), 1))])
-					]))), 128))])) : (K(), q("p", uG, B(k.value ? "Model details are not available yet." : "No runtime models are loaded right now."), 1))
-				])) : (K(), q("section", dG, [J("header", fG, [n[36] ||= J("h3", null, "Chat context", -1), R.value.error ? (K(), q("p", pG, B(R.value.error), 1)) : V(R.value.prompt_tokens) || V(R.value.minimum_context_window) ? (K(), q("p", mG, "How much room your current chat needs.")) : (K(), q("p", hG, "No estimate available yet. Send a chat message so Hydra can sample the active chat prompt stack."))]), !R.value.error && (V(R.value.prompt_tokens) || V(R.value.minimum_context_window)) ? (K(), q(G, { key: 0 }, [
-					J("div", gG, [J("div", null, [
+						}, B(v.value === Ae(e.cache_key || e.model) ? "Unloading…" : "Unload"), 9, yG)) : (K(), q("span", bG, B(e.remote ? "Spud Hub" : e.managed ? "Managed" : "Loaded"), 1))])
+					]))), 128))])) : (K(), q("p", xG, B(k.value ? "Model details are not available yet." : "No runtime models are loaded right now."), 1))
+				])) : (K(), q("section", SG, [J("header", CG, [n[36] ||= J("h3", null, "Chat context", -1), R.value.error ? (K(), q("p", wG, B(R.value.error), 1)) : V(R.value.prompt_tokens) || V(R.value.minimum_context_window) ? (K(), q("p", TG, "How much room your current chat needs.")) : (K(), q("p", EG, "No estimate available yet. Send a chat message so Hydra can sample the active chat prompt stack."))]), !R.value.error && (V(R.value.prompt_tokens) || V(R.value.minimum_context_window)) ? (K(), q(G, { key: 0 }, [
+					J("div", DG, [J("div", null, [
 						n[37] ||= J("span", null, "Current prompt", -1),
 						J("strong", null, B(je(R.value.prompt_tokens)), 1),
 						n[38] ||= J("small", null, "tokens in use", -1)
@@ -28175,40 +28268,40 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						n[40] ||= J("small", null, "tokens for this workload", -1)
 					])]),
 					n[46] ||= J("header", { class: "trc-section-heading" }, [J("h4", null, "Prompt breakdown"), J("span", null, "Estimated")], -1),
-					J("div", _G, [(K(!0), q(G, null, W(Ce.value.filter((e) => e.label !== "Capability reserve"), (e) => (K(), q("article", { key: e.label }, [J("div", null, [J("span", null, B(e.label), 1), J("b", null, B(je(e.tokens)) + " tokens", 1)]), J("span", vG, [J("i", { style: re({ width: `${We(e.tokens)}%` }) }, null, 4)])]))), 128))]),
-					J("details", yG, [
+					J("div", OG, [(K(!0), q(G, null, W(Ce.value.filter((e) => e.label !== "Capability reserve"), (e) => (K(), q("article", { key: e.label }, [J("div", null, [J("span", null, B(e.label), 1), J("b", null, B(je(e.tokens)) + " tokens", 1)]), J("span", kG, [J("i", { style: re({ width: `${We(e.tokens)}%` }) }, null, 4)])]))), 128))]),
+					J("details", AG, [
 						n[45] ||= J("summary", null, "Budget & technical details", -1),
 						J("dl", null, [
 							J("div", null, [n[41] ||= J("dt", null, "Reply budget", -1), J("dd", null, B(je(R.value.completion_budget_tokens)) + " tokens", 1)]),
 							J("div", null, [n[42] ||= J("dt", null, "Minimum window", -1), J("dd", null, B(je(R.value.minimum_context_window)) + " tokens", 1)]),
-							Ce.value.some((e) => e.label === "Capability reserve") ? (K(), q("div", bG, [n[43] ||= J("dt", null, "Capability reserve", -1), J("dd", null, B(je(Ce.value.find((e) => e.label === "Capability reserve")?.tokens)) + " tokens", 1)])) : Z("", !0),
+							Ce.value.some((e) => e.label === "Capability reserve") ? (K(), q("div", jG, [n[43] ||= J("dt", null, "Capability reserve", -1), J("dd", null, B(je(Ce.value.find((e) => e.label === "Capability reserve")?.tokens)) + " tokens", 1)])) : Z("", !0),
 							J("div", null, [n[44] ||= J("dt", null, "Burst reserve", -1), J("dd", null, B(je(R.value.burst_context_reserve_tokens)) + " tokens", 1)])
 						]),
 						J("p", null, B(we.value), 1),
 						J("p", null, B(V(R.value.enabled_verbas)) + " Verba · " + B(V(R.value.connected_portals)) + " portals · " + B(V(R.value.running_cores)) + " cores", 1),
 						(K(!0), q(G, null, W(Te.value, (e) => (K(), q("p", { key: e }, B(e), 1))), 128))
 					])
-				], 64)) : Z("", !0)]))], 8, oW),
-				J("footer", xG, [J("span", null, [
+				], 64)) : Z("", !0)]))], 8, _W),
+				J("footer", MG, [J("span", null, [
 					Y(il, { name: "activity" }),
 					X(B(d.value === "live" ? "Live telemetry" : N.value), 1),
-					c.value || s.value ? (K(), q("span", SG, " · Updated " + B(c.value || s.value), 1)) : Z("", !0)
+					c.value || s.value ? (K(), q("span", NG, " · Updated " + B(c.value || s.value), 1)) : Z("", !0)
 				]), J("span", null, B(x.value), 1)])
-			], 8, QU)]),
+			], 8, lW)]),
 			_: 1
 		}, 8, ["open"])], 64));
 	}
-}), wG = ["aria-label"], TG = { class: "card-title" }, EG = ["value"], DG = ["disabled"], OG = { key: 1 }, kG = {
+}), FG = ["aria-label"], IG = { class: "card-title" }, LG = ["value"], RG = ["disabled"], zG = { key: 1 }, BG = {
 	key: 0,
 	class: "small"
-}, AG = ["disabled"], jG = ["value"], MG = { key: 0 }, NG = ["disabled"], PG = ["disabled"], FG = { key: 2 }, IG = ["disabled"], LG = { key: 3 }, RG = ["disabled"], zG = { key: 4 }, BG = [
+}, VG = ["disabled"], HG = ["value"], UG = { key: 0 }, WG = ["disabled"], GG = ["disabled"], KG = { key: 2 }, qG = ["disabled"], JG = { key: 3 }, YG = ["disabled"], XG = { key: 4 }, ZG = [
 	"autocomplete",
 	"maxlength",
 	"disabled"
-], VG = { key: 5 }, HG = ["disabled"], UG = {
+], QG = { key: 5 }, $G = ["disabled"], eK = {
 	key: 6,
 	class: "small"
-}, WG = ["disabled"], GG = ["disabled"], KG = { key: 8 }, qG = ["href"], JG = /*#__PURE__*/ B5(/* @__PURE__ */ Sr({
+}, tK = ["disabled"], nK = ["disabled"], rK = { key: 8 }, iK = ["href"], aK = /*#__PURE__*/ B5(/* @__PURE__ */ Sr({
 	__name: "AuthGate",
 	props: {
 		state: {},
@@ -28371,7 +28464,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				"aria-modal": "true",
 				"aria-label": E.value
 			}, [
-				J("h3", TG, B(E.value), 1),
+				J("h3", IG, B(E.value), 1),
 				x.value.length ? (K(), q(G, { key: 0 }, [
 					n[11] ||= J("p", null, "Each code can recover your account once. Store these privately; Tater cannot show them again.", -1),
 					J("textarea", {
@@ -28379,7 +28472,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						value: x.value.join("\n"),
 						readonly: "",
 						"aria-label": "Recovery codes"
-					}, null, 8, EG),
+					}, null, 8, LG),
 					J("button", {
 						class: "inline-btn",
 						type: "button",
@@ -28398,14 +28491,14 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						type: "button",
 						disabled: f.value,
 						onClick: P
-					}, B(f.value ? "Checking passkey…" : "Approve with a passkey"), 9, DG)),
-					v.value ? (K(), q("p", OG, "You can close this browser tab and return to Tater.")) : Z("", !0)
+					}, B(f.value ? "Checking passkey…" : "Approve with a passkey"), 9, RG)),
+					v.value ? (K(), q("p", zG, "You can close this browser tab and return to Tater.")) : Z("", !0)
 				], 64)) : (K(), q("form", {
 					key: 2,
 					class: "form-grid webui-auth-form",
 					onSubmit: Bs(N, ["prevent"])
 				}, [
-					w.value ? (K(), q("p", kG, "Enter your current WebUI password. Next, create your administrator account and link it to a Person.")) : Z("", !0),
+					w.value ? (K(), q("p", BG, "Enter your current WebUI password. Next, create your administrator account and link it to a Person.")) : Z("", !0),
 					C.value ? (K(), q(G, { key: 1 }, [
 						n[18] ||= J("p", { class: "small" }, "This account will be the first administrator. Existing People do not automatically receive login accounts.", -1),
 						J("label", null, [n[14] ||= X("Link to a Person", -1), U(J("select", {
@@ -28414,14 +28507,14 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						}, [n[13] ||= J("option", { value: "" }, "Create a new Person", -1), (K(!0), q(G, null, W(d.value, (e) => (K(), q("option", {
 							key: e.id,
 							value: e.id
-						}, B(e.display_name), 9, jG))), 128))], 8, AG), [[As, l.value]])]),
-						l.value ? Z("", !0) : (K(), q("label", MG, [n[15] ||= X("Your name", -1), U(J("input", {
+						}, B(e.display_name), 9, HG))), 128))], 8, VG), [[As, l.value]])]),
+						l.value ? Z("", !0) : (K(), q("label", UG, [n[15] ||= X("Your name", -1), U(J("input", {
 							"onUpdate:modelValue": n[1] ||= (e) => c.value = e,
 							autocomplete: "name",
 							maxlength: "160",
 							required: "",
 							disabled: f.value
-						}, null, 8, NG), [[$, c.value]])])),
+						}, null, 8, WG), [[$, c.value]])])),
 						J("label", null, [
 							n[16] ||= X("Recovery email (optional)", -1),
 							U(J("input", {
@@ -28430,24 +28523,24 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 								autocomplete: "email",
 								maxlength: "254",
 								disabled: f.value
-							}, null, 8, PG), [[$, a.value]]),
+							}, null, 8, GG), [[$, a.value]]),
 							n[17] ||= J("small", null, "Email recovery needs verification and configured outgoing mail.", -1)
 						])
 					], 64)) : Z("", !0),
-					!w.value && !["invite", "verify"].includes(h.value) && !(h.value === "recover" && g.value) ? (K(), q("label", FG, [X("Username" + B(C.value ? "" : " or email"), 1), U(J("input", {
+					!w.value && !["invite", "verify"].includes(h.value) && !(h.value === "recover" && g.value) ? (K(), q("label", KG, [X("Username" + B(C.value ? "" : " or email"), 1), U(J("input", {
 						"onUpdate:modelValue": n[3] ||= (e) => i.value = e,
 						autocomplete: "username",
 						maxlength: "254",
 						required: "",
 						disabled: f.value
-					}, null, 8, IG), [[$, i.value]])])) : Z("", !0),
-					h.value === "recover" && !g.value ? (K(), q("label", LG, [n[19] ||= X("Recovery code", -1), U(J("input", {
+					}, null, 8, qG), [[$, i.value]])])) : Z("", !0),
+					h.value === "recover" && !g.value ? (K(), q("label", JG, [n[19] ||= X("Recovery code", -1), U(J("input", {
 						"onUpdate:modelValue": n[4] ||= (e) => u.value = e,
 						autocomplete: "off",
 						required: "",
 						disabled: f.value
-					}, null, 8, RG), [[$, u.value]])])) : Z("", !0),
-					["forgot", "verify"].includes(h.value) ? Z("", !0) : (K(), q("label", zG, [X(B(C.value || ["recover", "invite"].includes(h.value) ? "New password (15–128 characters)" : "Password"), 1), U(J("input", {
+					}, null, 8, YG), [[$, u.value]])])) : Z("", !0),
+					["forgot", "verify"].includes(h.value) ? Z("", !0) : (K(), q("label", XG, [X(B(C.value || ["recover", "invite"].includes(h.value) ? "New password (15–128 characters)" : "Password"), 1), U(J("input", {
 						"onUpdate:modelValue": n[5] ||= (e) => o.value = e,
 						type: "password",
 						autocomplete: C.value || ["recover", "invite"].includes(h.value) ? "new-password" : "current-password",
@@ -28455,28 +28548,28 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						required: "",
 						disabled: f.value,
 						autofocus: ""
-					}, null, 8, BG), [[$, o.value]])])),
-					C.value || ["recover", "invite"].includes(h.value) ? (K(), q("label", VG, [n[20] ||= X("Repeat password", -1), U(J("input", {
+					}, null, 8, ZG), [[$, o.value]])])),
+					C.value || ["recover", "invite"].includes(h.value) ? (K(), q("label", QG, [n[20] ||= X("Repeat password", -1), U(J("input", {
 						"onUpdate:modelValue": n[6] ||= (e) => s.value = e,
 						type: "password",
 						autocomplete: "new-password",
 						maxlength: "128",
 						required: "",
 						disabled: f.value
-					}, null, 8, HG), [[$, s.value]])])) : Z("", !0),
-					h.value === "recover" ? (K(), q("p", UG, "Recovery signs out all devices and revokes existing passkeys and recovery codes. You can add new ones after signing in.")) : Z("", !0),
+					}, null, 8, $G), [[$, s.value]])])) : Z("", !0),
+					h.value === "recover" ? (K(), q("p", eK, "Recovery signs out all devices and revokes existing passkeys and recovery codes. You can add new ones after signing in.")) : Z("", !0),
 					J("button", {
 						type: "submit",
 						class: "action-btn",
 						disabled: f.value
-					}, B(f.value ? "Working…" : C.value ? "Create administrator account" : h.value === "forgot" ? "Send recovery email" : h.value === "recover" ? "Recover account" : h.value === "verify" ? "Verify email" : h.value === "invite" ? "Activate account" : "Sign in"), 9, WG),
+					}, B(f.value ? "Working…" : C.value ? "Create administrator account" : h.value === "forgot" ? "Send recovery email" : h.value === "recover" ? "Recover account" : h.value === "verify" ? "Verify email" : h.value === "invite" ? "Activate account" : "Sign in"), 9, tK),
 					h.value === "login" && e.state.accountsInitialized ? (K(), q(G, { key: 7 }, [
 						J("button", {
 							class: "inline-btn",
 							type: "button",
 							disabled: f.value,
 							onClick: P
-						}, "Sign in with a passkey", 8, GG),
+						}, "Sign in with a passkey", 8, nK),
 						J("button", {
 							class: "inline-btn",
 							type: "button",
@@ -28492,11 +28585,11 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 							}
 						}, "Use a recovery code")
 					], 64)) : Z("", !0),
-					y.value ? (K(), q("p", KG, [J("a", {
+					y.value ? (K(), q("p", rK, [J("a", {
 						href: y.value,
 						target: "_blank",
 						rel: "noopener noreferrer"
-					}, "Open secure browser sign-in", 8, qG), J("button", {
+					}, "Open secure browser sign-in", 8, iK), J("button", {
 						class: "inline-btn",
 						type: "button",
 						onClick: n[9] ||= (e) => {
@@ -28517,78 +28610,78 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 					class: z(["small", { error: !!p.value }]),
 					role: "status"
 				}, B(p.value || m.value || e.state.message), 3)) : Z("", !0)
-			], 8, wG)]),
+			], 8, FG)]),
 			_: 1
 		}, 8, ["open"]));
 	}
-}), [["__scopeId", "data-v-f42ca3bc"]]), YG = { class: "tater-vue-surface tvb-verbas" }, XG = { class: "tv-page-heading" }, ZG = { class: "tv-heading-actions" }, QG = { class: "tv-metrics workspace-library-summary" }, $G = {
+}), [["__scopeId", "data-v-f42ca3bc"]]), oK = { class: "tater-vue-surface tvb-verbas" }, sK = { class: "tv-page-heading" }, cK = { class: "tv-heading-actions" }, lK = { class: "tv-metrics workspace-library-summary" }, uK = {
 	key: 1,
 	class: "tv-notice error"
-}, eK = {
+}, dK = {
 	class: "tv-tabs tvb-tabs",
 	"aria-label": "Verba sections"
-}, tK = ["onClick"], nK = { key: 0 }, rK = {
+}, fK = ["onClick"], pK = { key: 0 }, mK = {
 	key: 3,
 	class: "tvb-card-grid"
-}, iK = { class: "workspace-item-icon" }, aK = { class: "tv-eyebrow" }, oK = { class: "workspace-item-details" }, sK = { class: "workspace-item-id" }, cK = { class: "tvb-version" }, lK = {
+}, hK = { class: "workspace-item-icon" }, gK = { class: "tv-eyebrow" }, _K = { class: "workspace-item-details" }, vK = { class: "workspace-item-id" }, yK = { class: "tvb-version" }, bK = {
 	key: 0,
 	class: "ti-tags"
-}, uK = ["onClick"], dK = { key: 1 }, fK = ["onClick"], pK = {
+}, xK = ["onClick"], SK = { key: 1 }, CK = ["onClick"], wK = {
 	key: 0,
 	class: "tv-empty"
-}, mK = {
+}, TK = {
 	key: 4,
 	class: "tvb-card-grid"
-}, hK = { class: "workspace-item-icon" }, gK = { class: "tv-eyebrow" }, _K = { class: "tv-state" }, vK = { class: "workspace-item-details" }, yK = {
+}, EK = { class: "workspace-item-icon" }, DK = { class: "tv-eyebrow" }, OK = { class: "tv-state" }, kK = { class: "workspace-item-details" }, AK = {
 	key: 0,
 	class: "ti-tags"
-}, bK = ["onClick"], xK = {
+}, jK = ["onClick"], MK = {
 	key: 0,
 	class: "tv-empty"
-}, SK = {
+}, NK = {
 	key: 5,
 	class: "tvb-manage-list tv-manage-workspace"
-}, CK = { class: "tv-panel tvb-manage-toolbar tv-manage-hero" }, wK = { class: "tv-manage-overview" }, TK = ["disabled"], EK = { class: "tv-manage-identity" }, DK = { class: "tv-manage-monogram" }, OK = { class: "tv-eyebrow" }, kK = { class: "tv-manage-version" }, AK = { class: "tv-manage-actions" }, jK = ["disabled", "onClick"], MK = ["onClick"], NK = {
+}, PK = { class: "tv-panel tvb-manage-toolbar tv-manage-hero" }, FK = { class: "tv-manage-overview" }, IK = ["disabled"], LK = { class: "tv-manage-identity" }, RK = { class: "tv-manage-monogram" }, zK = { class: "tv-eyebrow" }, BK = { class: "tv-manage-version" }, VK = { class: "tv-manage-actions" }, HK = ["disabled", "onClick"], UK = ["onClick"], WK = {
 	key: 2,
 	class: "ti-purge"
-}, PK = ["onUpdate:modelValue"], FK = ["onClick"], IK = {
+}, GK = ["onUpdate:modelValue"], KK = ["onClick"], qK = {
 	key: 4,
 	class: "tv-state good"
-}, LK = {
+}, JK = {
 	key: 0,
 	class: "tv-empty"
-}, RK = {
+}, YK = {
 	key: 6,
 	class: "tv-panel tvb-repos tv-repository-manager"
-}, zK = {
+}, XK = {
 	class: "tv-repository-tabs",
 	"aria-label": "Verba repository sources"
-}, BK = {
+}, ZK = {
 	key: 0,
 	class: "tv-trusted-repositories"
-}, VK = {
+}, QK = {
 	key: 0,
 	class: "tv-repository-warning"
-}, HK = { class: "tv-trusted-repo-grid" }, UK = {
+}, $K = { class: "tv-trusted-repo-grid" }, eq = {
 	class: "tv-trusted-repo-card builtin selected",
 	"aria-label": "Built-in Tater Shop repository"
-}, WK = { class: "tv-repo-card-top" }, GK = [
+}, tq = { class: "tv-repo-card-top" }, nq = [
 	"aria-pressed",
 	"onClick",
 	"onKeydown"
-], KK = { class: "tv-repo-check" }, qK = { class: "tv-repo-card-top" }, JK = { class: "tv-repo-monogram" }, YK = ["href"], XK = { key: 1 }, ZK = {
+], rq = { class: "tv-repo-check" }, iq = { class: "tv-repo-card-top" }, aq = { class: "tv-repo-monogram" }, oq = ["href"], sq = { key: 1 }, cq = {
 	key: 0,
 	class: "ti-tags"
-}, QK = ["href"], $K = {
+}, lq = ["href"], uq = {
 	key: 1,
 	class: "tv-empty compact"
-}, eq = {
+}, dq = {
 	key: 1,
 	class: "tv-custom-repositories"
-}, tq = ["onClick"], nq = {
+}, fq = ["onClick"], pq = {
 	key: 0,
 	class: "tv-empty compact"
-}, rq = { class: "tvb-repo-form" }, iq = { class: "tv-eyebrow" }, aq = { class: "tvb-field-grid" }, oq = /* @__PURE__ */ Sr({
+}, mq = { class: "tvb-repo-form" }, hq = { class: "tv-eyebrow" }, gq = { class: "tvb-field-grid" }, _q = /* @__PURE__ */ Sr({
 	__name: "VerbasApp",
 	props: {
 		state: {},
@@ -28809,17 +28902,17 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 		function pe(e) {
 			e.key === "Escape" && (m.value = null);
 		}
-		return Un(() => n.state.payload, ee, { deep: !1 }), ee(), window.addEventListener("keydown", pe), Gr(() => window.removeEventListener("keydown", pe)), t({ select: a }), (e, t) => (K(), q("div", YG, [
-			J("header", XG, [t[13] ||= J("div", null, [
+		return Un(() => n.state.payload, ee, { deep: !1 }), ee(), window.addEventListener("keydown", pe), Gr(() => window.removeEventListener("keydown", pe)), t({ select: a }), (e, t) => (K(), q("div", oK, [
+			J("header", sK, [t[13] ||= J("div", null, [
 				J("span", { class: "tv-eyebrow" }, "Tater tools"),
 				J("h1", null, "Verba"),
 				J("p", null, "Enable Tater’s tools, manage their settings, and keep every Verba current.")
-			], -1), J("div", ZG, [J("span", { class: z(["tv-live-pill", { busy: !!o.value }]) }, [t[12] ||= J("i", null, null, -1), X(B(o.value || "Ready"), 1)], 2), J("button", {
+			], -1), J("div", cK, [J("span", { class: z(["tv-live-pill", { busy: !!o.value }]) }, [t[12] ||= J("i", null, null, -1), X(B(o.value || "Ready"), 1)], 2), J("button", {
 				class: "tv-button",
 				type: "button",
 				onClick: t[0] ||= (e) => ie()
 			}, "Refresh")])]),
-			J("div", QG, [
+			J("div", lK, [
 				J("div", null, [t[14] ||= J("span", null, "Installed", -1), J("strong", null, B(y.value.length || v.value.length), 1)]),
 				J("div", null, [t[15] ||= J("span", null, "Enabled", -1), J("strong", null, B(C.value), 1)]),
 				J("div", null, [t[16] ||= J("span", null, "Store", -1), J("strong", null, B(b.value.length), 1)]),
@@ -28829,13 +28922,13 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				key: 0,
 				class: z(["tv-notice", { error: !!c.value }])
 			}, B(c.value || s.value), 3)) : Z("", !0),
-			_.value.errors?.length ? (K(), q("div", $G, B(_.value.errors.join(" • ")), 1)) : Z("", !0),
-			J("nav", eK, [(K(), q(G, null, W(r, (e) => J("button", {
+			_.value.errors?.length ? (K(), q("div", uK, B(_.value.errors.join(" • ")), 1)) : Z("", !0),
+			J("nav", dK, [(K(), q(G, null, W(r, (e) => J("button", {
 				key: e.id,
 				type: "button",
 				class: z({ active: i.value === e.id }),
 				onClick: (t) => a(e.id)
-			}, [X(B(e.label), 1), e.id === "manage" && S.value.length ? (K(), q("span", nK, B(S.value.length), 1)) : Z("", !0)], 10, tK)), 64))]),
+			}, [X(B(e.label), 1), e.id === "manage" && S.value.length ? (K(), q("span", pK, B(S.value.length), 1)) : Z("", !0)], 10, fK)), 64))]),
 			i.value === "repos" ? Z("", !0) : (K(), Aa(Xp, {
 				key: 2,
 				modelValue: D.value,
@@ -28843,54 +28936,54 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				label: "Search Verba",
 				count: i.value === "installed" ? O.value.length : i.value === "store" ? k.value.length : A.value.length
 			}, null, 8, ["modelValue", "count"])),
-			i.value === "installed" ? (K(), q("section", rK, [(K(!0), q(G, null, W(O.value, (e) => (K(), q("article", {
+			i.value === "installed" ? (K(), q("section", mK, [(K(!0), q(G, null, W(O.value, (e) => (K(), q("article", {
 				key: e.id,
 				class: "tv-panel tvb-verba-card"
 			}, [
-				J("span", iK, [Y(il, { name: "verbas" })]),
-				J("header", null, [J("div", null, [J("span", aK, B(e.id), 1), J("h2", null, B(F(e)), 1)]), J("span", { class: z(["tv-state", { good: e.runtime?.enabled }]) }, B(e.runtime?.enabled ? "Enabled" : "Disabled"), 3)]),
+				J("span", hK, [Y(il, { name: "verbas" })]),
+				J("header", null, [J("div", null, [J("span", gK, B(e.id), 1), J("h2", null, B(F(e)), 1)]), J("span", { class: z(["tv-state", { good: e.runtime?.enabled }]) }, B(e.runtime?.enabled ? "Enabled" : "Disabled"), 3)]),
 				J("p", null, B(I(e)), 1),
-				J("details", oK, [
+				J("details", _K, [
 					t[18] ||= J("summary", null, "Version & details", -1),
-					J("code", sK, B(e.id), 1),
-					J("div", cK, [
+					J("code", vK, B(e.id), 1),
+					J("div", yK, [
 						J("span", null, "Installed " + B(e.shop?.installed_ver || "0.0.0"), 1),
 						J("span", null, "Store " + B(e.shop?.store_ver || "-"), 1),
 						J("span", null, B(e.shop?.source_label || "local"), 1)
 					]),
-					L(e).length ? (K(), q("div", lK, [(K(!0), q(G, null, W(L(e).slice(0, 12), (e) => (K(), q("span", { key: e }, B(e), 1))), 128))])) : Z("", !0)
+					L(e).length ? (K(), q("div", bK, [(K(!0), q(G, null, W(L(e).slice(0, 12), (e) => (K(), q("span", { key: e }, B(e), 1))), 128))])) : Z("", !0)
 				]),
 				J("footer", null, [e.runtime?.settings?.length ? (K(), q("button", {
 					key: 0,
 					class: "tv-button",
 					type: "button",
 					onClick: (t) => le(e.runtime)
-				}, "Settings", 8, uK)) : (K(), q("span", dK, B(e.runtime ? "No configurable settings" : "Runtime unavailable"), 1)), e.runtime ? (K(), q("button", {
+				}, "Settings", 8, xK)) : (K(), q("span", SK, B(e.runtime ? "No configurable settings" : "Runtime unavailable"), 1)), e.runtime ? (K(), q("button", {
 					key: 2,
 					class: z(["tv-button", { primary: !e.runtime.enabled }]),
 					type: "button",
 					onClick: (t) => ae(e.id, !e.runtime.enabled)
-				}, B(e.runtime.enabled ? "Disable" : "Enable"), 11, fK)) : Z("", !0)])
-			]))), 128)), O.value.length ? Z("", !0) : (K(), q("div", pK, B(D.value ? "No matching Verba." : "No installed Verba found."), 1))])) : i.value === "store" ? (K(), q("section", mK, [(K(!0), q(G, null, W(k.value, (e) => (K(), q("article", {
+				}, B(e.runtime.enabled ? "Disable" : "Enable"), 11, CK)) : Z("", !0)])
+			]))), 128)), O.value.length ? Z("", !0) : (K(), q("div", wK, B(D.value ? "No matching Verba." : "No installed Verba found."), 1))])) : i.value === "store" ? (K(), q("section", TK, [(K(!0), q(G, null, W(k.value, (e) => (K(), q("article", {
 				key: e.id,
 				class: "tv-panel tvb-verba-card"
 			}, [
-				J("span", hK, [Y(il, { name: "verbas" })]),
-				J("header", null, [J("div", null, [J("span", gK, B(e.id), 1), J("h2", null, B(e.name || e.id), 1)]), J("span", _K, "v" + B(e.version || "-"), 1)]),
+				J("span", EK, [Y(il, { name: "verbas" })]),
+				J("header", null, [J("div", null, [J("span", DK, B(e.id), 1), J("h2", null, B(e.name || e.id), 1)]), J("span", OK, "v" + B(e.version || "-"), 1)]),
 				J("p", null, B(e.description || "No description provided."), 1),
-				J("details", vK, [t[19] ||= J("summary", null, "Package details", -1), J("code", null, B(e.id), 1)]),
-				e.platforms?.length ? (K(), q("div", yK, [(K(!0), q(G, null, W(e.platforms.slice(0, 12), (e) => (K(), q("span", { key: e }, B(j(e).replaceAll("_", " ")), 1))), 128))])) : Z("", !0),
+				J("details", kK, [t[19] ||= J("summary", null, "Package details", -1), J("code", null, B(e.id), 1)]),
+				e.platforms?.length ? (K(), q("div", AK, [(K(!0), q(G, null, W(e.platforms.slice(0, 12), (e) => (K(), q("span", { key: e }, B(j(e).replaceAll("_", " ")), 1))), 128))])) : Z("", !0),
 				J("footer", null, [J("span", null, B(e.source_label || "Tater Shop"), 1), J("button", {
 					class: "tv-button primary",
 					type: "button",
 					onClick: (t) => oe("install", e.id)
-				}, "Install", 8, bK)])
-			]))), 128)), k.value.length ? Z("", !0) : (K(), q("div", xK, "No additional Verba are available from the configured repositories."))])) : i.value === "manage" ? (K(), q("section", SK, [
-				J("div", CK, [t[22] ||= J("div", { class: "tv-manage-hero-copy" }, [
+				}, "Install", 8, jK)])
+			]))), 128)), k.value.length ? Z("", !0) : (K(), q("div", MK, "No additional Verba are available from the configured repositories."))])) : i.value === "manage" ? (K(), q("section", NK, [
+				J("div", PK, [t[22] ||= J("div", { class: "tv-manage-hero-copy" }, [
 					J("span", { class: "tv-eyebrow" }, "Manage library"),
 					J("h2", null, "Verba control center"),
 					J("p", null, "Keep Tater’s tools current, choose what is enabled, and remove tools you no longer use.")
-				], -1), J("div", wK, [
+				], -1), J("div", FK, [
 					J("div", null, [t[20] ||= J("span", null, "Installed", -1), J("strong", null, B(y.value.length), 1)]),
 					J("div", { class: z({ attention: S.value.length }) }, [t[21] ||= J("span", null, "Updates ready", -1), J("strong", null, B(S.value.length), 1)], 2),
 					J("button", {
@@ -28898,24 +28991,24 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						type: "button",
 						disabled: !S.value.length,
 						onClick: t[2] ||= (e) => oe("update-all")
-					}, "Update all", 8, TK)
+					}, "Update all", 8, IK)
 				])]),
 				(K(!0), q(G, null, W(A.value, (e) => (K(), q("article", {
 					key: e.id,
 					class: z(["tv-panel tvb-manage-row tv-manage-card", { "has-update": e.update_available }])
 				}, [
-					J("div", EK, [J("span", DK, B(j(e.name || e.id).charAt(0).toUpperCase()), 1), J("div", null, [
-						J("span", OK, B(e.id), 1),
+					J("div", LK, [J("span", RK, B(j(e.name || e.id).charAt(0).toUpperCase()), 1), J("div", null, [
+						J("span", zK, B(e.id), 1),
 						J("h3", null, B(e.name || e.id), 1),
 						J("small", null, B(e.source_label || "Local Verba"), 1)
 					])]),
-					J("div", kK, [
+					J("div", BK, [
 						J("div", null, [t[23] ||= J("span", null, "Installed", -1), J("strong", null, B(e.installed_ver || "0.0.0"), 1)]),
 						t[25] ||= J("i", null, "→", -1),
 						J("div", null, [t[24] ||= J("span", null, "Latest", -1), J("strong", null, B(e.store_ver || "-"), 1)]),
 						J("span", { class: z(["tv-state", e.update_available ? "pending" : "good"]) }, B(e.update_available ? "Update ready" : "Current"), 3)
 					]),
-					J("div", AK, [
+					J("div", VK, [
 						T.value.has(N(e.id)) ? (K(), q("span", {
 							key: 0,
 							class: z(["tv-manage-runtime", { online: T.value.get(N(e.id))?.enabled }])
@@ -28925,33 +29018,33 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 							type: "button",
 							disabled: !e.update_available,
 							onClick: (t) => oe("update", e.id)
-						}, B(e.update_available ? "Update" : "Current"), 11, jK),
+						}, B(e.update_available ? "Update" : "Current"), 11, HK),
 						T.value.has(N(e.id)) ? (K(), q("button", {
 							key: 1,
 							class: "tv-button",
 							type: "button",
 							onClick: (t) => ae(e.id, !T.value.get(N(e.id))?.enabled)
-						}, B(T.value.get(N(e.id))?.enabled ? "Disable" : "Enable"), 9, MK)) : Z("", !0),
-						e.required ? Z("", !0) : (K(), q("label", NK, [U(J("input", {
+						}, B(T.value.get(N(e.id))?.enabled ? "Disable" : "Enable"), 9, UK)) : Z("", !0),
+						e.required ? Z("", !0) : (K(), q("label", WK, [U(J("input", {
 							"onUpdate:modelValue": (t) => l.value[e.id] = t,
 							type: "checkbox"
-						}, null, 8, PK), [[Ds, l.value[e.id]]]), t[27] ||= X(" Delete data", -1)])),
-						e.required ? (K(), q("span", IK, "Required")) : (K(), q("button", {
+						}, null, 8, GK), [[Ds, l.value[e.id]]]), t[27] ||= X(" Delete data", -1)])),
+						e.required ? (K(), q("span", qK, "Required")) : (K(), q("button", {
 							key: 3,
 							class: "tv-button danger",
 							type: "button",
 							onClick: (t) => oe("remove", e.id)
-						}, "Remove", 8, FK))
+						}, "Remove", 8, KK))
 					])
 				], 2))), 128)),
-				y.value.length ? Z("", !0) : (K(), q("div", LK, B(D.value ? "No matching Verba." : "No installed Verba found."), 1))
-			])) : (K(), q("section", RK, [
+				y.value.length ? Z("", !0) : (K(), q("div", JK, B(D.value ? "No matching Verba." : "No installed Verba found."), 1))
+			])) : (K(), q("section", YK, [
 				t[40] ||= J("header", { class: "tv-repository-heading" }, [J("div", null, [
 					J("span", { class: "tv-eyebrow" }, "Repository library"),
 					J("h2", null, "Verba repositories"),
 					J("p", null, "Choose a Tater-trusted source or add your own manifest.")
 				])], -1),
-				J("nav", zK, [J("button", {
+				J("nav", XK, [J("button", {
 					type: "button",
 					class: z({ active: p.value === "trusted" }),
 					onClick: t[3] ||= (e) => p.value = "trusted"
@@ -28960,12 +29053,12 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 					class: z({ active: p.value === "custom" }),
 					onClick: t[4] ||= (e) => p.value = "custom"
 				}, "Custom repositories", 2)]),
-				p.value === "trusted" ? (K(), q("div", BK, [
+				p.value === "trusted" ? (K(), q("div", ZK, [
 					t[36] ||= J("p", { class: "tv-repository-intro" }, "Curated sources are reviewed by Tater. Select a card to add or remove its Verba from your Store automatically.", -1),
-					_.value.repos?.trusted_error ? (K(), q("div", VK, "The trusted directory is temporarily unavailable. Your enabled repositories are unchanged.")) : Z("", !0),
-					J("div", HK, [J("article", UK, [
+					_.value.repos?.trusted_error ? (K(), q("div", QK, "The trusted directory is temporarily unavailable. Your enabled repositories are unchanged.")) : Z("", !0),
+					J("div", $K, [J("article", eq, [
 						t[31] ||= J("span", { class: "tv-repo-check" }, "✓", -1),
-						J("div", WK, [t[30] ||= J("span", { class: "tv-repo-monogram" }, "T", -1), J("div", null, [
+						J("div", tq, [t[30] ||= J("span", { class: "tv-repo-monogram" }, "T", -1), J("div", null, [
 							t[28] ||= J("span", { class: "tv-eyebrow" }, "Always available", -1),
 							J("h3", null, B(_.value.repos?.default?.name || "Tater Shop"), 1),
 							t[29] ||= J("p", null, [X("by "), J("strong", null, "Tater Assistant")], -1)
@@ -28981,8 +29074,8 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						onClick: (t) => re(e),
 						onKeydown: [Hs(Bs((t) => re(e), ["prevent"]), ["enter"]), Hs(Bs((t) => re(e), ["prevent"]), ["space"])]
 					}, [
-						J("span", KK, B(e.enabled ? "✓" : "+"), 1),
-						J("div", qK, [J("span", JK, B(j(e.repository || e.name).charAt(0).toUpperCase()), 1), J("div", null, [
+						J("span", rq, B(e.enabled ? "✓" : "+"), 1),
+						J("div", iq, [J("span", aq, B(j(e.repository || e.name).charAt(0).toUpperCase()), 1), J("div", null, [
 							t[35] ||= J("span", { class: "tv-eyebrow" }, "Trusted Verba source", -1),
 							J("h3", null, B(e.repository || e.name), 1),
 							J("p", null, [t[34] ||= X("by ", -1), e.author_url ? (K(), q("a", {
@@ -28991,20 +29084,20 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 								target: "_blank",
 								rel: "noreferrer",
 								onClick: t[5] ||= Bs(() => {}, ["stop"])
-							}, B(e.author || "Community author"), 9, YK)) : (K(), q("strong", XK, B(e.author || "Community author"), 1))])
+							}, B(e.author || "Community author"), 9, oq)) : (K(), q("strong", sq, B(e.author || "Community author"), 1))])
 						])]),
 						J("p", null, B(e.description || "Additional Verba for the Tater Store."), 1),
-						e.tags?.length ? (K(), q("div", ZK, [(K(!0), q(G, null, W(e.tags, (e) => (K(), q("span", { key: e }, B(e), 1))), 128))])) : Z("", !0),
+						e.tags?.length ? (K(), q("div", cq, [(K(!0), q(G, null, W(e.tags, (e) => (K(), q("span", { key: e }, B(e), 1))), 128))])) : Z("", !0),
 						J("footer", null, [e.homepage ? (K(), q("a", {
 							key: 0,
 							href: e.homepage,
 							target: "_blank",
 							rel: "noreferrer",
 							onClick: t[6] ||= Bs(() => {}, ["stop"])
-						}, "View repository ↗", 8, QK)) : Z("", !0), J("span", { class: z(e.enabled ? "tv-repo-enabled" : "tv-repo-available") }, B(e.enabled ? "Added to Store" : "Select to add"), 3)])
-					], 42, GK))), 128))]),
-					w.value.length ? Z("", !0) : (K(), q("div", $K, "No additional trusted Verba repositories are listed yet."))
-				])) : (K(), q("div", eq, [
+						}, "View repository ↗", 8, lq)) : Z("", !0), J("span", { class: z(e.enabled ? "tv-repo-enabled" : "tv-repo-available") }, B(e.enabled ? "Added to Store" : "Select to add"), 3)])
+					], 42, nq))), 128))]),
+					w.value.length ? Z("", !0) : (K(), q("div", uq, "No additional trusted Verba repositories are listed yet."))
+				])) : (K(), q("div", dq, [
 					t[39] ||= J("p", { class: "tv-repository-intro" }, "Custom manifests are managed by you and are not reviewed by Tater.", -1),
 					(K(!0), q(G, null, W(f.value, (e, t) => (K(), q("article", {
 						key: `${e.url}-${t}`,
@@ -29013,9 +29106,9 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						class: "tv-button",
 						type: "button",
 						onClick: (e) => f.value.splice(t, 1)
-					}, "Remove", 8, tq)]))), 128)),
-					f.value.length ? Z("", !0) : (K(), q("div", nq, "No custom repositories configured.")),
-					J("div", rq, [
+					}, "Remove", 8, fq)]))), 128)),
+					f.value.length ? Z("", !0) : (K(), q("div", pq, "No custom repositories configured.")),
+					J("div", mq, [
 						J("label", null, [t[37] ||= J("span", null, "Name (optional)", -1), U(J("input", {
 							"onUpdate:modelValue": t[7] ||= (e) => u.value = e,
 							type: "text",
@@ -29048,12 +29141,12 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 					class: "tv-modal tvb-settings-modal",
 					onSubmit: Bs(ue, ["prevent"])
 				}, [
-					J("header", null, [J("div", null, [J("span", iq, B(m.value?.id), 1), J("h2", null, B(m.value?.name || m.value?.id) + " settings", 1)]), J("button", {
+					J("header", null, [J("div", null, [J("span", hq, B(m.value?.id), 1), J("h2", null, B(m.value?.name || m.value?.id) + " settings", 1)]), J("button", {
 						class: "tv-button",
 						type: "button",
 						onClick: t[9] ||= (e) => m.value = null
 					}, "Close")]),
-					J("div", aq, [(K(!0), q(G, null, W(m.value?.settings || [], (e, n) => (K(), Aa(Tm, {
+					J("div", gq, [(K(!0), q(G, null, W(m.value?.settings || [], (e, n) => (K(), Aa(Tm, {
 						key: e.key || n,
 						modelValue: h.value[e.key],
 						"onUpdate:modelValue": (t) => h.value[e.key] = t,
@@ -29076,39 +29169,39 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 			}, 8, ["open"])
 		]));
 	}
-}), sq = { class: "topbar workspace-topbar" }, cq = { class: "workspace-brand" }, lq = { id: "brand-name" }, uq = { class: "workspace-current-view" }, dq = {
+}), vq = { class: "topbar workspace-topbar" }, yq = { class: "workspace-brand" }, bq = { id: "brand-name" }, xq = { class: "workspace-current-view" }, Sq = {
 	key: 0,
 	id: "runtime-summary",
 	class: "runtime-summary runtime-summary-vue-host"
-}, fq = {
+}, Cq = {
 	id: "app-sidebar",
 	class: "sidebar"
-}, pq = { class: "sidebar-controls" }, mq = ["disabled", "aria-label"], hq = {
+}, wq = { class: "sidebar-controls" }, Tq = ["disabled", "aria-label"], Eq = {
 	class: "nav-stack",
 	"aria-label": "Primary"
-}, gq = [
+}, Dq = [
 	"aria-current",
 	"data-view",
 	"onClick"
-], _q = { id: "terminal-task-sidebar" }, vq = { class: "sidebar-brand" }, yq = ["src"], bq = ["src"], xq = ["aria-label"], Sq = { class: "main-pane" }, Cq = {
+], Oq = { id: "terminal-task-sidebar" }, kq = { class: "sidebar-brand" }, Aq = ["src"], jq = ["src"], Mq = ["aria-label"], Nq = { class: "main-pane" }, Pq = {
 	key: 0,
 	class: "workspace-page-heading"
-}, wq = { id: "view-title" }, Tq = { id: "view-subtitle" }, Eq = ["data-view"], Dq = {
+}, Fq = { id: "view-title" }, Iq = { id: "view-subtitle" }, Lq = ["data-view"], Rq = {
 	key: 0,
 	class: "tv-notice error"
-}, Oq = {
+}, zq = {
 	key: 1,
 	class: "tv-empty"
-}, kq = {
+}, Bq = {
 	key: 2,
 	class: "tater-shell-refresh-indicator",
 	role: "status"
-}, Aq = ["disabled"], jq = {
+}, Vq = ["disabled"], Hq = {
 	id: "toast-root",
 	class: "toast-root",
 	"aria-live": "polite",
 	"aria-atomic": "false"
-}, Mq = /* @__PURE__ */ Sr({
+}, Uq = /* @__PURE__ */ Sr({
 	__name: "AppShell",
 	props: { options: {} },
 	setup(e, { expose: t }) {
@@ -29165,12 +29258,12 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 		}, o = Wt({
 			dashboard: Gy,
 			chat: El,
-			verbas: oq,
+			verbas: _q,
 			portals: H3,
 			cores: Jv,
 			integrations: A4,
 			spudex: x8,
-			settings: WU
+			settings: tW
 		}), s = n.options.initialBranding || {}, c = /* @__PURE__ */ H(ie(n.options.initialView)), l = /* @__PURE__ */ H(c.value === "settings" ? "dashboard" : c.value), u = /* @__PURE__ */ It({}), d = /* @__PURE__ */ H(""), f = /* @__PURE__ */ H(""), p = /* @__PURE__ */ H(null), m = /* @__PURE__ */ H(null), h = /* @__PURE__ */ Ft({
 			firstName: String(s.firstName || "Tater"),
 			fullName: String(s.fullName || "Tater Totterson"),
@@ -29415,13 +29508,13 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				id: "app-shell",
 				class: z(["app-shell tater-vue-shell", te.value])
 			}, [
-				J("header", sq, [
-					J("div", cq, [
-						J("h1", lq, B(h.firstName), 1),
+				J("header", vq, [
+					J("div", yq, [
+						J("h1", bq, B(h.firstName), 1),
 						n[5] ||= J("span", { "aria-hidden": "true" }, "/", -1),
-						J("span", uq, B(F.value.label), 1)
+						J("span", xq, B(F.value.label), 1)
 					]),
-					_.isAdmin ? (K(), q("div", dq, [Y(CG, {
+					_.isAdmin ? (K(), q("div", Sq, [Y(PG, {
 						ref_key: "runtimeComponent",
 						ref: m,
 						state: g,
@@ -29441,8 +29534,8 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						onClick: n[0] ||= (e) => fe("settings", "account")
 					}, B(_.username) + " · Account", 1))
 				]),
-				J("aside", fq, [
-					J("div", pq, [n[6] ||= J("span", {
+				J("aside", Cq, [
+					J("div", wq, [n[6] ||= J("span", {
 						id: "brand-subtitle",
 						class: "workspace-nav-label"
 					}, "Workspace", -1), J("button", {
@@ -29452,23 +29545,23 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						disabled: !!b.value,
 						"aria-label": y.value ? "Show menu" : "Hide menu",
 						onClick: n[1] ||= (e) => De(!y.value)
-					}, [Y(il, { name: y.value ? "plus" : "close" }, null, 8, ["name"])], 8, mq)]),
-					J("nav", hq, [(K(!0), q(G, null, W(v.value, (e) => (K(), q("button", {
+					}, [Y(il, { name: y.value ? "plus" : "close" }, null, 8, ["name"])], 8, Tq)]),
+					J("nav", Eq, [(K(!0), q(G, null, W(v.value, (e) => (K(), q("button", {
 						key: e.id,
 						class: z(["nav-btn", { active: c.value === e.id }]),
 						"aria-current": c.value === e.id ? "page" : void 0,
 						"data-view": e.id,
 						type: "button",
 						onClick: (t) => le(e.id)
-					}, [Y(il, { name: a[e.id] }, null, 8, ["name"]), J("span", null, B(e.label), 1)], 10, gq))), 128))]),
-					U(J("div", _q, null, 512), [[Ko, c.value === "spudex"]]),
+					}, [Y(il, { name: a[e.id] }, null, 8, ["name"]), J("span", null, B(e.label), 1)], 10, Dq))), 128))]),
+					U(J("div", Oq, null, 512), [[Ko, c.value === "spudex"]]),
 					_.isAdmin ? (K(), q("button", {
 						key: 0,
 						type: "button",
 						class: z(["workspace-services", g.tone]),
 						onClick: Se
 					}, [Y(il, { name: "check" }), J("span", null, B(g.tone === "offline" ? "Backend offline" : g.tone === "degraded" ? "Services need attention" : g.health ? "Services connected" : "Checking services…"), 1)], 2)) : Z("", !0),
-					J("footer", vq, [
+					J("footer", kq, [
 						e.options.brandLogoUrl ? (K(), q("img", {
 							key: 0,
 							class: z(["sidebar-brand-logo", { "sidebar-brand-logo-dark": e.options.brandLogoLightUrl }]),
@@ -29478,7 +29571,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 							height: "85",
 							decoding: "async",
 							draggable: !1
-						}, null, 10, yq)) : Z("", !0),
+						}, null, 10, Aq)) : Z("", !0),
 						e.options.brandLogoLightUrl ? (K(), q("img", {
 							key: 1,
 							class: "sidebar-brand-logo sidebar-brand-logo-light",
@@ -29488,26 +29581,26 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 							height: "85",
 							decoding: "async",
 							draggable: !1
-						}, null, 8, bq)) : Z("", !0),
+						}, null, 8, jq)) : Z("", !0),
 						ne.value ? (K(), q("div", {
 							key: 2,
 							id: "tater-build-version",
 							class: "sidebar-build-version",
 							"aria-label": `Current ${h.firstName || "Tater"} version`,
 							"aria-live": "polite"
-						}, B(ne.value), 9, xq)) : Z("", !0)
+						}, B(ne.value), 9, Mq)) : Z("", !0)
 					])
 				]),
-				J("main", Sq, [c.value === "chat" ? (K(), q("header", Cq, [J("h2", wq, B(F.value.label), 1), J("p", Tq, B(re.value), 1)])) : Z("", !0), J("section", {
+				J("main", Nq, [c.value === "chat" ? (K(), q("header", Pq, [J("h2", Fq, B(F.value.label), 1), J("p", Iq, B(re.value), 1)])) : Z("", !0), J("section", {
 					id: "view-root",
 					class: "view-root tater-shell-view-root",
 					"data-view": c.value
 				}, [
-					f.value && !I.value ? (K(), q("div", Dq, [X("Failed to load " + B(F.value.label) + ": " + B(f.value) + " ", 1), J("button", {
+					f.value && !I.value ? (K(), q("div", Rq, [X("Failed to load " + B(F.value.label) + ": " + B(f.value) + " ", 1), J("button", {
 						class: "inline-btn",
 						type: "button",
 						onClick: n[2] ||= (e) => ce(c.value, !0)
-					}, "Try again")])) : I.value ? Z("", !0) : (K(), q("div", Oq, "Loading " + B(F.value.label) + "…", 1)),
+					}, "Try again")])) : I.value ? Z("", !0) : (K(), q("div", zq, "Loading " + B(F.value.label) + "…", 1)),
 					(K(), Aa(jr, {
 						key: _.personId || "locked",
 						max: r.length
@@ -29518,8 +29611,8 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 						state: R.value,
 						options: ee.value
 					}, null, 8, ["state", "options"])) : Z("", !0)], 1032, ["max"])),
-					d.value && I.value ? (K(), q("div", kq, "Refreshing " + B(F.value.label) + "…", 1)) : Z("", !0)
-				], 8, Eq)])
+					d.value && I.value ? (K(), q("div", Bq, "Refreshing " + B(F.value.label) + "…", 1)) : Z("", !0)
+				], 8, Lq)])
 			], 2),
 			J("button", {
 				id: "sidebar-expand-btn",
@@ -29529,8 +29622,8 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				title: "Show menu",
 				disabled: !!b.value,
 				onClick: n[3] ||= (e) => De(!1)
-			}, B(b.value ? "⋯" : "☰"), 9, Aq),
-			J("div", jq, [(K(!0), q(G, null, W(T.value, (e) => (K(), Aa(i9, {
+			}, B(b.value ? "⋯" : "☰"), 9, Vq),
+			J("div", Hq, [(K(!0), q(G, null, W(T.value, (e) => (K(), Aa(i9, {
 				key: e.id,
 				open: !e.closing,
 				message: e.message,
@@ -29557,7 +29650,7 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 				"snapshot",
 				"poll-error"
 			])),
-			Y(JG, {
+			Y(aK, {
 				state: _,
 				authenticate: e.options.authenticate,
 				onAuthenticated: ye
@@ -29566,8 +29659,8 @@ var PV = { class: "tm-stack tvoice-satellites" }, FV = {
 	}
 });
 // src/entry.ts
-function Nq(e, t) {
-	let n = Ks(Mq, { options: t }), r = n.mount(e);
+function Wq(e, t) {
+	let n = Ks(Uq, { options: t }), r = n.mount(e);
 	return {
 		navigate: (e, t) => r.navigate(e, t),
 		refresh: () => r.refresh(),
@@ -29590,7 +29683,7 @@ function Nq(e, t) {
 		}
 	};
 }
-function Pq(e, t) {
+function Gq(e, t) {
 	let n = /* @__PURE__ */ Ft({
 		profile: t.initialProfile || {},
 		messages: t.initialMessages || [],
@@ -29611,7 +29704,7 @@ function Pq(e, t) {
 		}
 	};
 }
-function Fq(e, t) {
+function Kq(e, t) {
 	let n = /* @__PURE__ */ Ft({ payload: t.initialPayload }), r = Ks(Gy, {
 		state: n,
 		options: t
@@ -29625,7 +29718,7 @@ function Fq(e, t) {
 		}
 	};
 }
-function Iq(e, t) {
+function qq(e, t) {
 	let n = /* @__PURE__ */ Ft({ settings: t.initialSettings }), r = Ks(A4, {
 		state: n,
 		options: t
@@ -29639,8 +29732,8 @@ function Iq(e, t) {
 		}
 	};
 }
-function Lq(e, t) {
-	let n = /* @__PURE__ */ Ft({ payload: t.initialPayload }), r = Ks(oq, {
+function Jq(e, t) {
+	let n = /* @__PURE__ */ Ft({ payload: t.initialPayload }), r = Ks(_q, {
 		state: n,
 		options: t
 	});
@@ -29653,7 +29746,7 @@ function Lq(e, t) {
 		}
 	};
 }
-function Rq(e, t) {
+function Yq(e, t) {
 	let n = /* @__PURE__ */ Ft({ payload: t.initialPayload }), r = Ks(H3, {
 		state: n,
 		options: t
@@ -29667,7 +29760,7 @@ function Rq(e, t) {
 		}
 	};
 }
-function zq(e, t) {
+function Xq(e, t) {
 	let n = /* @__PURE__ */ Ft({ payload: t.initialPayload }), r = Ks(Jv, {
 		state: n,
 		options: t
@@ -29687,7 +29780,7 @@ function zq(e, t) {
 		}
 	};
 }
-function Bq(e, t) {
+function Zq(e, t) {
 	let n = /* @__PURE__ */ Ft({ payload: t.initialPayload }), r = Ks(x8, {
 		state: n,
 		options: t
@@ -29704,7 +29797,7 @@ function Bq(e, t) {
 		}
 	};
 }
-function Vq(e, t) {
+function Qq(e, t) {
 	let n = /* @__PURE__ */ Ft({
 		summary: t.initialSummary || {},
 		general: t.initialGeneral || {},
@@ -29714,7 +29807,7 @@ function Vq(e, t) {
 		spudLink: t.initialSpudLink || {},
 		models: t.initialModels || {},
 		advanced: t.initialAdvanced || {}
-	}), r = Ks(WU, {
+	}), r = Ks(tW, {
 		state: n,
 		options: t
 	}), i = r.mount(e);
@@ -29730,12 +29823,12 @@ function Vq(e, t) {
 		}
 	};
 }
-function Hq(e, t) {
+function $q(e, t) {
 	let n = /* @__PURE__ */ Ft({
 		health: t.initialState?.health || null,
 		text: t.initialState?.text || "Checking system…",
 		tone: t.initialState?.tone || "normal"
-	}), r = Ks(CG, {
+	}), r = Ks(PG, {
 		state: n,
 		options: t
 	}), i = r.mount(e);
@@ -29754,7 +29847,7 @@ function Hq(e, t) {
 		}
 	};
 }
-function Uq(e, t) {
+function eJ(e, t) {
 	let n = /* @__PURE__ */ Ft({ payload: t.initialPayload }), r = Ks(Gp, {
 		state: n,
 		options: t
@@ -29768,4 +29861,4 @@ function Uq(e, t) {
 		}
 	};
 }
-export { Nq as mountAppShell, Pq as mountChat, zq as mountCores, Fq as mountDashboard, Iq as mountIntegrations, Uq as mountMusicCore, Rq as mountPortals, Hq as mountRuntimeStatus, Vq as mountSettings, Bq as mountSpudex, Lq as mountVerbas };
+export { Wq as mountAppShell, Gq as mountChat, Xq as mountCores, Kq as mountDashboard, qq as mountIntegrations, eJ as mountMusicCore, Yq as mountPortals, $q as mountRuntimeStatus, Qq as mountSettings, Zq as mountSpudex, Jq as mountVerbas };

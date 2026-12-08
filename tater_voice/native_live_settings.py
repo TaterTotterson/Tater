@@ -4432,14 +4432,14 @@ def save_wake_verifier_mode(kind: str, mode: str, *, selector: str = "") -> None
         return
 
     device_keys = list(redis_client.scan_iter(match=f"{DEVICE_SETTINGS_HASH_PREFIX}*"))
-    with redis_client.pipeline() as pipeline:
-        if kind == "room":
-            pipeline.hset(SETTINGS_HASH_KEY, mapping={key: str(mode == "on").lower()})
-        else:
-            pipeline.hset(GLOBAL_VOICE_SETTINGS_HASH_KEY, mapping={GLOBAL_WAKE_VERIFIER_MODE_KEY: mode})
-        for device_key in device_keys:
-            pipeline.hdel(device_key, key)
-        pipeline.execute()
+    pipeline = redis_client.pipeline()
+    if kind == "room":
+        pipeline.hset(SETTINGS_HASH_KEY, mapping={key: str(mode == "on").lower()})
+    else:
+        pipeline.hset(GLOBAL_VOICE_SETTINGS_HASH_KEY, mapping={GLOBAL_WAKE_VERIFIER_MODE_KEY: mode})
+    for device_key in device_keys:
+        pipeline.hdel(device_key, key)
+    pipeline.execute()
     if kind == "stt":
         from . import voice_pipeline
 
