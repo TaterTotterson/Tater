@@ -5,7 +5,8 @@ import UiIcon from "../../../shared/UiIcon.vue";
 import FocusedWorkspace from "../FocusedWorkspace.vue";
 import type { JsonRow } from "../../types";
 import ModelFields from "../models/ModelFields.vue";
-import { fieldsToValues, itemForms, voiceAction } from "./runtime";
+import WakeVerifierSelect from "./WakeVerifierSelect.vue";
+import { fieldsToValues, formFields, itemForms, voiceAction } from "./runtime";
 import { satelliteSettingsChange, satelliteSettingsTab, satelliteWorkspaceTabs } from "./satelliteWorkspace";
 import type { SatelliteWorkspaceTab } from "./satelliteWorkspace";
 
@@ -15,6 +16,7 @@ const emit = defineEmits<{ refresh: []; notify: [message: string, tone?: string]
 const drafts = reactive<Record<string, JsonRow>>({});
 const settingsDrafts = reactive<Record<string, JsonRow>>({});
 const displayDrafts = reactive<Record<string, JsonRow>>({});
+const verifierDrafts = reactive<Record<string, Partial<Record<"room" | "stt", string>>>>({});
 const volumes = reactive<Record<string, number>>({});
 const dirty = reactive<Record<string, boolean>>({});
 const settingsDirty = reactive<Record<string, boolean>>({});
@@ -26,14 +28,35 @@ const pairingOpen = ref(false);
 const pairingDuration = ref(0);
 const settingsItemId = ref("");
 const settingsTab = ref<SatelliteWorkspaceTab>("room");
+const settingsArea = ref<"" | "eq" | "weather">("");
+const roomFilter = ref<string | null>(null);
 let pairingTimer: number | null = null;
 
 const satellites = computed(() => itemForms(props.payload, "satellite"));
 const connectedCount = computed(() => satellites.value.filter((item) => Boolean(item.connected)).length);
+const rooms = computed(() => [...new Set(satellites.value.map(roomFor))].sort((a, b) => a.localeCompare(b)));
+const visibleSatellites = computed(() => roomFilter.value === null ? satellites.value : satellites.value.filter(item => roomFor(item) === roomFilter.value));
 const settingsItem = computed(() => satellites.value.find((item) => id(item) === settingsItemId.value) || null);
+const identityFields = computed<JsonRow[]>(() => formFields(settingsItem.value).filter(field => field.key !== "reply_playback_target"));
+const replyFields = computed<JsonRow[]>(() => formFields(settingsItem.value).filter(field => field.key === "reply_playback_target"));
+const verifierControls = computed<JsonRow>(() => itemForms(props.payload, "wake_verifier")[0]?.controls || {});
+const settingsVerifier = computed<JsonRow | undefined>(() => verifierControls.value.devices?.find((device: JsonRow) => device.selector === settingsItemId.value));
+const wakeDetails = computed<JsonRow[]>(() => {
+  if (!settingsItem.value) return [];
+  const rows = (settingsItem.value.detail_sections || []).flatMap((detail: JsonRow) => detail.rows || []);
+  rows.push(...infoSections(settingsItem.value).flatMap(detail => detail.rows));
+  return ["Configured Wake Word", "Configured Wake Mode", "Wake Source", "Wake Sound"]
+    .flatMap(label => rows.find((row: JsonRow) => row.label === label) || []);
+});
+const deviceInfo = computed(() => settingsItem.value ? infoSections(settingsItem.value) : []);
+const savedCrash = computed(() => deviceInfo.value.find(section => section.title === "Saved Crash Report"));
 const settingsDisplayProfile = computed(() => settingsItem.value ? profileFor(settingsItem.value) : null);
 const settingsGroups = computed<JsonRow[]>(() => settingsItem.value ? groupSettingsFields(settingsItem.value) : []);
-const activeSettingsGroups = computed(() => settingsGroups.value.filter(group => satelliteSettingsTab(group) === settingsTab.value));
+const equalizerGroups = computed(() => settingsGroups.value.filter(group => group.fields.some((field: JsonRow) => field.key === "eq_preset")));
+const activeSettingsGroups = computed(() => settingsGroups.value.filter(group => satelliteSettingsTab(group) === settingsTab.value && !equalizerGroups.value.includes(group)));
+const hasDisplay = computed(() => settingsGroups.value.some(group => satelliteSettingsTab(group) === "display") || Boolean(settingsItem.value?.display_photos_supported || settingsDisplayProfile.value));
+const settingsTabs = computed(() => satelliteWorkspaceTabs.filter(tab => tab.id !== "display" || hasDisplay.value || settingsTab.value === "display"));
+const weatherTitle = computed(() => (settingsDisplayProfile.value?.fields || []).some((field: JsonRow) => /climate|thermostat/.test(String(field.key || ""))) ? "Weather & climate" : "Weather sensors");
 const activeDeviceDirty = computed(() => settingsItem.value ? deviceDirty(settingsItem.value) : false);
 const settingsSummaryRows = computed<JsonRow[]>(() => {
   const rows = settingsItem.value?.summary_rows;
@@ -52,6 +75,9 @@ const pairingProgress = computed(() => pairingDuration.value > 0 ? Math.max(0, M
 const pairingStatusLabel = computed(() => pairingState.value === "paired" ? "Satellite connected" : pairingState.value === "expired" ? "Code expired" : "Waiting for satellite");
 
 function id(item: JsonRow) { return String(item.id || ""); }
+function roomFor(item: JsonRow) {
+  return String((Array.isArray(item.fields) ? item.fields.find(field => field.key === "area_name")?.value : "") || "Unassigned");
+}
 function displayPhotos(item: JsonRow): JsonRow[] { return Array.isArray(item.display_photos) ? item.display_photos as JsonRow[] : []; }
 function section(label: string, fields: JsonRow[]): JsonRow[] { return [{ label, fields }]; }
 function hasSafeRunAction(item: JsonRow): boolean {
@@ -124,7 +150,8 @@ function hydrate() {
     const profile = profileFor(item);
     if (profile && !displayDirty[token]) displayDrafts[token] = fieldsToValues(Array.isArray(profile.fields) ? profile.fields : []);
   });
-  [drafts, settingsDrafts, displayDrafts].forEach((map) => Object.keys(map).forEach((token) => { if (!active.has(token)) delete map[token]; }));
+  [drafts, settingsDrafts, displayDrafts, verifierDrafts].forEach((map) => Object.keys(map).forEach((token) => { if (!active.has(token)) delete map[token]; }));
+  if (roomFilter.value !== null && !rooms.value.includes(roomFilter.value)) roomFilter.value = null;
 }
 
 function update(map: Record<string, JsonRow>, flags: Record<string, boolean>, item: JsonRow, field: string, value: unknown) {
@@ -166,9 +193,22 @@ async function saveSettings(item: JsonRow): Promise<boolean> {
   return Boolean(result);
 }
 
-function openSettings(item: JsonRow) { settingsTab.value = "room"; settingsItemId.value = id(item); }
-function closeSettings() { settingsItemId.value = ""; }
-function deviceDirty(item: JsonRow) { const token = id(item); return Boolean(dirty[token] || settingsDirty[token] || displayDirty[token]); }
+function openSettings(item: JsonRow) { settingsArea.value = ""; settingsTab.value = "room"; settingsItemId.value = id(item); }
+function closeSettings(navigation = false) {
+  if (settingsArea.value && !navigation) { settingsArea.value = ""; return; }
+  settingsItemId.value = "";
+}
+function deviceDirty(item: JsonRow) {
+  const token = id(item);
+  return Boolean(dirty[token] || settingsDirty[token] || displayDirty[token] || Object.keys(verifierDrafts[token] || {}).length);
+}
+function updateVerifier(kind: "room" | "stt", mode: string) {
+  const token = settingsItemId.value;
+  const draft = verifierDrafts[token] ??= {};
+  if (mode === settingsVerifier.value?.[kind]) delete draft[kind];
+  else draft[kind] = mode;
+  error.value = "";
+}
 function updateActiveSettings(field: string, value: unknown) {
   const item = settingsItem.value;
   if (!item) return;
@@ -186,7 +226,17 @@ async function saveDeviceSettings(item: JsonRow) {
   const profile = profileFor(item);
   if (profile && displayDirty[token]) {
     if (!displayReady.value) { error.value = "Display settings are unavailable. Your display changes are still here; reconnect the integration before saving."; return; }
-    await saveDisplay(item, profile);
+    if (!(await saveDisplay(item, profile))) return;
+  }
+  const verifier = verifierDrafts[token];
+  if (verifier) {
+    for (const kind of ["room", "stt"] as const) {
+      const mode = verifier[kind];
+      if (!mode) continue;
+      const result = await act("voice_wake_verifier_mode_save", { kind, mode, selector: token }, `${token}:verifier`, "Wake verification saved.");
+      if (!result) return;
+      delete verifier[kind];
+    }
   }
 }
 
@@ -328,71 +378,113 @@ defineExpose({ hasUnsavedChanges: () => satellites.value.some(deviceDirty) });
   <section class="tm-stack tvoice-satellites">
     <div v-if="error && !settingsItem" class="tv-notice error" role="alert">{{ error }}</div>
 
-    <article class="tm-form-card tvoice-pairing-card">
-      <header><div><span class="tv-eyebrow">Tater Native</span><h3>Add a satellite</h3><p>Pair official Tater hardware with a secure, short-lived setup code.</p></div><button class="tv-button primary" type="button" :disabled="Boolean(busy)" @click="openPairing">{{ busy === "pairing" ? "Creating…" : pairingState === "waiting" && pairingRemaining > 0 ? "View pairing code" : "Add Satellite" }}</button></header>
-      <div class="tvoice-pairing-steps" aria-label="Satellite pairing steps"><span><b>1</b>Start pairing</span><span><b>2</b>Enter the code on the satellite</span><span><b>3</b>Tater connects it automatically</span></div>
-    </article>
-
-    <div v-if="satellites.length" class="tvoice-section-heading tvoice-device-list-heading"><div><h3>Satellite devices</h3><p>{{ connectedCount }} connected · {{ satellites.length }} known. Open Device settings for room, playback, and device controls.</p></div><span class="tvoice-network-state"><i />Live</span></div>
+    <header class="tvoice-bar">
+      <div><h2>Satellite devices</h2><p>{{ connectedCount }} of {{ satellites.length }} online</p></div>
+      <div class="tm-inline-actions">
+        <select v-if="rooms.length" v-model="roomFilter" aria-label="Filter satellites by room"><option :value="null">All rooms</option><option v-for="room in rooms" :key="room" :value="room">{{ room }}</option></select>
+        <button class="tv-button primary" type="button" :disabled="Boolean(busy)" @click="openPairing">{{ busy === "pairing" ? "Creating…" : pairingState === "waiting" && pairingRemaining > 0 ? "View pairing code" : "Add satellite" }}</button>
+      </div>
+    </header>
 
     <div class="tvoice-device-roster">
-      <article v-for="item in satellites" :key="id(item)" class="tm-form-card tvoice-satellite-card">
+      <article v-for="item in visibleSatellites" :key="id(item)" class="tvoice-satellite-card">
         <header class="tvoice-device-head">
-          <div class="tvoice-device-identity"><img v-if="item.hero_image_src" :src="String(item.hero_image_src)" :alt="String(item.hero_image_alt || item.title)" /><div><h3>{{ item.title || id(item) }}</h3><p>{{ item.subtitle }}</p><div v-if="Array.isArray(item.hero_badges)" class="tvoice-badges"><span v-for="badge in item.hero_badges" :key="String(badge.label)" :class="`tone-${badge.tone || 'muted'}`">{{ badge.label }}</span></div><span v-if="deviceDirty(item)" class="tm-unsaved-label">Unsaved changes</span></div></div>
+          <div class="tvoice-device-identity">
+            <img v-if="item.hero_image_src" :src="String(item.hero_image_src)" alt="" />
+            <span v-else class="tvoice-device-icon"><UiIcon name="radio" /></span>
+            <div><h3>{{ item.title || id(item) }}</h3><p>{{ roomFor(item) }}<template v-if="item.connected && ['ethernet', 'wifi'].includes(item.connection_transport)"> · {{ item.connection_transport === 'ethernet' ? 'Ethernet' : 'Wi-Fi' }}</template><template v-if="item.volume_control?.value != null"> · {{ volumes[id(item)] ?? item.volume_control.value }}% volume</template></p><span v-if="deviceDirty(item)" class="tm-unsaved-label">Unsaved changes</span></div>
+          </div>
           <div class="tvoice-device-actions">
         <span
           class="tv-live-pill tvoice-connection-pill"
           :class="{ offline: !item.connected, degraded: item.connected && item.connection_degraded }"
-          :title="String(item.connection_note || (item.connected ? 'Connected by Wi-Fi.' : 'Satellite is offline.'))"
-          :aria-label="String(item.connection_note || (item.connected ? 'Connected by Wi-Fi.' : 'Satellite is offline.'))"
+          :title="String(item.connection_note || (item.connected ? 'Connected' : 'Offline'))"
+          :aria-label="String(item.connection_note || (item.connected ? 'Connected' : 'Offline'))"
         >
           <i />
           <svg v-if="item.connected && item.connection_transport === 'ethernet'" class="tvoice-connection-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 8V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v3M3 8h18v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Zm5 4v3m4-3v3m4-3v3" /></svg>
-          <svg v-else-if="item.connected" class="tvoice-connection-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 10.5a11 11 0 0 1 15 0M7.5 13.5a6.7 6.7 0 0 1 9 0M10.5 16.5a2.4 2.4 0 0 1 3 0" /><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none" /></svg>
+          <svg v-else-if="item.connected && item.connection_transport === 'wifi'" class="tvoice-connection-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4.5 10.5a11 11 0 0 1 15 0M7.5 13.5a6.7 6.7 0 0 1 9 0M10.5 16.5a2.4 2.4 0 0 1 3 0" /><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none" /></svg>
           {{ item.connected ? (item.connection_degraded ? "Wi-Fi rescue" : "Connected") : "Offline" }}
         </span>
-            <button class="tv-button" type="button" :aria-label="`Device settings for ${item.title || id(item)}`" @click="openSettings(item)">Device settings<UiIcon name="chevron" /></button>
+            <button class="tv-button" type="button" :aria-label="`Manage ${item.title || id(item)}`" @click="openSettings(item)">Manage<UiIcon name="chevron" /></button>
           </div>
         </header>
       </article>
     </div>
     <div v-if="!satellites.length" class="tv-notice">{{ payload.empty_message || "No native satellites are connected yet." }}</div>
+    <div v-else-if="!visibleSatellites.length" class="tv-notice">No satellites are assigned to this room.</div>
 
-    <FocusedWorkspace :open="Boolean(settingsItem)" :title="String(settingsItem?.title || settingsItem?.settings_title || 'Satellite settings')" eyebrow="Satellites · Device settings" :description="String(settingsItem?.subtitle || 'Room, playback, voice, display, and device information.')" back-label="All satellites" @close="closeSettings">
+    <FocusedWorkspace :open="Boolean(settingsItem)" :title="settingsArea === 'eq' ? 'Speaker equalizer' : settingsArea === 'weather' ? weatherTitle : String(settingsItem?.title || settingsItem?.settings_title || 'Satellite settings')" :description="settingsArea ? String(settingsItem?.title || '') : String(settingsItem?.subtitle || '')" :back-label="settingsArea ? 'Device settings' : 'All satellites'" @close="closeSettings">
+      <template #leading><img v-if="settingsItem?.hero_image_src" class="tvoice-device-image" :src="String(settingsItem.hero_image_src)" alt="" /></template>
       <template #status><span v-if="settingsItem" class="tv-live-pill" :class="{ offline: !settingsItem.connected, degraded: settingsItem.connection_degraded }"><i />{{ settingsItem.connected ? (settingsItem.connection_degraded ? 'Wi-Fi rescue' : 'Connected') : 'Offline' }}</span></template>
       <div v-if="settingsItem" class="tvoice-device-workspace">
         <div v-if="error" class="tv-notice error" role="alert">{{ error }}</div>
+        <ModelFields v-if="settingsArea === 'eq'" class="tvoice-workspace-fields" :sections="equalizerGroups" :values="settingsDrafts[id(settingsItem)] || {}" :disabled="Boolean(busy)" @change="updateActiveSettings" />
+        <template v-else-if="settingsArea === 'weather' && settingsDisplayProfile">
+          <ModelFields :sections="section(weatherTitle, Array.isArray(settingsDisplayProfile.fields) ? settingsDisplayProfile.fields : [])" :values="displayDrafts[id(settingsItem)] || {}" :disabled="Boolean(busy) || !displayReady" @change="updateActiveDisplay" />
+          <div v-if="!displayReady" class="tv-notice warning">{{ (payload.display_sensors as JsonRow | undefined)?.message || "No compatible display integrations or sensors are available yet." }}</div>
+        </template>
+        <template v-else>
         <div v-if="settingsSummaryRows.length" class="tvoice-settings-overview"><dl><div v-for="row in settingsSummaryRows" :key="String(row.label)"><dt>{{ row.label }}</dt><dd>{{ row.value || '—' }}</dd></div></dl></div>
-        <nav class="tset-subsection-nav tvoice-workspace-tabs" aria-label="Satellite settings sections"><button v-for="tab in satelliteWorkspaceTabs" :key="tab.id" type="button" :aria-current="settingsTab === tab.id ? 'page' : undefined" @click="settingsTab = tab.id">{{ tab.label }}</button></nav>
-
+        <nav class="tset-subsection-nav tvoice-workspace-tabs" aria-label="Satellite settings sections"><button v-for="tab in settingsTabs" :key="tab.id" type="button" :aria-current="settingsTab === tab.id ? 'page' : undefined" @click="settingsTab = tab.id">{{ tab.label }}</button></nav>
         <section v-if="settingsTab === 'room'" class="tm-form-card tvoice-room-controls">
-          <header><h2>Name, room and playback</h2><p>Save the name and room on this satellite, and choose its playback level.</p></header>
-          <label v-if="settingsItem.volume_control && Object.keys(settingsItem.volume_control).length" class="tvoice-volume"><span><strong>Volume</strong><output>{{ volumes[id(settingsItem)] ?? settingsItem.volume_control.value }}%</output></span><input v-model.number="volumes[id(settingsItem)]" type="range" :min="settingsItem.volume_control.min ?? 0" :max="settingsItem.volume_control.max ?? 100" :step="settingsItem.volume_control.step ?? 1" :disabled="Boolean(busy)" @input="dirty[`${id(settingsItem)}:volume`] = true" @change="saveVolume(settingsItem)" /><small>Volume applies immediately.</small></label>
-          <ModelFields v-if="Array.isArray(settingsItem.fields) && settingsItem.fields.length" :sections="section('Room settings', settingsItem.fields)" :values="drafts[id(settingsItem)] || {}" :disabled="Boolean(busy)" @change="(field, value) => update(drafts, dirty, settingsItem!, field, value)" />
+          <header><h2>Name &amp; room</h2></header>
+          <ModelFields v-if="identityFields.length" :sections="section('', identityFields)" :values="drafts[id(settingsItem)] || {}" :disabled="Boolean(busy)" @change="(field, value) => update(drafts, dirty, settingsItem!, field, value)" />
           <div v-if="settingsItem.identify_action" class="tvoice-workspace-identify"><div><h3>Identify this satellite</h3><p>Locate the device in your room.</p></div><button class="tv-button" type="button" :disabled="Boolean(busy) || !settingsItem.connected" @click="identify(settingsItem)">{{ settingsItem.identify_label || 'Identify' }}</button></div>
         </section>
+        <section v-if="settingsTab === 'room' && (replyFields.length || settingsItem.volume_control?.value != null)" class="tm-form-card tvoice-room-controls">
+          <header><h2>Playback</h2></header>
+          <ModelFields v-if="replyFields.length" :sections="section('', replyFields)" :values="drafts[id(settingsItem)] || {}" :disabled="Boolean(busy)" @change="(field, value) => update(drafts, dirty, settingsItem!, field, value)" />
+          <label v-if="settingsItem.volume_control?.value != null" class="tvoice-volume"><span><strong>Volume</strong><output>{{ volumes[id(settingsItem)] ?? settingsItem.volume_control.value }}%</output></span><input v-model.number="volumes[id(settingsItem)]" type="range" :min="settingsItem.volume_control.min ?? 0" :max="settingsItem.volume_control.max ?? 100" :step="settingsItem.volume_control.step ?? 1" :disabled="Boolean(busy)" @input="dirty[`${id(settingsItem)}:volume`] = true" @change="saveVolume(settingsItem)" /><small>Volume applies immediately.</small></label>
+        </section>
+        <template v-if="settingsTab === 'voice'">
+          <section v-if="wakeDetails.length" class="tm-form-card">
+            <h2>Current wake settings</h2>
+            <dl class="tm-detail-list"><template v-for="row in wakeDetails" :key="String(row.label)"><dt>{{ row.label }}</dt><dd>{{ row.value || '—' }}</dd></template></dl>
+          </section>
+          <section v-if="settingsVerifier" class="tm-form-card">
+            <h2>Wake verification</h2>
+            <div class="tvoice-two-column">
+              <WakeVerifierSelect v-for="kind in (['room', 'stt'] as const)" :key="kind" :device="settingsVerifier" :defaults="verifierControls" :kind="kind" :value="verifierDrafts[id(settingsItem)]?.[kind]" :disabled="Boolean(busy)" @change="updateVerifier(kind, $event)" />
+            </div>
+          </section>
+        </template>
 
         <ModelFields v-if="activeSettingsGroups.length" class="tvoice-workspace-fields" :sections="activeSettingsGroups" :values="settingsDrafts[id(settingsItem)] || {}" :disabled="Boolean(busy)" @change="updateActiveSettings" />
-        <p v-if="settingsTab === 'voice' && !activeSettingsGroups.length" class="tv-notice">This device has no additional voice or lighting controls.</p>
+        <div v-if="settingsTab === 'room' && equalizerGroups.length" class="tm-form-card tvoice-bar">
+          <div><h2>Speaker equalizer</h2><p>{{ equalizerGroups[0].description }}</p></div><button class="tv-button" type="button" @click="settingsArea = 'eq'">Adjust</button>
+        </div>
+        <p v-if="settingsTab === 'voice' && !activeSettingsGroups.length && !settingsVerifier && !wakeDetails.length" class="tv-notice">This device has no additional voice or lighting controls.</p>
 
         <div v-if="settingsTab === 'display'" class="tvoice-workspace-display">
           <section v-if="settingsItem.display_photos_supported" class="tvoice-settings-block tvoice-display-photos"><header><span class="tvoice-section-mark">PIC</span><div><h3>Home screen photos</h3><p>With no uploads, Tater rotates seven built-in landscapes using the Photo Rotation setting above. After you add a photo, this satellite rotates only your photos; a single photo stays fixed.</p></div></header><div v-if="displayPhotos(settingsItem).length" class="tvoice-display-photo-grid"><article v-for="photo in displayPhotos(settingsItem)" :key="String(photo.id)"><img :src="String(photo.url)" alt="Uploaded satellite background" /><button type="button" :disabled="Boolean(busy)" aria-label="Remove display photo" @click="removeDisplayPhoto(settingsItem, photo)">Remove</button></article></div><div v-else class="tvoice-display-photo-default"><strong>Seven Tater scenery photos are active</strong><span>Mountains, forest, ocean, desert, meadow, waterfall, and night sky follow this satellite's rotation schedule.</span></div><label class="tv-button tvoice-display-photo-upload" :class="{ disabled: Boolean(busy) || displayPhotos(settingsItem).length >= Number(settingsItem.display_photo_limit || 12) }"><input type="file" multiple accept="image/jpeg,image/png,image/webp" :disabled="Boolean(busy) || displayPhotos(settingsItem).length >= Number(settingsItem.display_photo_limit || 12)" @change="uploadDisplayPhotos" />{{ busy === `${id(settingsItem)}:photo-upload` ? "Uploading…" : "Add photos" }}</label><small>{{ displayPhotos(settingsItem).length }} / {{ settingsItem.display_photo_limit || 12 }} custom photos</small></section>
-          <section v-if="settingsDisplayProfile"><header><span class="tvoice-section-mark">DSP</span><div><h3>Weather &amp; climate</h3><p>{{ settingsDisplayProfile.detail || "Choose this satellite's thermostat, weather readings, and room-temperature sensors." }}</p></div></header><ModelFields :sections="section('Display settings', Array.isArray(settingsDisplayProfile.fields) ? settingsDisplayProfile.fields : [])" :values="displayDrafts[id(settingsItem)] || {}" :disabled="Boolean(busy) || !displayReady" @change="updateActiveDisplay" /><div v-if="!displayReady" class="tv-notice warning">{{ (payload.display_sensors as JsonRow | undefined)?.message || "No compatible display integrations or sensors are available yet." }}</div></section>
+          <section v-if="settingsDisplayProfile" class="tvoice-bar"><div><h3>{{ weatherTitle }}</h3><p>{{ settingsDisplayProfile.detail || "Choose the sensors shown on this satellite." }}</p></div><button class="tv-button" type="button" @click="settingsArea = 'weather'">Configure</button></section>
           <p v-if="!activeSettingsGroups.length && !settingsItem.display_photos_supported && !settingsDisplayProfile" class="tv-notice">Display controls are not available for this satellite.</p>
         </div>
 
         <div v-if="settingsTab === 'info'" class="tvoice-workspace-info">
-          <section class="tm-form-card"><header><h2>Device information</h2><p>Live identity, connection, diagnostics, and firmware details.</p></header>
+          <section class="tm-form-card"><header><h2>Device information</h2><p>{{ settingsItem.connected ? settingsItem.connection_note : "Offline. The diagnostics below reflect the last report received from this satellite." }}</p></header>
             <dl v-if="Array.isArray(settingsItem.summary_rows)" class="tm-detail-list"><template v-for="row in settingsItem.summary_rows" :key="String(row.label)"><dt>{{ row.label }}</dt><dd>{{ row.value || '—' }}</dd></template></dl>
             <section v-for="detail in settingsItem.detail_sections || []" :key="String(detail.title)" class="tvoice-device-overview"><header><span>{{ detail.title }}</span></header><dl><div v-for="row in detail.rows || []" :key="String(row.label)"><dt>{{ row.label }}</dt><dd>{{ row.value || '—' }}</dd></div></dl></section>
-            <div class="tvoice-info-sections"><section v-for="info in infoSections(settingsItem)" :key="String(info.title)"><h3>{{ info.title }}</h3><dl><div v-for="row in info.rows || []" :key="String(row.label)"><dt>{{ row.label }}</dt><dd>{{ row.value || '—' }}</dd></div></dl></section></div>
+            <div class="tvoice-info-sections">
+              <section v-for="info in deviceInfo.filter(section => section !== savedCrash)" :key="String(info.title)">
+                <h3>{{ info.title }}</h3>
+                <dl><div v-for="row in info.rows || []" :key="String(row.label)"><dt>{{ row.label }}</dt><dd>{{ row.value || '—' }}</dd></div></dl>
+              </section>
+            </div>
           </section>
+          <details v-if="savedCrash" class="tm-form-card tvoice-saved-crash">
+            <summary>Saved crash report</summary>
+            <p>The satellite keeps this report in flash. It can remain after later successful restarts.</p>
+            <dl class="tm-detail-list"><template v-for="row in savedCrash.rows" :key="String(row.label)"><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></template></dl>
+          </details>
           <div v-if="Array.isArray(settingsItem.sensor_rows) && settingsItem.sensor_rows.length" class="tvoice-sensors"><h3>{{ settingsItem.sensor_title || 'Live entities' }}</h3><div class="tm-metrics"><article v-for="sensor in settingsItem.sensor_rows" :key="String(sensor.key)"><span>{{ sensor.label }}</span><strong>{{ sensor.value || '—' }}</strong></article></div></div>
           <div class="tm-inline-actions tvoice-item-actions">
             <button v-if="hasSafeRunAction(settingsItem)" class="tv-button" type="button" :disabled="Boolean(busy)" @click="run(settingsItem)">{{ busy === `${id(settingsItem)}:run` ? 'Working…' : settingsItem.run_label || 'Run' }}</button>
             <button v-if="settingsItem.remove_action" class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="remove(settingsItem)">{{ settingsItem.remove_label || 'Forget' }}</button>
           </div>
         </div>
+        </template>
       </div>
       <template #footer><span class="tvoice-settings-sync" :class="{ dirty: activeDeviceDirty }"><i />{{ activeDeviceDirty ? 'Unsaved changes' : 'Satellite settings are synchronized' }}</span><button class="tv-button primary" type="button" :disabled="Boolean(busy) || !activeDeviceDirty" @click="settingsItem && saveDeviceSettings(settingsItem)">{{ busy ? 'Saving…' : 'Save device settings' }}</button></template>
     </FocusedWorkspace>

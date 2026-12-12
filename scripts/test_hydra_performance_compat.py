@@ -2813,7 +2813,7 @@ class PromptCacheLayoutTests(unittest.TestCase):
             "payload.route_lock",
             "pending_interaction",
             "action_offer",
-            "payload.available_tool_ids",
+            "available_tool_ids in the execution catalog",
             "websearch",
             "download_file",
             "send_message",
@@ -2848,7 +2848,6 @@ class PromptCacheLayoutTests(unittest.TestCase):
                 capability_catalog="websearch: research the web",
                 available_tool_ids={"websearch"},
                 platform_preamble="",
-                max_tokens=320,
             )
         )
 
@@ -2917,7 +2916,6 @@ class PromptCacheLayoutTests(unittest.TestCase):
                 capability_catalog="play_music: play requested music",
                 available_tool_ids={"play_music"},
                 platform_preamble="",
-                max_tokens=320,
             )
         )
 
@@ -2981,7 +2979,6 @@ class PromptCacheLayoutTests(unittest.TestCase):
                 capability_catalog="play_music: play requested music",
                 available_tool_ids={"play_music"},
                 platform_preamble="",
-                max_tokens=320,
             )
         )
 
@@ -3588,6 +3585,7 @@ class SpudLinkStreamingTests(unittest.IsolatedAsyncioTestCase):
                 platform_preamble="Little Spud test.",
                 context_extra={},
                 little_spud_identity={"scope": "little-spud:test"},
+                spud_owner="test-pairing",
             )
             return [event async for event in stream]
 
@@ -3618,6 +3616,46 @@ class SpudLinkStreamingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ChatRuntimeReuseTests(unittest.TestCase):
+    def test_terminal_progress_updates_job_without_saving_chat_messages(self):
+        import tateros_app
+
+        manager = tateros_app.ChatJobManager()
+
+        async def fake_process_message(**kwargs):
+            callback = kwargs["wait_callback"]
+            callback("run_terminal_task", None, "Initial model wait", {})
+            callback("run_terminal_task", None, "Checking disk usage.", {"phase": "spudex_action"})
+            callback("run_terminal_task", None, "Checking disk usage.", {"phase": "spudex_action"})
+            callback("run_terminal_task", None, "Late initial notice", {})
+            callback("run_terminal_task", None, "SSH authentication failed.", {"phase": "spudex_step_result"})
+            return {"responses": ["Please check the SSH credentials."]}
+
+        try:
+            with (
+                mock.patch.object(tateros_app, "_process_message", side_effect=fake_process_message),
+                mock.patch.object(tateros_app, "_save_chat_message") as save_message,
+            ):
+                job_id = manager.create_job(user_name="User", message="Check disk usage.", session_id="session")["job_id"]
+                manager.jobs[job_id]["future"].result(timeout=3)
+                save_message.assert_called_once()
+                self.assertEqual(save_message.call_args.args[2], "Please check the SSH credentials.")
+
+            event_queue = manager.get_event_queue(job_id)
+            events = []
+            while not event_queue.empty():
+                events.append(event_queue.get_nowait())
+            progress = [event["progress"] for event in events if event["type"] == "terminal_progress"]
+            self.assertEqual(progress, [
+                {"text": "Starting Terminal.", "revision": 1},
+                {"text": "Checking disk usage.", "revision": 2},
+                {"text": "SSH authentication failed.", "revision": 3},
+            ])
+            self.assertNotIn("waiting", [event["type"] for event in events])
+            self.assertEqual(manager.get_snapshot(job_id)["terminal_progress"], progress[-1])
+            self.assertEqual(events[-1]["type"], "done")
+        finally:
+            manager.shutdown(timeout=2)
+
     def test_chat_jobs_share_one_async_runtime_and_emit_stream_chunks(self):
         import tateros_app
 

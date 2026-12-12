@@ -4,13 +4,13 @@ import type { InjectionKey, Ref, ShallowRef } from "vue";
 export interface SettingsWorkspaceHost {
   target: ShallowRef<HTMLElement | null>;
   active: Ref<string>;
-  close: ShallowRef<(() => void) | null>;
+  close: ShallowRef<((navigation?: boolean) => void) | null>;
 }
 
 export const settingsWorkspaceKey: InjectionKey<SettingsWorkspaceHost> = Symbol("settings-workspace");
 
 export function provideSettingsWorkspace(): SettingsWorkspaceHost {
-  const workspace = { target: shallowRef<HTMLElement | null>(null), active: ref(""), close: shallowRef<(() => void) | null>(null) };
+  const workspace = { target: shallowRef<HTMLElement | null>(null), active: ref(""), close: shallowRef<SettingsWorkspaceHost["close"]["value"]>(null) };
   provide(settingsWorkspaceKey, workspace);
   return workspace;
 }

@@ -22,6 +22,7 @@ const dirty = ref(false);
 const notice = ref("");
 const error = ref("");
 const metrics = ref<JsonRow | null>(null);
+const selectedLedgerRow = ref<JsonRow | null>(null);
 const data = ref<JsonRow | null>(null);
 const metricsLoading = ref(false);
 const dataLoading = ref(false);
@@ -43,7 +44,7 @@ const filters = reactive({
   tool: "all",
   toolsOnly: false,
 });
-const dataPlatform = ref("webui");
+const dataPlatform = ref<string | null>(null);
 
 const metricNames = computed<string[]>(() => Array.isArray(metrics.value?.metric_names) ? metrics.value?.metric_names : []);
 const toolOptions = computed<string[]>(() => {
@@ -177,9 +178,6 @@ async function loadData() {
   error.value = "";
   try {
     data.value = await getJson<JsonRow>(props.dataEndpoint);
-    if (!platformOptions.value.includes(dataPlatform.value) && platformOptions.value.length) {
-      dataPlatform.value = platformOptions.value[0];
-    }
   } catch (loadError) {
     error.value = loadError instanceof Error ? loadError.message : "Hydra data could not be loaded.";
   } finally {
@@ -208,6 +206,8 @@ async function clearData(mode: "all" | "metrics" | "ledger", platform: string) {
 
 function selectTab(tab: "settings" | "metrics" | "data") {
   activeTab.value = tab;
+  selectedLedgerRow.value = null;
+  dataPlatform.value = null;
   if (tab === "metrics" && !metrics.value) void loadMetrics();
   if (tab === "data" && !data.value) void loadData();
 }
@@ -232,10 +232,10 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
       {{ error || notice }}
     </div>
 
-    <nav class="tv-tabs thydra-tabs" aria-label="Hydra settings sections">
-      <button type="button" :class="{ active: activeTab === 'settings' }" @click="selectTab('settings')">Behavior</button>
-      <button type="button" :class="{ active: activeTab === 'metrics' }" @click="selectTab('metrics')">Metrics</button>
-      <button type="button" :class="{ active: activeTab === 'data' }" @click="selectTab('data')">Stored data</button>
+    <nav v-if="!selectedLedgerRow && !dataPlatform" class="tset-subsection-nav thydra-tabs" aria-label="Hydra settings sections">
+      <button type="button" :aria-current="activeTab === 'settings' ? 'page' : undefined" @click="selectTab('settings')">Behavior</button>
+      <button type="button" :aria-current="activeTab === 'metrics' ? 'page' : undefined" @click="selectTab('metrics')">Metrics</button>
+      <button type="button" :aria-current="activeTab === 'data' ? 'page' : undefined" @click="selectTab('data')">Stored data</button>
     </nav>
 
     <template v-if="activeTab === 'settings'">
@@ -275,11 +275,26 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
       </div>
 
       <footer class="tset-save-bar">
-        <div><strong>{{ dirty ? "Unsaved changes" : "Hydra behavior is synchronized" }}</strong><span>Model routing remains under the Models tab.</span></div>
+        <div><strong>{{ dirty ? "Unsaved changes" : "Hydra behavior is synchronized" }}</strong><span>Manage model routing in Chat models.</span></div>
         <button class="tv-button primary" type="button" :disabled="saving || !dirty" @click="save">{{ saving ? "Saving…" : "Save Hydra behavior" }}</button>
       </footer>
     </template>
 
+    <section v-else-if="selectedLedgerRow" class="tm-stack">
+      <button class="tv-button tm-detail-back" type="button" @click="selectedLedgerRow = null">← Back to Metrics</button>
+      <article v-for="row in [selectedLedgerRow]" :key="String(row.time)" class="tv-panel tset-form-card thydra-ledger thydra-ledger-detail">
+        <header><div><h2>{{ row.planned_tool || "Conversation turn" }}</h2><p>{{ platformLabel(row.platform) }} · {{ row.outcome || "Unknown outcome" }} · {{ row.time || "Recent turn" }}</p></div></header>
+              <dl><dt>Scope</dt><dd>{{ row.scope || "—" }}</dd><dt>Branch</dt><dd>{{ row.turn_branch || "—" }}</dd><dt>Planner</dt><dd>{{ row.planner_kind || "—" }}</dd><dt>Validation</dt><dd>{{ row.validation_status || "—" }} {{ row.validation_reason || "" }}</dd><dt>Result</dt><dd>{{ row.tool_result_summary || row.outcome_reason || "—" }}</dd></dl>
+              <section v-if="rows(row.reasoning_traces).length" class="thydra-reasoning">
+                <h3>Reasoning traces</h3>
+                <details v-for="(trace, traceIndex) in rows(row.reasoning_traces)" :key="`${trace.role || 'reasoning'}-${traceIndex}`">
+                  <summary><strong>{{ trace.label || metricLabel(trace.role || "reasoning") }}</strong><span>{{ trace.summary || "Thinking trace" }}</span></summary>
+                  <pre>{{ trace.content || "" }}</pre>
+                </details>
+              </section>
+              <details><summary>Raw ledger entry</summary><pre>{{ JSON.stringify(row.raw || row, null, 2) }}</pre></details>
+      </article>
+    </section>
     <template v-else-if="activeTab === 'metrics'">
       <section class="tv-panel tset-form-card">
         <header class="thydra-panel-head">
@@ -319,19 +334,12 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
 
         <section class="tv-panel tset-form-card">
           <header><span class="tv-eyebrow">Recent activity</span><h2>Ledger</h2></header>
-          <div v-if="ledgerRows.length" class="thydra-ledger">
-            <details v-for="(row, index) in ledgerRows" :key="`${row.time}-${index}`">
-              <summary><span>{{ row.time || "Recent turn" }}</span><strong>{{ row.outcome || "unknown" }}</strong><span>{{ row.platform || "" }}</span><span>{{ row.planned_tool || "No tool" }}</span><span>{{ row.total_ms || 0 }} ms</span></summary>
-              <dl><dt>Scope</dt><dd>{{ row.scope || "—" }}</dd><dt>Branch</dt><dd>{{ row.turn_branch || "—" }}</dd><dt>Planner</dt><dd>{{ row.planner_kind || "—" }}</dd><dt>Validation</dt><dd>{{ row.validation_status || "—" }} {{ row.validation_reason || "" }}</dd><dt>Result</dt><dd>{{ row.tool_result_summary || row.outcome_reason || "—" }}</dd></dl>
-              <section v-if="rows(row.reasoning_traces).length" class="thydra-reasoning">
-                <h3>Reasoning traces</h3>
-                <details v-for="(trace, traceIndex) in rows(row.reasoning_traces)" :key="`${trace.role || 'reasoning'}-${traceIndex}`">
-                  <summary><strong>{{ trace.label || metricLabel(trace.role || "reasoning") }}</strong><span>{{ trace.summary || "Thinking trace" }}</span></summary>
-                  <pre>{{ trace.content || "" }}</pre>
-                </details>
-              </section>
-              <pre>{{ JSON.stringify(row.raw || row, null, 2) }}</pre>
-            </details>
+          <div v-if="ledgerRows.length" class="tm-workspace-list">
+            <div v-for="(row, index) in ledgerRows" :key="`${row.time}-${index}`" class="tm-workspace-row">
+              <div><strong>{{ row.planned_tool || "Conversation turn" }}</strong><small>{{ platformLabel(row.platform) }} · {{ row.time || "Recent turn" }} · {{ row.total_ms || 0 }} ms</small></div>
+              <span>{{ row.outcome || "Unknown outcome" }}</span>
+              <button class="tv-button" type="button" @click="selectedLedgerRow = row">Inspect</button>
+            </div>
           </div>
           <p v-else class="tv-empty">No ledger rows match these filters.</p>
         </section>
@@ -345,6 +353,18 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
         </div>
       </div>
     </template>
+
+    <section v-else-if="dataPlatform" class="tm-stack">
+      <button class="tv-button tm-detail-back" type="button" :disabled="clearing" @click="dataPlatform = null">← Back to Stored data</button>
+      <article class="tv-panel tset-form-card tset-danger-card">
+        <header><div><h2>{{ dataPlatform === "all" ? "All portals" : platformLabel(dataPlatform) }}</h2><p>Choose which stored Hydra data to clear.</p></div></header>
+        <div class="thydra-clear-actions">
+          <button class="tv-button danger" type="button" :disabled="clearing" @click="clearData('metrics', dataPlatform)">Reset metrics</button>
+          <button class="tv-button danger" type="button" :disabled="clearing" @click="clearData('ledger', dataPlatform)">Clear ledger</button>
+          <button class="tv-button danger" type="button" :disabled="clearing" @click="clearData('all', dataPlatform)">{{ dataPlatform === "all" ? "Clear everything" : "Clear portal data" }}</button>
+        </div>
+      </article>
+    </section>
 
     <template v-else>
       <section class="tv-panel tset-form-card">
@@ -366,10 +386,15 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
           <div class="thydra-table-wrap"><table><thead><tr><th>Portal</th><th>Turns</th><th>Tools</th><th>Repairs</th><th>Validation failures</th><th>Tool failures</th><th>Ledger entries</th></tr></thead><tbody><tr v-for="row in rows(data.platform_rows)" :key="row.platform"><td>{{ row.platform_label || platformLabel(row.platform) }}</td><td>{{ row.total_turns || 0 }}</td><td>{{ row.total_tools_called || 0 }}</td><td>{{ row.total_repairs || 0 }}</td><td>{{ row.validation_failures || 0 }}</td><td>{{ row.tool_failures || 0 }}</td><td>{{ row.ledger_entries || 0 }}</td></tr></tbody></table></div>
         </section>
 
-        <section class="tv-panel tset-form-card tset-danger-card thydra-clear-card">
-          <header><span class="tv-eyebrow">Destructive maintenance</span><h2>Clear Hydra data</h2><p>Choose a portal and remove its counters, ledger, or both.</p></header>
-          <label>Portal<select v-model="dataPlatform"><option v-for="platform in platformOptions" :key="platform" :value="platform">{{ platformLabel(platform) }}</option></select></label>
-          <div class="thydra-clear-actions"><button class="tv-button danger" type="button" :disabled="clearing" @click="clearData('metrics', dataPlatform)">Reset metrics</button><button class="tv-button danger" type="button" :disabled="clearing" @click="clearData('ledger', dataPlatform)">Clear ledger</button><button class="tv-button danger" type="button" :disabled="clearing" @click="clearData('all', dataPlatform)">Clear portal data</button><button class="tv-button danger" type="button" :disabled="clearing" @click="clearData('all', 'all')">Clear everything</button></div>
+        <section class="tv-panel tset-form-card">
+          <header><h2>Manage stored data</h2></header>
+          <div class="tm-workspace-list">
+            <div v-for="platform in platformOptions" :key="platform" class="tm-workspace-row">
+              <div><strong>{{ platformLabel(platform) }}</strong></div>
+              <button class="tv-button" type="button" @click="dataPlatform = platform">Manage</button>
+            </div>
+          </div>
+          <div><button class="tv-button" type="button" @click="dataPlatform = 'all'">Manage all portals</button></div>
         </section>
       </div>
     </template>

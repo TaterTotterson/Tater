@@ -15,9 +15,9 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import aiohttp
 
-from integration_registry import refresh_integration_device_registry_cache as _refresh_integration_device_registry_cache
-from helpers import redis_client as shared_redis_client
-from runtime_executors import run_background
+from tater.extensions.integrations import refresh_integration_device_registry_cache as _refresh_integration_device_registry_cache
+from tater.llm.runtime import redis_client as shared_redis_client
+from tater.runtime.executors import run_background
 from tateros import integration_store as integration_store_module
 
 logger = logging.getLogger("integration_runtime")

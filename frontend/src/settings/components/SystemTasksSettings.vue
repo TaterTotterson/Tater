@@ -38,8 +38,6 @@ const readyCount = computed(() => allTasks.value.filter((task) => (
 )).length);
 const healthyCount = computed(() => Math.max(0, totalCount.value - Math.min(totalCount.value, errorCount.value)));
 const healthPercent = computed(() => totalCount.value ? Math.round((healthyCount.value / totalCount.value) * 100) : 0);
-const healthStyle = computed(() => ({ "--system-health-angle": `${healthPercent.value * 3.6}deg` }));
-const overallTone = computed(() => errorCount.value ? "attention" : runningCount.value ? "running" : "ready");
 const overallLabel = computed(() => {
   if (errorCount.value) return "Needs attention";
   if (runningCount.value) return "Work in progress";
@@ -145,53 +143,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="tset-resource tsystem-tasks">
+  <section class="tpa-section tsys-settings">
+    <header class="tpa-heading">
+      <div><h2>Background tasks</h2><p>Scheduled maintenance and work registered by installed Cores.</p></div>
+      <span class="tpa-status" :class="error ? 'pending' : loaded ? 'good' : ''" role="status">{{ liveStateLabel }}</span>
+    </header>
     <div v-if="error" class="tv-notice error" aria-live="polite">{{ error }}</div>
 
-    <section class="tv-panel tset-form-card">
-      <header class="tsystem-head">
-        <div>
-          <span class="tv-eyebrow">Background work</span>
-          <h2>System tasks</h2>
-          <p>Live status for snapshots, maintenance jobs, and tasks provided by installed Cores.</p>
-        </div>
-        <div class="tsystem-live" :class="{ issue: Boolean(error) }" role="status" aria-live="polite">
-          <span class="tsystem-live-state"><i />{{ liveStateLabel }}</span>
-          <small>{{ loaded ? `Updated ${lastUpdatedLabel}` : "Loading process status…" }}</small>
-        </div>
-      </header>
-
-      <div class="system-task-overview" :class="`tone-${overallTone}`" aria-live="polite">
-        <div class="system-task-health">
-          <div class="system-task-health-ring" :style="healthStyle">
-            <span>{{ healthPercent }}%</span>
-            <small>healthy</small>
-          </div>
-          <div>
-            <span>Overall process health</span>
-            <strong>{{ overallLabel }}</strong>
-            <small>{{ tasks.length }} Tater · {{ coreTasks.length }} Core<span v-if="disabledCount"> · {{ disabledCount }} disabled</span></small>
-          </div>
-        </div>
-        <div class="system-task-summary">
-          <div><span>Processes</span><strong>{{ totalCount }}</strong></div>
-          <div><span>Running</span><strong>{{ runningCount }}</strong></div>
-          <div><span>Ready</span><strong>{{ readyCount }}</strong></div>
-          <div :class="{ alert: errorCount }"><span>Issues</span><strong>{{ errorCount }}</strong></div>
-        </div>
-      </div>
-    </section>
-
-    <div v-if="loaded" class="system-task-sections">
-      <section class="system-task-section">
-        <header class="system-task-section-head">
-          <div><span>Tater</span><h2>Scheduled tasks</h2></div>
-          <strong>{{ tasks.length }} process{{ tasks.length === 1 ? "" : "es" }}</strong>
-        </header>
-        <div v-if="tasks.length" class="system-task-grid">
-          <div class="system-task-list-head" aria-hidden="true">
-            <span>Process</span><span>Schedule</span><span>Last activity</span><span>Next / trigger</span><span>Status</span>
-          </div>
+    <div v-if="loaded" class="tpa-section">
+      <section class="tpa-section">
+        <header class="tpa-heading"><h2>Tater tasks</h2></header>
+        <div v-if="tasks.length" class="tpa-list">
           <SystemTaskCard
             v-for="task in tasks"
             :key="task.id"
@@ -203,38 +165,42 @@ onBeforeUnmount(() => {
         <p v-else class="tv-empty">No Tater system tasks are registered.</p>
       </section>
 
-      <section class="system-task-section">
-        <header class="system-task-section-head">
-          <div><span>Installed Cores</span><h2>Core tasks</h2></div>
-          <strong>{{ coreTasks.length }} process{{ coreTasks.length === 1 ? "" : "es" }}</strong>
-        </header>
-        <div class="system-task-core-groups">
-          <section v-for="group in coreGroups" :key="group.core_key" class="system-task-core-group">
-            <header class="system-task-group-head">
-              <div><span>Core tasks</span><h3>{{ group.label || group.core_key || "Core" }}</h3></div>
-              <span class="system-task-core-state" :class="group.running ? 'running' : 'stopped'"><i />{{ group.running ? "Core running" : "Core stopped" }}</span>
-            </header>
-            <div v-if="Array.isArray(group.tasks) && group.tasks.length" class="system-task-grid">
-              <div class="system-task-list-head" aria-hidden="true">
-                <span>Process</span><span>Schedule</span><span>Last activity</span><span>Next / trigger</span><span>Status</span>
-              </div>
-              <SystemTaskCard
-                v-for="task in group.tasks"
-                :key="task.id"
-                :task="task"
-                :core-key="String(group.core_key || '')"
-                :busy="isBusy(task.id, String(group.core_key || ''))"
-                @run="runTask"
-              />
-            </div>
-            <p v-else class="tv-empty">This Core does not expose background tasks.</p>
-          </section>
-          <p v-if="!coreGroups.length" class="tv-empty">No installed Cores expose background tasks yet.</p>
-          <div v-for="row in coreErrors" :key="`${row.core_key}-${row.error}`" class="tv-notice error">
-            {{ row.core_key || "Core" }}: {{ row.error || "Task status unavailable." }}
+      <section class="tpa-section">
+        <header class="tpa-heading"><h2>Core tasks</h2></header>
+        <section v-for="group in coreGroups" :key="group.core_key" class="tpa-section">
+          <p class="tpa-muted">{{ group.label || group.core_key || "Core" }} · {{ group.running ? "Core running" : "Core stopped" }}</p>
+          <div v-if="Array.isArray(group.tasks) && group.tasks.length" class="tpa-list">
+            <SystemTaskCard
+              v-for="task in group.tasks"
+              :key="task.id"
+              :task="task"
+              :core-key="String(group.core_key || '')"
+              :busy="isBusy(task.id, String(group.core_key || ''))"
+              @run="runTask"
+            />
           </div>
+          <p v-else class="tv-empty">This Core does not expose background tasks.</p>
+        </section>
+        <p v-if="!coreGroups.length" class="tv-empty">No installed Cores expose background tasks yet.</p>
+        <div v-for="row in coreErrors" :key="`${row.core_key}-${row.error}`" class="tv-notice error">
+          {{ row.core_key || "Core" }} · {{ row.error || "Task status unavailable." }}
         </div>
       </section>
+
+      <details class="tpa-box tsys-disclosure">
+        <summary>Overall process health <span class="tpa-status" :class="errorCount ? 'pending' : totalCount ? 'good' : ''">{{ overallLabel }}</span></summary>
+        <div class="tpa-section">
+          <p class="tpa-muted">Updated {{ lastUpdatedLabel }}</p>
+          <dl class="tpa-facts">
+            <div><dt>Processes</dt><dd>{{ totalCount }} total · {{ tasks.length }} Tater · {{ coreTasks.length }} Core</dd></div>
+            <div><dt>Healthy</dt><dd>{{ healthPercent }}%</dd></div>
+            <div><dt>Running</dt><dd>{{ runningCount }}</dd></div>
+            <div><dt>Ready</dt><dd>{{ readyCount }}</dd></div>
+            <div><dt>Issues</dt><dd>{{ errorCount }}</dd></div>
+            <div><dt>Disabled</dt><dd>{{ disabledCount }}</dd></div>
+          </dl>
+        </div>
+      </details>
     </div>
   </section>
 </template>

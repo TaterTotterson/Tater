@@ -18,7 +18,6 @@ DEFAULT_SPUDEX_SETTINGS: Dict[str, Any] = {
     "allow_containers": False,
     "allow_host_package_managers": False,
     "allow_inline_eval": False,
-    "max_task_steps": 6,
     "command_timeout_sec": 45,
     "max_output_bytes": 262144,
     "max_concurrent_processes": 4,
@@ -32,6 +31,7 @@ DEFAULT_SPUDEX_SETTINGS: Dict[str, Any] = {
     "llm_provider": "",
     "llm_host": "",
     "llm_model": "",
+    "context_window_tokens": 0,
 }
 
 _BOOL_KEYS = {
@@ -52,7 +52,7 @@ _BOOL_KEYS = {
 }
 
 _INT_LIMITS = {
-    "max_task_steps": (1, 50),
+    "context_window_tokens": (0, 2097152),
     "command_timeout_sec": (5, 3600),
     "max_output_bytes": (16384, 8388608),
     "max_concurrent_processes": (1, 16),

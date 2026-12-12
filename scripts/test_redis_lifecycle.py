@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import integration_registry
-import redis_runtime
+from tater.extensions import integrations as integration_registry
+from tater.runtime import redis as redis_runtime
 
 
 class _FakeRedis:

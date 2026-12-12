@@ -10,8 +10,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import airplay_bridge
-import announcement_targets
+from tater.audio import airplay as airplay_bridge
+from tater.audio import announcements as announcement_targets
 
 
 class AirPlayBridgeTests(unittest.TestCase):

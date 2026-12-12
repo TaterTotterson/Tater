@@ -2,7 +2,7 @@ import os
 import requests
 from typing import Any, Dict, Iterable, List, Optional
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 
 def _text(value: Any) -> str:

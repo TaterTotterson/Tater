@@ -69,7 +69,7 @@ def _native_ducking_payload(raw: Any = None) -> Dict[str, int]:
     vp = _vp()
     source = raw if isinstance(raw, dict) else {}
     try:
-        from speech_settings import get_speech_settings
+        from tater.audio.settings import get_speech_settings
 
         settings = get_speech_settings()
     except Exception:
@@ -656,7 +656,7 @@ async def native_satellite_play(payload: Dict[str, Any]) -> Dict[str, Any]:
             ha_config = vp.load_homeassistant_config(required=False)
         except Exception:
             ha_config = {"base": "", "token": ""}
-        from speech_tts import play_announcement_audio_targets
+        from tater.audio.speech import play_announcement_audio_targets
 
         result = await play_announcement_audio_targets(
             text=announce_text or "Playing audio.",

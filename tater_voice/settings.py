@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import contextlib
+import os
 from typing import Any, Dict, List
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 from . import ui_helpers as esphome_ui_helpers
 
 
@@ -26,9 +27,33 @@ VOICE_MODEL_SETTING_GROUPS = [
     ),
 ]
 
+VOICE_LISTENING_TIMING_GROUPS = [
+    (
+        "When Tater listens",
+        [
+            "VOICE_VAD_NO_SPEECH_TIMEOUT_S",
+            "VOICE_VAD_SILENCE_SECONDS",
+            "VOICE_VAD_TIMEOUT_SECONDS",
+        ],
+    ),
+    (
+        "Follow-up listening",
+        [
+            "VOICE_CONTINUED_CHAT_REOPEN_NO_SPEECH_TIMEOUT_S",
+            "VOICE_CONTINUED_CHAT_REOPEN_SILENCE_SECONDS",
+            "VOICE_CONTINUED_CHAT_REOPEN_TIMEOUT_SECONDS",
+        ],
+    ),
+]
+
 VOICE_MODEL_SETTING_KEYS = {
     key
-    for _label, keys in VOICE_MODEL_SETTING_GROUPS
+    for _label, keys in (*VOICE_MODEL_SETTING_GROUPS, *VOICE_LISTENING_TIMING_GROUPS)
+    for key in keys
+}
+VOICE_LISTENING_TIMING_KEYS = {
+    key
+    for _label, keys in VOICE_LISTENING_TIMING_GROUPS
     for key in keys
 }
 
@@ -56,9 +81,6 @@ VOICE_STANDALONE_SETTING_KEYS = {
     "VOICE_CONTINUED_CHAT_ENABLED",
 }
 VOICE_INTERNAL_TUNING_KEYS = {
-    "VOICE_VAD_SILENCE_SECONDS",
-    "VOICE_VAD_TIMEOUT_SECONDS",
-    "VOICE_VAD_NO_SPEECH_TIMEOUT_S",
     "VOICE_SILERO_THRESHOLD",
     "VOICE_SILERO_NEG_THRESHOLD",
     "VOICE_SILERO_MIN_SPEECH_FRAMES",
@@ -71,9 +93,6 @@ VOICE_INTERNAL_TUNING_KEYS = {
     "VOICE_CONTINUED_CHAT_REOPEN_STARTUP_GATE_S",
     "VOICE_CONTINUED_CHAT_REOPEN_VAD_STARTUP_IGNORE_S",
     "VOICE_CONTINUED_CHAT_REOPEN_PREROLL_S",
-    "VOICE_CONTINUED_CHAT_REOPEN_SILENCE_SECONDS",
-    "VOICE_CONTINUED_CHAT_REOPEN_TIMEOUT_SECONDS",
-    "VOICE_CONTINUED_CHAT_REOPEN_NO_SPEECH_TIMEOUT_S",
     "VOICE_CONTINUED_CHAT_REOPEN_MIN_SILENCE_FRAMES",
     "VOICE_CONTINUED_CHAT_REOPEN_MIN_SILENCE_SHORT_S",
     "VOICE_CONTINUED_CHAT_REOPEN_MIN_SILENCE_LONG_S",
@@ -612,7 +631,8 @@ def settings_fields() -> List[Dict[str, Any]]:
         row = dict(spec)
         row["key"] = key
         field_type = vp._lower(row.get("type") or "text")
-        raw_value = stored.get(key, row.get("default"))
+        fallback = os.getenv(key) if key in VOICE_LISTENING_TIMING_KEYS else None
+        raw_value = stored.get(key, fallback if fallback is not None else row.get("default"))
 
         if field_type in {"select", "multiselect"}:
             row["options"] = list(spec.get("options") or [])
@@ -709,7 +729,7 @@ def settings_sections() -> List[Dict[str, Any]]:
 
 
 def model_settings_sections() -> List[Dict[str, Any]]:
-    return _sections_for_groups(VOICE_MODEL_SETTING_GROUPS, include_remaining=False)
+    return _sections_for_groups([*VOICE_MODEL_SETTING_GROUPS, *VOICE_LISTENING_TIMING_GROUPS], include_remaining=False)
 
 
 def wake_verifier_mode() -> str:
@@ -775,6 +795,8 @@ def save_settings_values(values: Dict[str, Any]) -> Dict[str, Any]:
             normalized = "true" if vp._as_bool(raw_value, False) else "false"
         elif field_type == "number":
             coerced = _voice_ui_field_value(spec, raw_value)
+            if key in VOICE_LISTENING_TIMING_KEYS and coerced == _voice_ui_field_value(spec, current.get(key, os.getenv(key))):
+                continue
             if isinstance(coerced, float) and coerced.is_integer():
                 normalized = str(int(coerced))
             else:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from announcement_targets import build_announcement_target_options, normalize_announcement_targets
+from tater.audio.announcements import build_announcement_target_options, normalize_announcement_targets
 from tateros import integration_store as integration_store_module
 
 REPLY_PLAYBACK_DEVICE = "device"

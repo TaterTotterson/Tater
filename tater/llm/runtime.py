@@ -1,6 +1,6 @@
 from tater._compat import expose_legacy as _expose_legacy
 _expose_legacy(__name__)
-from tater_paths import APP_ROOT
+from tater.runtime.paths import APP_ROOT
 from tater.llm.model_inventory import cached_gguf_files, speculative_family
 
 import os
@@ -43,7 +43,7 @@ try:
     import httpx
 except Exception:  # pragma: no cover - optional dependency guard
     httpx = None
-from redis_runtime import (
+from tater.runtime.redis import (
     decrypt_current_redis_snapshot,
     encrypt_current_redis_snapshot,
     ensure_redis_encryption_key,
@@ -58,7 +58,7 @@ from redis_runtime import (
     shutdown_internal_redis,
     test_redis_connection_settings,
 )
-from tater_paths import agent_lab_path, runtime_dir
+from tater.runtime.paths import agent_lab_path, runtime_dir
 
 load_dotenv()
 nest_asyncio.apply()
@@ -6667,7 +6667,7 @@ class _TaterLlamaCppEngineProcess:
         self._server_pids: set[int] = set()
 
     def _command(self) -> List[str]:
-        return [sys.executable, str(APP_ROOT / "helpers.py"), _LLAMA_CPP_ENGINE_WORKER_ARG]
+        return [sys.executable, "-m", "tater.llm.worker", _LLAMA_CPP_ENGINE_WORKER_ARG]
 
     def start(self) -> None:
         if self.process is not None and self.process.poll() is None:
@@ -6686,6 +6686,7 @@ class _TaterLlamaCppEngineProcess:
             popen_kwargs["start_new_session"] = True
         self.process = subprocess.Popen(
             self._command(),
+            cwd=APP_ROOT,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -7334,6 +7335,7 @@ def download_llama_cpp_llm_model(
     model_id: str,
     *,
     progress_callback: Optional[HFProgressCallback] = None,
+    include_projector: bool = True,
 ) -> Dict[str, Any]:
     model_token = str(model_id or "").strip()
     if not model_token:
@@ -7343,7 +7345,7 @@ def download_llama_cpp_llm_model(
         model_token,
         model_path=model_path,
         progress_callback=progress_callback,
-    )
+    ) if include_projector else ""
     return {
         "ok": True,
         "model": model_token,
@@ -7444,7 +7446,7 @@ def _normalize_spud_link_hub_url(value: Any) -> str:
 def _resolve_spud_link_base_server(*, redis_conn: Any = None) -> Optional[Dict[str, str]]:
     client = redis_conn or redis_client
     try:
-        from spud_link_models import should_use_hub
+        from tater.spudlink.models import should_use_hub
 
         if not should_use_hub("llm", redis_conn=client):
             return None
@@ -10547,13 +10549,14 @@ def _describe_image_with_llama_cpp_subprocess(
     env = dict(os.environ)
     env[_LLAMA_CPP_VISION_WORKER_ENV] = "1"
     env.setdefault("PYTHONUNBUFFERED", "1")
-    command = [sys.executable, str(APP_ROOT / "helpers.py"), _LLAMA_CPP_VISION_WORKER_ARG]
+    command = [sys.executable, "-m", "tater.llm.worker", _LLAMA_CPP_VISION_WORKER_ARG]
     worker_timeout = max(45.0, float(timeout or 90.0) + 60.0)
 
     def _run_once(run_env: Dict[str, str]) -> Dict[str, Any]:
         try:
             completed = subprocess.run(
                 command,
+                cwd=APP_ROOT,
                 input=json.dumps(payload),
                 text=True,
                 capture_output=True,

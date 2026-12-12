@@ -388,7 +388,6 @@ private final class BackendManager {
             managedPythonDir,
             runtimeDir,
             agentRoot,
-            logsDir,
             agentRoot.appendingPathComponent("workspace", isDirectory: true),
             agentRoot.appendingPathComponent("downloads", isDirectory: true),
             agentRoot.appendingPathComponent("documents", isDirectory: true),
@@ -1091,12 +1090,7 @@ private final class BackendManager {
     }
 
     private func openLog(named name: String, append: Bool) throws -> FileHandle {
-        try FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
-        let url = logsDir.appendingPathComponent(name)
-        if !FileManager.default.fileExists(atPath: url.path) {
-            FileManager.default.createFile(atPath: url.path, contents: nil)
-        }
-        let handle = try FileHandle(forWritingTo: url)
+        let handle = try openPrivateLog(named: name)
         if append {
             try handle.seekToEnd()
             let header = "\n\n=== \(Date()) ===\n".data(using: .utf8) ?? Data()
@@ -1105,6 +1099,30 @@ private final class BackendManager {
             try handle.truncate(atOffset: 0)
         }
         return handle
+    }
+
+    private func openPrivateLog(named name: String) throws -> FileHandle {
+        try FileManager.default.createDirectory(
+            at: logsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+        )
+        let directory = Darwin.open(logsDir.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directory >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { Darwin.close(directory) }
+        guard fchmod(directory, 0o700) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+
+        let file = Darwin.openat(directory, name, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
+        guard file >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        var stat = Darwin.stat()
+        guard fstat(file, &stat) == 0, stat.st_mode & S_IFMT == S_IFREG, stat.st_uid == geteuid(), stat.st_nlink == 1 else {
+            Darwin.close(file)
+            throw LauncherError("Tater could not open a private log file.")
+        }
+        guard fchmod(file, 0o600) == 0 else {
+            let code = Int(errno)
+            Darwin.close(file)
+            throw NSError(domain: NSPOSIXErrorDomain, code: code)
+        }
+        return FileHandle(fileDescriptor: file, closeOnDealloc: true)
     }
 
     private func streamProcessOutput(_ process: Process, to handle: FileHandle) -> Pipe {
@@ -1142,12 +1160,7 @@ private final class BackendManager {
     private func appendLauncherLog(_ text: String) {
         guard !text.isEmpty else { return }
         do {
-            try FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
-            let url = logsDir.appendingPathComponent("launcher.log")
-            if !FileManager.default.fileExists(atPath: url.path) {
-                FileManager.default.createFile(atPath: url.path, contents: nil)
-            }
-            let handle = try FileHandle(forWritingTo: url)
+            let handle = try openPrivateLog(named: "launcher.log")
             try handle.seekToEnd()
             let stamp = ISO8601DateFormatter().string(from: Date())
             let data = "[\(stamp)] \(text)".data(using: .utf8) ?? Data()
@@ -1353,7 +1366,7 @@ private final class BackendManager {
             return false
         }
         return command.contains("uvicorn")
-            && command.contains("tateros_app:app")
+            && (command.contains("tater.web.application:app") || command.contains("tateros_app:app"))
             && command.contains("--port \(taterPort)")
     }
 
@@ -3176,6 +3189,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        configureMainMenu()
         mascotController = TaterMascotController(backend: backend)
         configureStatusItem()
 
@@ -3282,6 +3296,28 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastAutomaticUpdateCheckKey)
         updater.checkForUpdates(manual: false)
         scheduleAutomaticUpdateCheck(after: automaticUpdateInterval)
+    }
+
+    private func configureMainMenu() {
+        let menu = NSMenu()
+
+        let appItem = NSMenuItem(title: "Tater", action: nil, keyEquivalent: "")
+        let appMenu = NSMenu(title: "Tater")
+        appMenu.addItem(withTitle: "Quit Tater", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        menu.addItem(appItem)
+
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: "Edit")
+        // Leave the targets unset so AppKit sends these actions to the focused editor.
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        menu.addItem(editItem)
+
+        NSApp.mainMenu = menu
     }
 
     private func configureStatusItem() {

@@ -10,7 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tater_voice import airplay_input
-import announcement_targets
+from tater.audio import announcements as announcement_targets
 
 
 class _FakeRedis:

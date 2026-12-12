@@ -11,12 +11,12 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from helpers import redis_client
-from tater_paths import agent_lab_path
+from tater.llm.runtime import redis_client
+from tater.runtime.paths import agent_lab_path
 from tateros import integration_store as integration_store_module
-from spud_link_models import allow_local_fallback as spud_link_allow_local_fallback
-from spud_link_models import request_json as spud_link_request_json
-from spud_link_models import should_use_hub as spud_link_should_use_hub
+from tater.spudlink.models import allow_local_fallback as spud_link_allow_local_fallback
+from tater.spudlink.models import request_json as spud_link_request_json
+from tater.spudlink.models import should_use_hub as spud_link_should_use_hub
 
 from . import runtime as esphome_runtime
 from . import identity_backends as identity_models

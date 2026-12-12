@@ -12,9 +12,9 @@ if str(ROOT) not in sys.path:
 
 try:
     import helpers  # noqa: E402
-    import kernel_tools  # noqa: E402
-    import media_understanding_settings  # noqa: E402
-    import tool_runtime  # noqa: E402
+    from tater.extensions import tools as kernel_tools  # noqa: E402
+    from tater.llm import media_settings as media_understanding_settings  # noqa: E402
+    from tater.extensions import runtime as tool_runtime  # noqa: E402
     RUNTIME_IMPORT_ERROR = None
 except ModuleNotFoundError as exc:  # Source-only developer shells may not have app dependencies installed.
     helpers = None
@@ -125,24 +125,25 @@ class MediaUnderstandingTests(unittest.TestCase):
         self.assertEqual(source, "explicit_ref")
         self.assertEqual(error, "")
 
-    def test_models_ui_groups_image_and_video_under_vision_tab(self):
+    def test_models_ui_separates_vision_from_audio_and_video(self):
         settings = (ROOT / "frontend" / "src" / "settings" / "components" / "ModelsSettings.vue").read_text(encoding="utf-8")
         card = (ROOT / "frontend" / "src" / "settings" / "components" / "models" / "MediaModelCard.vue").read_text(encoding="utf-8")
         self.assertIn('{ id: "vision", label: "Vision"', settings)
         self.assertIn('{ id: "audio-understanding", label: "Audio & Video"', settings)
         self.assertNotIn('id: "video-understanding"', settings)
         self.assertIn('kind="vision"', settings)
-        self.assertIn('kind="audio"', settings)
-        self.assertIn('kind="video"', settings)
+        self.assertIn('v-for="kind in ([\'audio\', \'video\'] as const)"', settings)
+        self.assertIn(':kind="kind"', settings)
         self.assertIn('{ value: "base", label: "Same as Base"', card)
         self.assertIn("function chooseMode", card)
 
     def test_models_tabs_follow_the_user_workflow_order(self):
         source = (ROOT / "frontend" / "src" / "settings" / "components" / "ModelsSettings.vue").read_text(encoding="utf-8")
         expected_tabs = (
-            '{ id: "huggingface", label: "Models"',
-            '{ id: "routing", label: "LLM"',
+            '{ id: "huggingface", label: "Model library"',
+            '{ id: "routing", label: "Chat models"',
             '{ id: "wake", label: "Wake Word"',
+            '{ id: "wake-verifier", label: "Wake Verifier"',
             '{ id: "listening", label: "Listening"',
             '{ id: "speech", label: "Speech"',
             '{ id: "vision", label: "Vision"',

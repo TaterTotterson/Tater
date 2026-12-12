@@ -966,16 +966,19 @@ def _native_model_label(value: Any) -> str:
     return token
 
 
-def _native_wake_mode(wake_engine: Dict[str, Any], live_settings: Dict[str, Any]) -> str:
-    if esphome_runtime.as_bool(wake_engine.get("timer_stop_mode_active"), False) or esphome_runtime.as_bool(
-        wake_engine.get("timer_stop_mode_requested"),
-        False,
-    ):
+def _native_wake_mode(wake_engine: Dict[str, Any], live_settings: Dict[str, Any] | None = None) -> str:
+    if esphome_runtime.as_bool(wake_engine.get("timer_stop_mode_active"), False):
         return "timer_stop"
+    if wake_engine.get("runtime_enabled") is False:
+        return "disabled"
+    configured = live_settings is not None
+    live_settings = live_settings or {}
     if esphome_runtime.lower(live_settings.get("wake_engine")) in {"off", "button", "disabled"}:
         return "disabled"
 
-    raw_mode = esphome_runtime.lower(wake_engine.get("mode")).replace("+", "_").replace("-", "_")
+    raw_mode = esphome_runtime.lower(
+        _native_first_value(wake_engine.get("mode"), wake_engine.get("name"))
+    ).replace("+", "_").replace("-", "_")
     aliases = {
         "micro_wake_word": "mww",
         "microwakeword": "mww",
@@ -1028,15 +1031,17 @@ def _native_wake_mode(wake_engine: Dict[str, Any], live_settings: Dict[str, Any]
     if confirmation_mode in {"oww", "nww", "mww_oww", "mww_nww"}:
         return confirmation_mode
 
-    configured = esphome_runtime.lower(live_settings.get("wake_detector_mode")).replace("+", "_").replace("-", "_")
-    configured = aliases.get(configured, configured)
-    if configured in {"mww", "oww", "nww", "mww_oww", "mww_nww"}:
-        return configured
+    configured_mode = esphome_runtime.lower(live_settings.get("wake_detector_mode")).replace("+", "_").replace("-", "_")
+    configured_mode = aliases.get(configured_mode, configured_mode)
+    if configured_mode in {"mww", "oww", "nww", "mww_oww", "mww_nww"}:
+        return configured_mode
     if esphome_runtime.as_bool(live_settings.get("wake_nww_enabled"), False):
         return "mww_nww" if esphome_runtime.as_bool(live_settings.get("wake_mww_enabled"), False) else "nww"
     if esphome_runtime.as_bool(live_settings.get("wake_oww_enabled"), False):
         return "mww_oww" if esphome_runtime.as_bool(live_settings.get("wake_mww_enabled"), False) else "oww"
-    return "mww"
+    if configured or wake_engine.get("active_wake_word") or wake_engine.get("active_wake_label"):
+        return "mww"
+    return "unknown"
 
 
 def _native_wake_mode_label(mode: str) -> str:
@@ -1048,7 +1053,7 @@ def _native_wake_mode_label(mode: str) -> str:
         "mww_nww": "MWW + NWW",
         "timer_stop": "Timer Stop",
         "disabled": "Disabled",
-    }.get(mode, "Unavailable")
+    }.get(mode, "Not reported")
 
 
 def _native_detector_label(mode: str) -> str:
@@ -1063,23 +1068,24 @@ def _native_detector_label(mode: str) -> str:
     }.get(mode, "Wake detector")
 
 
-def _native_configured_source(live_settings: Dict[str, Any], lane: str) -> str:
-    if lane == "mww":
-        if esphome_runtime.text(live_settings.get("wake_word_url")):
-            return "custom URL"
-        if esphome_runtime.text(live_settings.get("wake_profile_source_url")):
-            return "wake bundle"
-    else:
-        if esphome_runtime.text(live_settings.get("oww_wake_word_url")):
-            return "custom URL"
-        if esphome_runtime.text(live_settings.get("wake_profile_source_url")):
-            return "wake bundle"
-    return "embedded"
+def _native_model_source_label(source: Any) -> str:
+    token = esphome_runtime.lower(source)
+    return {
+        "embedded": "Built into firmware",
+        "internal": "Built into firmware",
+        "builtin": "Built into firmware",
+        "built_in": "Built into firmware",
+        "built-in": "Built into firmware",
+        "url": "Downloaded",
+        "custom_url": "Downloaded",
+        "download": "Downloaded",
+        "cached": "Downloaded (cached)",
+        "embedded_or_custom": "Built-in or downloaded (firmware did not specify)",
+    }.get(token, esphome_runtime.text(source) or "Not reported")
 
 
 def _native_wake_model_rows(
     wake_engine: Dict[str, Any],
-    live_settings: Dict[str, Any],
     mode: str,
 ) -> tuple[List[Dict[str, str]], str, str]:
     confirmation = wake_engine.get("confirmation") if isinstance(wake_engine.get("confirmation"), dict) else {}
@@ -1099,27 +1105,14 @@ def _native_wake_model_rows(
                 wake_engine.get("model"),
                 wake_engine.get("active_wake_label"),
                 wake_engine.get("active_wake_word"),
-                live_settings.get("wake_profile_name"),
-                live_settings.get("wake_word"),
             )
             source = _native_first_value(
                 wake_engine.get("active_model_source"),
                 wake_engine.get("source"),
-                _native_configured_source(live_settings, lane),
             )
-            threshold = _native_first_value(
-                _native_positive_value(wake_engine.get("threshold")),
-                live_settings.get("wake_threshold"),
-            )
-            window = _native_first_value(
-                _native_positive_value(wake_engine.get("sliding_window")),
-                live_settings.get("wake_sliding_window"),
-            )
-            close_miss = _native_first_value(
-                _native_positive_value(wake_engine.get("close_miss_threshold")),
-                live_settings.get("close_miss_threshold"),
-                live_settings.get("wake_profile_close_miss_threshold"),
-            )
+            threshold = _native_positive_value(wake_engine.get("threshold"))
+            window = _native_positive_value(wake_engine.get("sliding_window"))
+            close_miss = _native_positive_value(wake_engine.get("close_miss_threshold"))
             ready_value = wake_engine.get("ready")
             architecture = ""
             patience = None
@@ -1127,18 +1120,16 @@ def _native_wake_model_rows(
             model = _native_first_value(
                 runtime.get("model"),
                 wake_engine.get(f"{lane}_model"),
-                wake_engine.get("active_wake_label"),
-                live_settings.get("oww_profile_name"),
+                wake_engine.get("active_wake_label") if not dual else None,
+                wake_engine.get("active_wake_word") if not dual else None,
             )
-            source = _native_first_value(runtime.get("source"), _native_configured_source(live_settings, lane))
-            threshold = _native_first_value(runtime.get("threshold"), live_settings.get(f"{lane}_threshold"))
+            source = _native_first_value(runtime.get("source"), wake_engine.get("source") if not dual else None)
+            threshold = runtime.get("threshold")
             window = None
             close_miss = None
-            patience = _native_first_value(runtime.get("patience"), live_settings.get(f"{lane}_patience"))
+            patience = runtime.get("patience")
             ready_value = runtime.get("ready")
-            architecture = esphome_runtime.text(
-                _native_first_value(runtime.get("architecture"), live_settings.get("nww_architecture") if lane == "nww" else None)
-            )
+            architecture = esphome_runtime.text(runtime.get("architecture"))
 
         enabled_value = runtime.get("enabled") if not main else True
         downloading = esphome_runtime.as_bool(
@@ -1161,7 +1152,7 @@ def _native_wake_model_rows(
             status_label = "Ready" if esphome_runtime.as_bool(ready_value, False) else "Not Ready"
 
         model_label = _native_model_label(model)
-        source_label = esphome_runtime.text(source) or "Unavailable"
+        source_label = _native_model_source_label(source)
         summaries.append(f"{prefix + ': ' if prefix else ''}{model_label}")
         if source_label not in sources:
             sources.append(source_label)
@@ -1181,7 +1172,8 @@ def _native_wake_model_rows(
         if runtime_name or runtime_version:
             runtime_label = " ".join(bit for bit in (runtime_name, runtime_version) if bit)
             rows.append(_native_detail_row(f"{key_prefix}_runtime", label("Runtime"), runtime_label))
-        rows.append(_native_detail_row(f"{key_prefix}_threshold", label("Threshold"), _native_number_label(threshold)))
+        if threshold is not None:
+            rows.append(_native_detail_row(f"{key_prefix}_threshold", label("Threshold"), _native_number_label(threshold)))
         if window is not None:
             rows.append(_native_detail_row(f"{key_prefix}_window", label("Sliding Window"), _native_number_label(window)))
         if patience is not None:
@@ -1194,25 +1186,10 @@ def _native_wake_model_rows(
                     _native_number_label(close_miss),
                 )
             )
-        revision = esphome_runtime.text(
-            live_settings.get(
-                {"mww": "wake_model_revision", "oww": "oww_model_revision", "nww": "nww_model_revision"}[lane]
-            )
-        )
+        revision = esphome_runtime.text(runtime.get("revision") or (wake_engine.get("revision") if main else ""))
         if revision:
             revision_label = revision if len(revision) <= 16 else f"{revision[:12]}…"
             rows.append(_native_detail_row(f"{key_prefix}_revision", label("Revision"), revision_label))
-        override_enabled = esphome_runtime.as_bool(
-            live_settings.get({"mww": "mww_tuning_override_enabled", "oww": "oww_tuning_override_enabled", "nww": "nww_tuning_override_enabled"}[lane]),
-            False,
-        )
-        rows.append(
-            _native_detail_row(
-                f"{key_prefix}_tuning_source",
-                label("Tuning Source"),
-                "Tater override" if override_enabled else "wake JSON / built-in profile",
-            )
-        )
 
         stats = (
             wake_engine
@@ -1285,6 +1262,92 @@ def _native_wake_model_rows(
     return rows, " · ".join(summaries) or "Unavailable", " + ".join(sources) or "Unavailable"
 
 
+def _native_wake_companion_sections(wake_engine: Dict[str, Any], connected: bool) -> List[Dict[str, Any]]:
+    boundary = wake_engine.get("boundary")
+    boundary = boundary if isinstance(boundary, dict) else {}
+    boundary_ready = boundary.get("ready")
+    boundary_rows = [_native_detail_row(
+        "native_boundary_status", "Status",
+        "Offline" if not connected else
+        "Ready" if boundary_ready is True else
+        "Not ready" if boundary_ready is False else "Not reported",
+    )]
+    for key, label in (("model", "Model"), ("reason", "Last Result"), ("estimates", "Estimates"), ("failures", "Failures")):
+        if boundary.get(key) is not None:
+            boundary_rows.append(_native_detail_row(f"native_boundary_{key}", label, boundary[key]))
+    if boundary_ready is True and (_native_positive_value(boundary.get("estimates")) or boundary.get("reason") == "estimated"):
+        score = _native_first_value(boundary.get("last_score"), boundary.get("score"))
+        if score is not None:
+            boundary_rows.append(_native_detail_row("native_boundary_score", "Last Score", _native_number_label(score)))
+        if boundary.get("last_offset_ms") is not None:
+            boundary_rows.append(_native_detail_row("native_boundary_offset", "Last Offset", _native_ms_label(boundary["last_offset_ms"])))
+    if boundary_ready is True and boundary.get("threshold") is not None:
+        boundary_rows.append(_native_detail_row("native_boundary_threshold", "Threshold", _native_number_label(boundary["threshold"])))
+
+    room = _room_verifier_snapshot(wake_engine, connected)
+    verifier_rows = [_native_detail_row(
+        "native_room_verifier_status", "Status", room["status"] if room else "Not reported" if connected else "Offline",
+    )]
+    if room:
+        verifier = wake_engine["room_verifier"]
+        if verifier.get("model"):
+            verifier_rows.append(_native_detail_row("native_room_verifier_model", "Model", verifier["model"]))
+        verifier_rows.extend([
+            _native_detail_row("native_room_verifier_checks", "Checks", room["observed"]),
+            _native_detail_row("native_room_verifier_rejected", "Rejected" if room["mode"] == "enforce" else "Would Reject", room["would_reject"]),
+            _native_detail_row("native_room_verifier_skipped", "Skipped", room["skipped"]),
+            _native_detail_row("native_room_verifier_failures", "Failures", room["failures"]),
+        ])
+        for key, label in (("last_result", "Last Result"), ("last_score", "Last Score"), ("threshold", "Threshold"), ("last_ms", "Last Check Time")):
+            if room[key] is not None:
+                value = _native_ms_label(room[key]) if key == "last_ms" else _native_number_label(room[key]) if key in {"threshold", "last_score"} else room[key]
+                verifier_rows.append(_native_detail_row(f"native_room_verifier_{key}", label, value))
+
+    sections = [
+        {"title": "Wake Boundary", "rows": boundary_rows},
+        {"title": "On-device Verifier", "rows": verifier_rows},
+    ]
+    stt = wake_engine.get("verifier")
+    if isinstance(stt, dict) and stt:
+        stt_rows = [
+            _native_detail_row(f"native_stt_verifier_{key}", label, stt[key])
+            for key, label in (
+                ("completed", "Checks Completed"), ("rejections", "Rejections"),
+                ("fail_open", "Continued Without a Result"), ("last_reason", "Last Result"),
+            )
+            if stt.get(key) is not None
+        ]
+        if stt.get("pending") is True and connected:
+            stt_rows.insert(0, _native_detail_row("native_stt_verifier_status", "Status", "Checking"))
+        if stt_rows:
+            sections.append({"title": "STT Wake Verification", "rows": stt_rows})
+    return sections
+
+
+def _native_saved_crash_rows(reset: Dict[str, Any]) -> List[Dict[str, str]]:
+    valid = reset.get("coredump_valid") is True
+    present = valid or reset.get("coredump_present") is True
+    if not present and not any(reset.get(key) for key in ("panic_reason", "crash_task", "crash_pc", "backtrace", "coredump_error")):
+        return []
+    rows = [_native_detail_row(
+        "native_coredump", "Saved Core Dump",
+        "Valid" if valid else "Present, validation unavailable or failed" if present else "Not reported",
+    )]
+    size = reset.get("coredump_size")
+    if type(size) in (int, float) and 0 < size < float("inf"):
+        rows.append(_native_detail_row("native_coredump_size", "Dump Size", f"{size:,.0f} bytes"))
+    if crash_pc := reset.get("crash_pc"):
+        try:
+            crash_pc = f"0x{int(crash_pc):08x}"
+        except (TypeError, ValueError):
+            pass
+        rows.append(_native_detail_row("native_crash_pc", "Crash PC", crash_pc))
+    for key, label in (("panic_reason", "Panic Reason"), ("crash_task", "Crash Task"), ("backtrace", "Backtrace"), ("coredump_error", "Dump Validation Error")):
+        if reset.get(key):
+            rows.append(_native_detail_row(f"native_{key}", label, reset[key]))
+    return rows
+
+
 def _native_client_to_runtime_row(selector: str, row: Dict[str, Any]) -> Dict[str, Any]:
     status = row.get("last_status") if isinstance(row.get("last_status"), dict) else {}
     capabilities = row.get("capabilities") if isinstance(row.get("capabilities"), dict) else {}
@@ -1299,7 +1362,10 @@ def _native_client_to_runtime_row(selector: str, row: Dict[str, Any]) -> Dict[st
     network = status.get("network") if isinstance(status.get("network"), dict) else {}
     audio_transport = voice.get("audio_transport") if isinstance(voice.get("audio_transport"), dict) else {}
     xmos_firmware = status.get("xmos_firmware") if isinstance(status.get("xmos_firmware"), dict) else {}
-    state = esphome_runtime.text(status.get("state")) or esphome_runtime.text(voice.get("state")) or "idle"
+    connected = bool(row.get("connected"))
+    device_state = esphome_runtime.text(status.get("state"))
+    session_state = esphome_runtime.text(voice.get("state")) if voice.get("active") else ""
+    state = (session_state or device_state or "Awaiting status") if connected else "Offline"
     room = esphome_runtime.text(row.get("room"))
     board = esphome_runtime.text(row.get("board")) or "native satellite"
     firmware_target = esphome_runtime.text(row.get("firmware_target")) or board
@@ -1315,9 +1381,12 @@ def _native_client_to_runtime_row(selector: str, row: Dict[str, Any]) -> Dict[st
     if reported_transport is not None:
         connection_transport = reported_transport
     elif connection_transport not in {"ethernet", "wifi"}:
-        connection_transport = "ethernet" if bool(usb_ethernet.get("active")) else "wifi"
-    connection_degraded = bool(row.get("connected")) and legacy_ethernet and usb_ethernet_state in {"recovering", "rescue"}
-    if not bool(row.get("connected")):
+        connection_transport = {
+            "rescue": "wifi",
+            "recovering": "ethernet",
+        }.get(usb_ethernet_state, "ethernet" if usb_ethernet.get("active") is True else "unknown")
+    connection_degraded = connected and legacy_ethernet and usb_ethernet_state in {"recovering", "rescue"}
+    if not connected:
         connection_note = "Satellite is offline."
     elif legacy_ethernet and usb_ethernet_state == "rescue":
         reason = esphome_runtime.text(usb_ethernet.get("reason")).replace("-", " ") or "wired connection unhealthy"
@@ -1334,20 +1403,25 @@ def _native_client_to_runtime_row(selector: str, row: Dict[str, Any]) -> Dict[st
     else:
         connection_note = "Connected; network status unavailable."
 
-    wake_mode = _native_wake_mode(wake_engine, live_settings)
+    wake_mode = _native_wake_mode(wake_engine)
     wake_mode_label = _native_wake_mode_label(wake_mode)
     wake_model_rows, active_wake_model, wake_source = _native_wake_model_rows(
         wake_engine,
-        live_settings,
         wake_mode,
     )
     configured_wake_mode = _native_wake_mode({}, live_settings)
     configured_wake_mode_label = _native_wake_mode_label(configured_wake_mode)
     wake_ready = (
-        "Unavailable" if wake_engine.get("ready") is None
+        "Offline" if not connected
+        else "Not reported" if wake_engine.get("ready") is None
         else "Ready" if esphome_runtime.as_bool(wake_engine.get("ready"), False) else "Not Ready"
     )
-    wake_engine_status = "Disabled" if wake_mode == "disabled" else f"{_native_detector_label(wake_mode)} · {wake_ready}"
+    wake_engine_status = "Offline" if not connected else (
+        "Disabled" if wake_mode == "disabled" else
+        wake_ready if wake_mode == "unknown" else f"{_native_detector_label(wake_mode)} · {wake_ready}"
+    )
+    if not connected:
+        wake_model_rows.insert(0, _native_detail_row("native_wake_status", "Status", "Offline · last reported values"))
     if configured_wake_mode in {"oww", "mww_oww"}:
         configured_tuning = f"OWW {_native_number_label(live_settings.get('oww_threshold'))} / patience {_native_number_label(live_settings.get('oww_patience'))}"
     elif configured_wake_mode in {"nww", "mww_nww"}:
@@ -1376,7 +1450,7 @@ def _native_client_to_runtime_row(selector: str, row: Dict[str, Any]) -> Dict[st
     device_info_rows = [
         _native_detail_row("native_state", "State", state),
         _native_detail_row("native_connection", "Connection", "Connected" if bool(row.get("connected")) else "Offline"),
-        _native_detail_row("native_auth", "Auth", esphome_runtime.text(auth.get("mode")) or "open"),
+        _native_detail_row("native_auth", "Auth", esphome_runtime.text(auth.get("mode"))),
         _native_detail_row("native_board", "Board", board),
         _native_detail_row("native_firmware_target", "Firmware Target", firmware_target),
         _native_detail_row("native_firmware", "Firmware", firmware_version),
@@ -1388,8 +1462,8 @@ def _native_client_to_runtime_row(selector: str, row: Dict[str, Any]) -> Dict[st
         _native_detail_row("native_wake_engine", "Wake Engine", wake_engine_status),
         _native_detail_row("native_active_wake_model", "Active Wake Model", active_wake_model),
         _native_detail_row("native_wake_source", "Wake Source", wake_source),
-        _native_detail_row("native_audio_frames", "Voice Session Frames", row.get("binary_frames")),
-        _native_detail_row("native_audio_bytes", "Voice Session Bytes", row.get("binary_bytes")),
+        _native_detail_row("native_audio_frames", "Received Binary Frames", row.get("binary_frames")),
+        _native_detail_row("native_audio_bytes", "Received Binary Bytes", row.get("binary_bytes")),
         _native_detail_row("native_logs", "Buffered Logs", row.get("log_count")),
         _native_detail_row("native_queued_commands", "Queued Commands", row.get("queued_commands")),
     ]
@@ -1444,33 +1518,26 @@ def _native_client_to_runtime_row(selector: str, row: Dict[str, Any]) -> Dict[st
                     f"{xmos_firmware.get('dfu_state')} / {xmos_firmware.get('dfu_status')}",
                 )
             )
-    if status.get("wifi_rssi") is not None:
-        diagnostic_rows.append(_native_detail_row("native_wifi_rssi", "Wi-Fi RSSI", f"{status.get('wifi_rssi')} dBm"))
+    rssi = status.get("wifi_rssi")
+    if type(rssi) in (int, float) and -127 <= rssi < 0:
+        label = "Wi-Fi RSSI" if connected and connection_transport == "wifi" else "Last Reported Wi-Fi RSSI"
+        diagnostic_rows.append(_native_detail_row("native_wifi_rssi", label, f"{rssi} dBm"))
     if status.get("free_heap") is not None:
         diagnostic_rows.append(_native_detail_row("native_free_heap", "Free Heap", status.get("free_heap")))
-    if reset:
-        reset_reason = esphome_runtime.text(reset.get("reason"))
-        reset_code = reset.get("reason_code")
-        if reset_reason:
-            diagnostic_rows.append(_native_detail_row("native_reset_reason", "Last Reset", f"{reset_reason} ({reset_code})"))
-        coredump_label = "Valid crash dump" if bool(reset.get("coredump_valid")) else "Present" if bool(reset.get("coredump_present")) else "None"
-        if reset.get("coredump_size"):
-            coredump_label = f"{coredump_label} ({reset.get('coredump_size')} bytes)"
-        diagnostic_rows.append(_native_detail_row("native_coredump", "Core Dump", coredump_label))
-        if esphome_runtime.text(reset.get("panic_reason")):
-            diagnostic_rows.append(_native_detail_row("native_panic_reason", "Panic Reason", reset.get("panic_reason")))
-        if esphome_runtime.text(reset.get("crash_task")):
-            diagnostic_rows.append(_native_detail_row("native_crash_task", "Crash Task", reset.get("crash_task")))
-        if reset.get("crash_pc") is not None:
-            try:
-                crash_pc = f"0x{int(reset.get('crash_pc')):08x}"
-            except Exception:
-                crash_pc = reset.get("crash_pc")
-            diagnostic_rows.append(_native_detail_row("native_crash_pc", "Crash PC", crash_pc))
-        if esphome_runtime.text(reset.get("backtrace")):
-            diagnostic_rows.append(_native_detail_row("native_backtrace", "Backtrace", reset.get("backtrace")))
-    if bool(voice.get("active")):
-        diagnostic_rows.append(_native_detail_row("native_voice_session", "Voice Session", voice.get("session_id")))
+    if reset_reason := esphome_runtime.lower(reset.get("reason")):
+        reset_label = {
+            "usb": "USB reset", "poweron": "Power on", "deepsleep": "Wake from deep sleep",
+        }.get(reset_reason, reset_reason.replace("_", " ").capitalize())
+        if reset.get("reason_code") is not None:
+            reset_label += f" ({reset['reason_code']})"
+        diagnostic_rows.append(_native_detail_row("native_reset_reason", "Last Reset", reset_label))
+    crash_rows = _native_saved_crash_rows(reset)
+    if connected and voice.get("active"):
+        diagnostic_rows.extend([
+            _native_detail_row("native_voice_session", "Voice Session", voice.get("session_id")),
+            _native_detail_row("native_session_frames", "Voice Session Frames", voice.get("audio_chunks")),
+            _native_detail_row("native_session_bytes", "Voice Session Bytes", voice.get("audio_bytes")),
+        ])
     transport_rows = []
     if esphome_runtime.text(status.get("last_link_down")):
         age_ms = status.get("last_link_down_age_ms")
@@ -1543,6 +1610,16 @@ def _native_client_to_runtime_row(selector: str, row: Dict[str, Any]) -> Dict[st
         _native_detail_row("native_barge_in", "Barge-In", "On" if bool(live_settings.get("barge_in_enabled", False)) else "Off"),
         _native_detail_row("native_trainer_feedback", "Trainer Feedback", ", ".join(capture_bits) if capture_bits else "Off"),
     ]
+    for lane, revision_key in (("mww", "wake_model_revision"), ("oww", "oww_model_revision"), ("nww", "nww_model_revision")):
+        if revision := esphome_runtime.text(live_settings.get(revision_key)):
+            settings_rows.append(_native_detail_row(
+                f"native_configured_{lane}_revision", f"Configured {lane.upper()} Revision",
+                revision if len(revision) <= 16 else f"{revision[:12]}…",
+            ))
+        if live_settings.get(f"{lane}_tuning_override_enabled") is True:
+            settings_rows.append(_native_detail_row(
+                f"native_configured_{lane}_override", f"Configured {lane.upper()} Tuning", "Tater override",
+            ))
     is_s3_box = board_token in {"s3-box", "s3-box-3", "esp32-s3-box", "esp32-s3-box-3"} or compact_board in {
         "s3box",
         "s3box3",
@@ -1674,9 +1751,11 @@ def _native_client_to_runtime_row(selector: str, row: Dict[str, Any]) -> Dict[st
         "entity_state_updated_ts": 0.0,
         "native_detail_sections": [
             {"title": "Device Info", "rows": device_info_rows},
-            {"title": "Diagnostics", "rows": diagnostic_rows},
             {"title": "Wake Model", "rows": wake_model_rows},
+            *_native_wake_companion_sections(wake_engine, connected),
+            {"title": "Diagnostics", "rows": diagnostic_rows},
             *([{"title": "Transport", "rows": transport_rows}] if transport_rows else []),
+            *([{"title": "Saved Crash Report", "rows": crash_rows}] if crash_rows else []),
             {"title": "Settings", "rows": settings_rows},
         ],
         "log_last_line_ts": float(row.get("last_seen_ts") or 0.0) if int(row.get("log_count") or 0) > 0 else 0.0,
@@ -2163,8 +2242,8 @@ def _identify_satellite(selector: str, *, redis_client: Any = None) -> Dict[str,
     row = esphome_runtime.satellite_lookup(selector)
     name = _satellite_display_name(selector, row, client_row)
 
-    from speech_settings import get_speech_settings
-    from speech_tts import speak_announcement_targets
+    from tater.audio.settings import get_speech_settings
+    from tater.audio.speech import speak_announcement_targets
 
     speech_settings = get_speech_settings()
     try:

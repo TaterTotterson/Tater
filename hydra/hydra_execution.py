@@ -249,6 +249,10 @@ async def execute_tool_call(
         runtime_context.setdefault("bot", runtime_context.get("irc_bot"))
 
     if is_meta_tool_fn(func):
+        meta_context = {}
+        if func == "run_terminal_task":
+            supplied = runtime_context.get("terminal_request_context")
+            meta_context["task_context"] = supplied if isinstance(supplied, dict) else {"user_request": user_text}
         meta_result = run_meta_tool_fn(
             func=func,
             args=args,
@@ -258,6 +262,7 @@ async def execute_tool_call(
             origin=args.get("origin") if isinstance(args.get("origin"), dict) else origin,
             llm_client=llm_client,
             progress_callback=progress_callback,
+            **meta_context,
         )
         payload = await meta_result if _is_awaitable(meta_result) else meta_result
         normalize_source = payload

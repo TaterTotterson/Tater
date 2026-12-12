@@ -157,19 +157,43 @@ def project_changes(project: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "project": project, "files": [], "message": str(exc)}
 
 
-def inspect_project(project: dict[str, Any], action: str, *, path: str = ".", query: str = "") -> dict[str, Any]:
+def inspect_project(project: dict[str, Any], action: str, *, path: str = ".", query: str = "", start_line: int = 1, line_count: int = 200, offset: int | None = None, full_access: bool = False) -> dict[str, Any]:
     """Read-only actions: no shell, subprocesses, or project writes."""
     root = Path(project["path"]).resolve()
     target = (root / path).resolve()
-    if not target.is_relative_to(root):
+    if not full_access and not target.is_relative_to(root):
         return {"ok": False, "error": "Inspection paths must stay inside the selected project."}
     try:
         if action == "read_file":
             with target.open("rb") as handle:
-                raw = handle.read(48001)
+                first_line = max(1, int(start_line))
+                count = max(1, min(1000, int(line_count)))
+                if offset is not None:
+                    handle.seek(max(0, int(offset)))
+                else:
+                    skipped = 0
+                    while skipped < first_line - 1:
+                        chunk = handle.readline(48000)
+                        if not chunk:
+                            break
+                        if chunk.endswith(b"\n"):
+                            skipped += 1
+                begin = handle.tell()
+                raw = b""
+                lines = 0
+                while lines < count and len(raw) < 48000:
+                    chunk = handle.readline(48001 - len(raw))
+                    if not chunk:
+                        break
+                    raw += chunk
+                    lines += 1
+                raw = raw[:48000]
+                next_offset = begin + len(raw)
             if b"\x00" in raw:
                 return {"ok": False, "error": "This is a binary file."}
-            return {"ok": True, "path": str(target.relative_to(root)), "content": raw[:48000].decode("utf-8", "replace"), "truncated": len(raw) > 48000}
+            size = target.stat().st_size
+            digest = hashlib.sha256(target.read_bytes()).hexdigest() if size <= 8*1024*1024 else None
+            return {"ok": True, "path": str(target.relative_to(root)) if target.is_relative_to(root) else str(target), "content": raw.decode("utf-8", "replace"), "start_line": first_line if offset is None else None, "next_line": first_line + raw.count(b"\n") if offset is None else None, "next_offset": next_offset, "size": size, "sha256": digest, "truncated": next_offset < size}
         if not target.is_dir():
             return {"ok": False, "error": "Choose an existing project directory."}
         rows: list[Any] = []
@@ -178,10 +202,10 @@ def inspect_project(project: dict[str, Any], action: str, *, path: str = ".", qu
             dirs[:] = sorted(name for name in dirs if name not in _SKIP and not (Path(directory) / name).is_symlink())
             for name in sorted(names):
                 item = Path(directory) / name
-                if item.is_symlink() or not item.resolve().is_relative_to(root):
+                if item.is_symlink() or (not full_access and not item.resolve().is_relative_to(root)):
                     continue
                 scanned += 1
-                relative = str(item.relative_to(root))
+                relative = str(item.relative_to(root)) if item.is_relative_to(root) else str(item)
                 if action == "list_files":
                     rows.append(relative)
                 elif action == "search_files" and query:
@@ -199,7 +223,7 @@ def inspect_project(project: dict[str, Any], action: str, *, path: str = ".", qu
                 if len(rows) >= 100 or scanned >= 2000:
                     return {"ok": True, "results": rows, "truncated": True}
         return {"ok": True, "results": rows, "truncated": False}
-    except OSError as exc:
+    except (OSError, ValueError, TypeError) as exc:
         return {"ok": False, "error": str(exc)}
 
 
@@ -216,7 +240,7 @@ def project_context(project: dict[str, Any]) -> dict[str, Any]:
 
 def prepare_task(*, message: str, session_id: str = "", project_id: str = "", mode: str | None = None, resume: bool = False, default_cwd: str = "agent_lab") -> tuple[dict[str, Any], str]:
     session = runner.get_spudex_session(session_id) if session_id else {}
-    if session_id and (not session or session.get("source") != "spudex_chat"):
+    if session_id and (not session or session.get("closing") or session.get("source") not in {"spudex_chat", "hydra"} or session.get("parent_session_id")):
         raise ValueError("This coding task was not found. Select a task or start a new one.")
     active = runner._ACTIVE_TASKS.get(session_id)
     if (active and not active.done()) or session_id in runner._ACTIVE_PROCESSES:
@@ -238,5 +262,5 @@ def prepare_task(*, message: str, session_id: str = "", project_id: str = "", mo
     label = session.get("label") or message[:80]
     if session.get("status") == "draft" or label == "New Terminal chat":
         label = message[:80]
-    session = runner.update_spudex_session(session["id"], label=label, goal=session.get("goal") or message, last_user_message=message, project=project, mode=selected_mode, cwd=project["path"], status="queued", finished_ts=None, verification=None, progress={"phase": "queued", "text": "Waiting for the Terminal model", "step": 0})
+    session = runner.update_spudex_session(session["id"], label=label, goal=session.get("goal") or message, last_user_message=message, project=project, mode=selected_mode, cwd=project["path"], status="queued", stop_requested=False, finished_ts=None, progress={"phase": "queued", "text": "Waiting for the Terminal model", "step": 0})
     return session, message

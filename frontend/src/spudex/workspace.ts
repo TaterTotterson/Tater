@@ -27,7 +27,7 @@ export function taskFeed(rows: JsonRow[]): JsonRow[] {
 }
 export function statusLabel(value: unknown): string {
   const token=String(value || 'draft').toLowerCase();
-  return ({succeeded:'Complete',completed:'Complete',running:'Working',queued:'Queued',draft:'New task',failed:'Failed',blocked:'Needs attention',incomplete:'Step limit reached',stopped:'Stopped',timeout:'Timed out'} as Record<string,string>)[token] || token;
+  return ({succeeded:'Complete',completed:'Complete',running:'Working',queued:'Queued',draft:'New task',failed:'Failed',blocked:'Needs attention',waiting_input:'Waiting for you',answered:'Answered',incomplete:'Unfinished',stopped:'Stopped',timeout:'Timed out'} as Record<string,string>)[token] || token;
 }
 export function isActive(session?: JsonRow | null): boolean {
   if (!session || session.active === false) return false;

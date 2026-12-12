@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getJson, responseJson } from "../../../shared/api";
 import type { JsonRow } from "../../types";
+import FocusedWorkspace from "../FocusedWorkspace.vue";
 import TtsProfile from "./TtsProfile.vue";
 
 const props = defineProps<{
@@ -19,7 +20,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ dirty: []; notify: [message: string, tone?: string] }>();
 
-const area = ref<"replies" | "announcements" | "playback">("replies");
+const previewOpen = ref(false);
 const warmup = ref<JsonRow>({});
 const previewText = ref("Hello from Tater. This is a voice preview.");
 const previewScope = ref<"direct" | "announcement">("direct");
@@ -46,11 +47,6 @@ const announcementVoiceLabel = computed(() => {
   );
 });
 const previewBackendLabel = computed(() => previewScope.value === "direct" ? directVoiceLabel.value : announcementVoiceLabel.value);
-const areaIntro = computed(() => {
-  if (area.value === "replies") return { eyebrow: "Tater's voice", title: "Conversational reply voice", description: "Choose the voice engine Tater uses when answering people directly.", status: directVoiceLabel.value, badge: "Direct replies" };
-  if (area.value === "announcements") return { eyebrow: "Whole-home voice", title: "Announcements and proactive speech", description: "Reuse the reply voice or give announcements their own sound, then control satellite ducking.", status: announcementVoiceLabel.value, badge: "Announcements" };
-  return { eyebrow: "Sound check", title: "Preview before you save", description: "Generate a sample from the settings currently on screen, including unsaved changes.", status: previewBackendLabel.value, badge: "Live preview" };
-});
 
 function optionValue(option: JsonRow) { return String(option.value ?? option.id ?? ""); }
 function optionLabel(option: JsonRow) { return String(option.label ?? option.name ?? option.value ?? option.id ?? ""); }
@@ -123,19 +119,8 @@ defineExpose({ refreshWarmup });
 
 <template>
   <section class="tm-stack tm-speech-workspace">
-    <nav class="tv-tabs tm-inner-tabs tm-speech-tabs" aria-label="Speech settings areas">
-      <button type="button" :class="{ active: area === 'replies' }" @click="area = 'replies'">Reply voice</button>
-      <button type="button" :class="{ active: area === 'announcements' }" @click="area = 'announcements'">Announcements</button>
-      <button type="button" :class="{ active: area === 'playback' }" @click="area = 'playback'">Playback & test</button>
-    </nav>
     <div v-if="error" class="tv-notice error">{{ error }}</div>
-
-    <article class="tm-form-card tm-speech-hero">
-      <header>
-        <div><span class="tv-eyebrow">{{ areaIntro.eyebrow }}</span><h3>{{ areaIntro.title }}</h3><p>{{ areaIntro.description }}</p></div>
-        <div class="tm-speech-hero-status"><span><i />{{ areaIntro.status }}</span><b>{{ areaIntro.badge }}</b></div>
-      </header>
-    </article>
+    <header class="tvoice-bar"><div><h2>Speaking</h2><p>Choose a voice for replies and announcements.</p></div><button class="tv-button" type="button" @click="previewOpen = true">Preview voices</button></header>
 
     <article v-if="warmup.running || warmupItems.length" class="tm-form-card tm-speech-warmup" :class="{ complete: !warmup.running && !warmupHasErrors, error: warmupHasErrors }">
       <header><div><span class="tv-eyebrow">Voice runtime</span><h3>{{ warmup.running ? "Preparing voice models" : warmupHasErrors ? "Voice model needs attention" : "Voice models are ready" }}</h3><p>{{ warmup.running ? "Tater is loading the selected local speech engines in the background." : warmupHasErrors ? "One or more voice models could not be prepared." : "The latest voice-model preparation finished successfully." }}</p></div><span class="tm-speech-status-chip">{{ warmup.running ? "Working" : warmupHasErrors ? "Check status" : "Ready" }}</span></header>
@@ -143,24 +128,23 @@ defineExpose({ refreshWarmup });
       <div v-else class="tm-speech-ready"><i>{{ warmupHasErrors ? "!" : "✓" }}</i><span>{{ warmupItems.length }} voice {{ warmupItems.length === 1 ? "item" : "items" }} checked</span></div>
     </article>
 
-    <TtsProfile v-if="area === 'replies'" scope="direct" :draft="draft" :ui="speechUi" :endpoints="endpoints" @dirty="dirty" @notify="(message, tone) => emit('notify', message, tone)" />
-
-    <template v-else-if="area === 'announcements'">
-      <TtsProfile scope="announcement" :draft="draft" :ui="announcementUi" :endpoints="endpoints" @dirty="dirty" @notify="(message, tone) => emit('notify', message, tone)" />
-      <article class="tm-form-card tm-speech-duck-card"><header><div><span class="tv-eyebrow">Audio focus</span><h3>Lower other audio during announcements</h3><p>Fade satellite playback down before Tater speaks, then restore it smoothly.</p></div><span class="tm-speech-status-chip">{{ Number(draft.speech_satellite_ducking_target_percent || 0) }}% target</span></header><div class="tm-field-grid">
+    <TtsProfile scope="direct" :draft="draft" :ui="speechUi" :endpoints="endpoints" @dirty="dirty" @notify="(message, tone) => emit('notify', message, tone)" />
+    <TtsProfile scope="announcement" :draft="draft" :ui="announcementUi" :endpoints="endpoints" @dirty="dirty" @notify="(message, tone) => emit('notify', message, tone)" />
+      <article class="tm-form-card tm-speech-duck-card"><header><div><h3>Lower other audio during announcements</h3><p>Fade satellite playback down before Tater speaks, then restore it smoothly.</p></div><span class="tm-speech-status-chip">{{ Number(draft.speech_satellite_ducking_target_percent || 0) }}% target</span></header><div class="tm-field-grid">
         <label class="tm-field tm-field-wide"><span class="tm-field-label">Background audio target</span><div class="tm-speech-range-field"><input v-model="draft.speech_satellite_ducking_target_percent" type="range" min="0" max="100" step="1" @input="dirty" /><input v-model="draft.speech_satellite_ducking_target_percent" type="number" min="0" max="100" @input="dirty" /></div><small>0% silences other audio; 100% leaves it unchanged.</small></label>
         <label class="tm-field"><span class="tm-field-label">Fade down time</span><input v-model="draft.speech_satellite_ducking_attack_ms" type="number" min="0" step="10" @input="dirty" /><small>Milliseconds before the announcement begins.</small></label>
         <label class="tm-field"><span class="tm-field-label">Restore time</span><input v-model="draft.speech_satellite_ducking_release_ms" type="number" min="0" step="10" @input="dirty" /><small>Milliseconds to return to the previous volume.</small></label>
       </div></article>
-    </template>
-
-    <article v-else class="tm-form-card tm-preview-card tm-speech-preview-card">
-      <header><div><span class="tv-eyebrow">Try it now</span><h3>Voice preview</h3><p>The preview uses the values currently on screen, even before you save them.</p></div><span class="tm-speech-status-chip">{{ previewBackendLabel }}</span></header>
+    <FocusedWorkspace :open="previewOpen" title="Voice preview" description="Uses the values currently on screen, including unsaved changes." back-label="Speaking" @close="previewOpen = false">
+    <div v-if="error" class="tv-notice error" role="alert">{{ error }}</div>
+    <article class="tm-form-card tm-preview-card tm-speech-preview-card">
+      <header><h3>{{ previewBackendLabel }}</h3></header>
       <div class="tm-speech-profile-switch" role="group" aria-label="Voice profile to preview"><button type="button" :class="{ active: previewScope === 'direct' }" @click="previewScope = 'direct'"><i>↗</i><span><strong>Reply voice</strong><small>Normal conversation</small></span></button><button type="button" :class="{ active: previewScope === 'announcement' }" @click="previewScope = 'announcement'"><i>⌂</i><span><strong>Announcement voice</strong><small>Proactive and whole-home speech</small></span></button></div>
       <div class="tm-field-grid">
         <label class="tm-field tm-field-wide"><span class="tm-field-label">What should Tater say?</span><textarea v-model="previewText" placeholder="Type a short sentence to preview." /></label>
       </div>
       <div class="tm-speech-preview-actions"><button class="tv-button primary" type="button" :disabled="previewBusy || !previewText.trim()" @click="preview">{{ previewBusy ? "Generating voice…" : "Generate & play preview" }}</button><div v-if="previewUrl" class="tm-speech-audio-player"><span>Latest preview</span><audio ref="previewAudio" :src="previewUrl" controls /></div></div>
     </article>
+    </FocusedWorkspace>
   </section>
 </template>

@@ -6,7 +6,7 @@ import re as _re
 from urllib.parse import urljoin, urlparse
 
 import requests
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 PORTAL_DIR = os.getenv("TATER_PORTAL_DIR", "portals")
 PORTAL_BUILTIN_DIR = os.getenv("TATER_PORTAL_BUILTIN_DIR", "")

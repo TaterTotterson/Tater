@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { getJson, postJson } from "../../shared/api";
+import FocusedWorkspace from "./FocusedWorkspace.vue";
+import SettingsListRow from "./PeopleSettingsRow.vue";
 import type { RedisConnectionStatus, RedisEncryptionStatus } from "../types";
 
 const props = defineProps<{
@@ -38,7 +40,24 @@ const busyAction = ref("");
 const refreshing = ref(false);
 const error = ref("");
 const notice = ref("");
+const editor = ref<"connection" | "encryption" | "health">();
 let refreshTimer: number | null = null;
+
+function openEditor(next: NonNullable<typeof editor.value>) {
+  notice.value = "";
+  editor.value = next;
+}
+
+function closeEditor(navigation = false) {
+  if (busyAction.value) return;
+  if (dirty.value && !navigation && !window.confirm("Discard your unsaved Redis changes?")) return;
+  if (dirty.value) {
+    hydrateDraft(status.value);
+    dirty.value = false;
+  }
+  notice.value = "";
+  editor.value = undefined;
+}
 
 function text(value: unknown): string {
   return String(value ?? "").trim();
@@ -314,7 +333,9 @@ const encryptionMessage = computed(() => {
     : "Encryption key ready. Live encryption is disabled.";
   return "No encryption key exists yet. Encrypting live Redis will create one automatically.";
 });
-const storageLabel = computed(() => status.value.internal ? "Internal" : text(status.value.host) || "External");
+const connectionSummary = computed(() => status.value.internal
+  ? "Internal Redis · Managed by Tater"
+  : ["External Redis", status.value.host].filter(Boolean).join(" · "));
 
 watch(() => props.initialStatus, (next) => applyStatus(next || {}, !dirty.value), { immediate: true });
 watch(() => props.initialEncryptionStatus, (next) => { encryption.value = normalizeEncryption(next); }, { immediate: true });
@@ -333,155 +354,145 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
 </script>
 
 <template>
-  <section class="tset-resource tredis-resource">
-    <section class="tv-panel tredis-hero">
-      <div>
-        <span class="tv-eyebrow">Live data service</span>
-        <h2>Redis connection and encryption</h2>
-        <p>Connection health refreshes automatically while unsaved form edits stay untouched.</p>
-      </div>
-      <div class="tredis-hero-actions">
-        <span class="tv-live-pill" :class="{ warning: !connected }"><i />{{ refreshing ? "Updating" : connected ? "Connected" : "Needs attention" }}</span>
+  <section class="tpa-section tsys-settings">
+    <header class="tpa-heading">
+      <div><h2>Redis storage</h2><p>Storage for Tater’s settings and runtime data.</p></div>
+      <div class="tpa-actions">
+        <span class="tpa-status" :class="connected ? 'good' : 'pending'" role="status">{{ refreshing ? "Updating" : connected ? "Connected" : "Needs attention" }}</span>
         <button class="tv-button" type="button" :disabled="Boolean(busyAction) || refreshing" @click="refresh(false)">Refresh</button>
       </div>
+    </header>
+    <div v-if="!editor && (notice || error || status.fallback_reason)" class="tpa-section">
+      <div v-if="notice || error" class="tv-notice" :class="{ error: Boolean(error) }" aria-live="polite">{{ error || notice }}</div>
+      <div v-if="status.fallback_reason" class="tv-notice error">Redis recovered to the internal store. {{ status.fallback_reason }}</div>
+    </div>
+
+    <section class="tpa-list">
+      <SettingsListRow title="Redis connection" :description="connectionSummary" icon="database">
+        <template #actions><button class="tv-button" type="button" aria-label="Manage Redis connection" @click="openEditor('connection')">Manage</button></template>
+      </SettingsListRow>
+      <SettingsListRow title="Encryption" :description="!encryptionAvailable ? 'Redis encryption tools are unavailable.' : encryptionEnabled ? 'Redis values are encrypted at rest.' : 'Redis values are stored in plaintext.'" icon="lock">
+        <template #actions>
+          <span class="tpa-status" :class="{ good: encryptionEnabled && encryptionAvailable }">{{ !encryptionAvailable ? "Unavailable" : encryptionEnabled ? "Enabled" : "Off" }}</span>
+          <button class="tv-button" type="button" aria-label="Manage encryption" @click="openEditor('encryption')">Manage</button>
+        </template>
+      </SettingsListRow>
+      <SettingsListRow title="Storage health" description="Configuration files, data location, and process details." icon="activity">
+        <template #actions><button class="tv-button" type="button" aria-label="View storage health" @click="openEditor('health')">View details</button></template>
+      </SettingsListRow>
     </section>
 
-    <div class="tm-metrics tredis-metrics">
-      <article><span>Mode</span><strong>{{ internalMode ? "Internal" : "External" }}</strong></article>
-      <article><span>Connection</span><strong>{{ connected ? "Healthy" : "Unavailable" }}</strong></article>
-      <article><span>Store</span><strong>{{ storageLabel }}</strong></article>
-      <article><span>Encryption</span><strong>{{ encryptionEnabled ? "Enabled" : "Disabled" }}</strong></article>
-    </div>
+    <FocusedWorkspace :open="Boolean(editor)" :title="editor === 'connection' ? 'Redis connection' : editor === 'encryption' ? 'Encryption' : 'Storage health'"
+      back-label="Storage" :description="editor === 'connection' ? connectionMessage : editor === 'encryption' ? encryptionMessage : 'Connection details for diagnostics and recovery.'"
+      @close="closeEditor">
+      <div class="tpa-section tpa-detail tsys-settings">
+        <div v-if="notice || error" class="tv-notice" :class="{ error: Boolean(error) }" aria-live="polite">{{ error || notice }}</div>
+        <div v-if="status.fallback_reason" class="tv-notice error">Redis recovered to the internal store. {{ status.fallback_reason }}</div>
 
-    <div v-if="notice || error" class="tv-notice" :class="{ error: Boolean(error) }" aria-live="polite">{{ error || notice }}</div>
-    <div v-if="status.fallback_reason" class="tv-notice error" aria-live="polite">
-      Redis recovered to the internal store: {{ status.fallback_reason }}
-    </div>
+        <template v-if="editor === 'connection'">
+          <fieldset class="tpa-box tpa-section tsys-fields" :disabled="Boolean(busyAction)">
+            <div class="tv-form-grid tsys-redis-fields">
+              <label>
+                Mode
+                <select v-model="draft.mode" :disabled="Boolean(busyAction)" @change="markDirty">
+                  <option value="internal">Internal</option>
+                  <option value="external">External</option>
+                </select>
+              </label>
+              <label v-if="internalMode">
+                Internal data file
+                <input v-model="draft.data_path" type="text" :disabled="Boolean(busyAction)" @input="markDirty" />
+              </label>
+              <template v-else>
+                <label>
+                  Host
+                  <input v-model="draft.host" type="text" :disabled="Boolean(busyAction)" @input="markDirty" />
+                </label>
+                <label>
+                  Port
+                  <input v-model.number="draft.port" type="number" min="1" max="65535" :disabled="Boolean(busyAction)" @input="markDirty" />
+                </label>
+                <label>
+                  Username <small>Optional</small>
+                  <input v-model="draft.username" type="text" autocomplete="username" :disabled="Boolean(busyAction)" @input="markDirty" />
+                </label>
+                <label>
+                  Password <small>{{ status.password_set ? "Leave blank to keep the saved password" : "Optional" }}</small>
+                  <input v-model="draft.password" type="password" autocomplete="new-password" :placeholder="status.password_set ? 'Saved password will be kept' : ''" :disabled="Boolean(busyAction)" @input="markDirty" />
+                </label>
+              </template>
+              <label>
+                Database
+                <input v-model.number="draft.db" type="number" min="0" :disabled="Boolean(busyAction)" @input="markDirty" />
+              </label>
+              <template v-if="!internalMode">
+                <label class="tv-toggle tsys-toggle full">
+                  <input v-model="draft.use_tls" class="tv-checkbox" type="checkbox" :disabled="Boolean(busyAction)" @change="markDirty" />
+                  <span><strong>Use TLS</strong><small>Encrypt the Redis network connection.</small></span>
+                </label>
+                <label class="tv-toggle tsys-toggle full">
+                  <input v-model="draft.verify_tls" class="tv-checkbox" type="checkbox" :disabled="Boolean(busyAction) || !draft.use_tls" @change="markDirty" />
+                  <span><strong>Verify TLS certificate</strong><small>Recommended for external Redis.</small></span>
+                </label>
+                <label v-if="draft.use_tls" class="full">
+                  CA certificate path <small>Optional</small>
+                  <input v-model="draft.ca_cert_path" type="text" :disabled="Boolean(busyAction)" @input="markDirty" />
+                </label>
+              </template>
+            </div>
+            <div class="tpa-actions">
+              <button class="tv-button" type="button" @click="testConnection">{{ busyAction === "test" ? "Testing…" : "Test Connection" }}</button>
+              <button class="tv-button" type="button" :disabled="!canMigrate"
+                :title="status.internal ? 'Redis is already internal.' : !connected ? 'Connect external Redis before migrating.' : ''" @click="migrateToInternal">
+                {{ busyAction === "migrate" ? "Migrating…" : "Migrate to Internal" }}
+              </button>
+            </div>
+          </fieldset>
+          <footer class="tpa-actions tsys-save">
+            <button class="tv-button primary" type="button" :disabled="Boolean(busyAction) || !dirty" @click="save">{{ busyAction === "save" ? "Saving…" : "Save Redis Settings" }}</button>
+          </footer>
+        </template>
 
-    <div class="tredis-grid">
-      <section class="tv-panel tset-form-card tredis-connection-card">
-        <header class="tv-panel-head">
-          <div>
-            <span class="tv-eyebrow">Connection</span>
-            <h2>Redis server</h2>
-            <p>{{ connectionMessage }}</p>
-          </div>
-          <span class="tredis-state" :class="{ connected }"><i />{{ connected ? "Live" : "Offline" }}</span>
-        </header>
+        <template v-else-if="editor === 'encryption'">
+          <section class="tpa-box tpa-section">
+            <header class="tpa-heading">
+              <h2>Live value encryption</h2>
+              <span class="tpa-status" :class="encryptionEnabled ? 'good' : 'pending'">{{ encryptionEnabled ? "Encrypted" : "Plaintext" }}</span>
+            </header>
+            <p class="tpa-muted">Encrypting transforms existing values, creates a key when needed, and encrypts future writes. Decrypting returns stored values and future writes to plaintext.</p>
+            <div class="tpa-actions">
+              <button class="tv-button primary" type="button" :disabled="Boolean(busyAction) || !connected || !encryptionAvailable || encryptionEnabled" @click="encryptLive">
+                {{ busyAction === "encrypt" ? "Encrypting…" : "Encrypt Live Redis" }}
+              </button>
+              <button class="tv-button danger" type="button" :disabled="Boolean(busyAction) || !connected || !encryptionAvailable || !encryptionEnabled" @click="decryptLive">
+                {{ busyAction === "decrypt" ? "Decrypting…" : "Decrypt Live Redis" }}
+              </button>
+            </div>
+          </section>
+          <details class="tpa-box tsys-disclosure">
+            <summary>Key &amp; encryption details</summary>
+            <dl class="tpa-facts">
+              <div><dt>Key file</dt><dd>{{ encryption.key_path || "Not available" }}</dd></div>
+              <div><dt>Mode state file</dt><dd>{{ encryption.live_encryption_state_path || "Not available" }}</dd></div>
+              <div><dt>Last updated</dt><dd>{{ encryption.live_encryption_updated || "Not recorded" }}</dd></div>
+              <div><dt>Key fingerprint</dt><dd>{{ encryption.key_fingerprint || "Not created" }}</dd></div>
+            </dl>
+          </details>
+        </template>
 
-        <div class="tv-form-grid">
-          <label>
-            Mode
-            <select v-model="draft.mode" :disabled="Boolean(busyAction)" @change="markDirty">
-              <option value="internal">Internal</option>
-              <option value="external">External</option>
-            </select>
-          </label>
-          <label v-if="internalMode">
-            Internal data file
-            <input v-model="draft.data_path" type="text" :disabled="Boolean(busyAction)" @input="markDirty" />
-          </label>
-          <template v-else>
-            <label>
-              Host
-              <input v-model="draft.host" type="text" :disabled="Boolean(busyAction)" @input="markDirty" />
-            </label>
-            <label>
-              Port
-              <input v-model.number="draft.port" type="number" min="1" max="65535" :disabled="Boolean(busyAction)" @input="markDirty" />
-            </label>
-            <label>
-              Username <small>Optional</small>
-              <input v-model="draft.username" type="text" autocomplete="username" :disabled="Boolean(busyAction)" @input="markDirty" />
-            </label>
-            <label>
-              Password <small>{{ status.password_set ? "Leave blank to keep the saved password" : "Optional" }}</small>
-              <input v-model="draft.password" type="password" autocomplete="new-password" :placeholder="status.password_set ? 'Saved password will be kept' : ''" :disabled="Boolean(busyAction)" @input="markDirty" />
-            </label>
-          </template>
-          <label>
-            Database
-            <input v-model.number="draft.db" type="number" min="0" :disabled="Boolean(busyAction)" @input="markDirty" />
-          </label>
-          <template v-if="!internalMode">
-            <label class="tv-toggle tredis-toggle">
-              <input v-model="draft.use_tls" class="tv-checkbox" type="checkbox" :disabled="Boolean(busyAction)" @change="markDirty" />
-              <span><strong>Use TLS</strong><small>Encrypt the Redis network connection.</small></span>
-            </label>
-            <label class="tv-toggle tredis-toggle">
-              <input v-model="draft.verify_tls" class="tv-checkbox" type="checkbox" :disabled="Boolean(busyAction) || !draft.use_tls" @change="markDirty" />
-              <span><strong>Verify TLS certificate</strong><small>Recommended for external Redis.</small></span>
-            </label>
-            <label v-if="draft.use_tls" class="full">
-              CA certificate path <small>Optional</small>
-              <input v-model="draft.ca_cert_path" type="text" :disabled="Boolean(busyAction)" @input="markDirty" />
-            </label>
-          </template>
-        </div>
-
-        <div class="tredis-card-actions">
-          <button class="tv-button" type="button" :disabled="Boolean(busyAction)" @click="testConnection">
-            {{ busyAction === "test" ? "Testing…" : "Test Connection" }}
-          </button>
-          <button class="tv-button" type="button" :disabled="!canMigrate" :title="status.internal ? 'Redis is already internal.' : !connected ? 'Connect external Redis before migrating.' : ''" @click="migrateToInternal">
-            {{ busyAction === "migrate" ? "Migrating…" : "Migrate to Internal" }}
-          </button>
-        </div>
-      </section>
-
-      <section class="tv-panel tset-form-card tredis-encryption-card">
-        <header class="tv-panel-head">
-          <div>
-            <span class="tv-eyebrow">At-rest protection</span>
-            <h2>Live value encryption</h2>
-            <p>{{ encryptionMessage }}</p>
-          </div>
-          <span class="tredis-state" :class="{ connected: encryptionEnabled }"><i />{{ encryptionEnabled ? "Encrypted" : "Plaintext" }}</span>
-        </header>
-
-        <dl class="tredis-details">
-          <div><dt>Key file</dt><dd>{{ encryption.key_path || "Not available" }}</dd></div>
-          <div><dt>Mode state file</dt><dd>{{ encryption.live_encryption_state_path || "Not available" }}</dd></div>
-          <div><dt>Last updated</dt><dd>{{ encryption.live_encryption_updated || "Not recorded" }}</dd></div>
-          <div><dt>Key fingerprint</dt><dd>{{ encryption.key_fingerprint || "Not created" }}</dd></div>
-        </dl>
-
-        <p class="tredis-help">Encrypt transforms existing values in place, creates a key when needed, and encrypts future writes. Decrypt reverses the values and returns future writes to plaintext.</p>
-        <div class="tredis-card-actions">
-          <button class="tv-button" type="button" :disabled="Boolean(busyAction) || !connected || !encryptionAvailable || encryptionEnabled" @click="encryptLive">
-            {{ busyAction === "encrypt" ? "Encrypting…" : "Encrypt Live Redis" }}
-          </button>
-          <button class="tv-button danger" type="button" :disabled="Boolean(busyAction) || !connected || !encryptionAvailable || !encryptionEnabled" @click="decryptLive">
-            {{ busyAction === "decrypt" ? "Decrypting…" : "Decrypt Live Redis" }}
-          </button>
-        </div>
-      </section>
-
-      <section class="tv-panel tredis-runtime-card">
-        <header>
-          <span class="tv-eyebrow">Runtime details</span>
-          <h2>Storage health</h2>
-          <p>Useful paths and process details for recovery and diagnostics.</p>
-        </header>
-        <dl class="tredis-details compact">
-          <div><dt>Configuration source</dt><dd>{{ status.source || "Unknown" }}</dd></div>
-          <div><dt>Configuration file</dt><dd>{{ status.config_path || "Not reported" }}</dd></div>
-          <div><dt>Data directory</dt><dd>{{ status.data_dir || "External service" }}</dd></div>
-          <div><dt>Socket</dt><dd>{{ status.socket_path || "TCP connection" }}</dd></div>
-          <div><dt>Managed process</dt><dd>{{ status.redis_managed ? "Yes" : "No" }}</dd></div>
-          <div><dt>Process ID</dt><dd>{{ status.redis_pid || "Not reported" }}</dd></div>
-        </dl>
-      </section>
-    </div>
-
-    <section class="tset-save-bar tredis-save-bar">
-      <div>
-        <strong>{{ dirty ? "Unsaved Redis changes" : "Redis settings are synchronized" }}</strong>
-        <span>Live health continues to refresh without replacing edits in progress.</span>
+        <section v-else-if="editor === 'health'" class="tpa-box tpa-section">
+          <header class="tpa-heading"><h2>Redis runtime</h2></header>
+          <dl class="tpa-facts">
+            <div><dt>Connection</dt><dd>{{ connected ? "Connected" : "Unavailable" }}</dd></div>
+            <div><dt>Configuration source</dt><dd>{{ status.source || "Unknown" }}</dd></div>
+            <div><dt>Configuration file</dt><dd>{{ status.config_path || "Not reported" }}</dd></div>
+            <div><dt>Data directory</dt><dd>{{ status.data_dir || "External service" }}</dd></div>
+            <div><dt>Socket</dt><dd>{{ status.socket_path || "TCP connection" }}</dd></div>
+            <div><dt>Managed process</dt><dd>{{ status.redis_managed ? "Yes" : "No" }}</dd></div>
+            <div><dt>Process ID</dt><dd>{{ status.redis_pid || "Not reported" }}</dd></div>
+          </dl>
+        </section>
       </div>
-      <button class="tv-button primary" type="button" :disabled="Boolean(busyAction) || !dirty" @click="save">
-        {{ busyAction === "save" ? "Saving…" : "Save Redis Settings" }}
-      </button>
-    </section>
+    </FocusedWorkspace>
   </section>
 </template>

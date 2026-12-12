@@ -2,7 +2,7 @@ import type { JsonRow } from "../../types";
 
 export const satelliteWorkspaceTabs = [
   { id: "room", label: "Room & audio" },
-  { id: "voice", label: "Voice & lights" },
+  { id: "voice", label: "Voice & controls" },
   { id: "display", label: "Display" },
   { id: "info", label: "Device info" },
 ] as const;
@@ -21,7 +21,7 @@ export function satelliteSettingsChange(fields: JsonRow[], key: string, value: u
 }
 
 // Classify whole groups so descriptions, previews, and dependent fields stay
-// together. Unrecognized groups remain accessible under Voice & lights.
+// together. Unrecognized groups remain accessible under Voice & controls.
 export function satelliteSettingsTab(group: JsonRow): SatelliteWorkspaceTab {
   const key = String(group.key || "").toLowerCase();
   const label = String(group.label || "").toLowerCase();

@@ -224,6 +224,7 @@ class SpudexRunRequest(BaseModel):
 
 class SpudexChatRequest(BaseModel):
     message: str = ""
+    question_id: Optional[str] = None
     session_id: Optional[str] = None
     project_id: Optional[str] = None
     mode: Optional[str] = None
@@ -268,6 +269,7 @@ class HfModelDownloadItemRequest(BaseModel):
     model_id: Optional[str] = None
     filename: Optional[str] = None
     task: Optional[str] = None
+    include_speculative_drafts: bool = True
 
 
 class LocalLlmModelDeleteRequest(BaseModel):

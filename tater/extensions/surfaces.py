@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Dict
-from tater_paths import APP_ROOT
+from tater.runtime.paths import APP_ROOT
 
 logger = logging.getLogger("tateros")
 

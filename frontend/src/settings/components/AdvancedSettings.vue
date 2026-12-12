@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import { postJson } from "../../shared/api";
+import FocusedWorkspace from "./FocusedWorkspace.vue";
+import SettingsListRow from "./PeopleSettingsRow.vue";
 import type { AdvancedSettings, JsonRow } from "../types";
 
 const props = defineProps<{
   settings: AdvancedSettings;
+  section?: string;
   endpoint: string;
   clearChatEndpoint: string;
   chatApiUrl: string;
@@ -32,13 +35,11 @@ const clearingChat = ref(false);
 const dirty = ref(false);
 const error = ref("");
 const notice = ref("");
+const editor = ref<"api" | "satellite" | "clear">();
 
 const adminOptions = computed(() => {
-  const values = new Set([
-    ...(Array.isArray(props.settings.admin_plugin_options) ? props.settings.admin_plugin_options : []),
-    ...(Array.isArray(props.settings.admin_only_plugins) ? props.settings.admin_only_plugins : []),
-    ...(Array.isArray(props.settings.admin_only_plugins_defaults) ? props.settings.admin_only_plugins_defaults : []),
-  ].map((value) => String(value || "").trim()).filter(Boolean));
+  const installed = props.settings.admin_plugin_options || [];
+  const values = new Set(installed.map((value) => value.trim().toLowerCase()).filter(Boolean));
   return [...values].sort((left, right) => left.localeCompare(right));
 });
 
@@ -82,10 +83,32 @@ function generateKey() {
 }
 
 function useAdminDefaults() {
-  selectedAdmins.value = Array.isArray(props.settings.admin_only_plugins_defaults)
-    ? [...props.settings.admin_only_plugins_defaults]
-    : [];
+  const visible = new Set(adminOptions.value);
+  const defaults = new Set(props.settings.admin_only_plugins_defaults || []);
+  selectedAdmins.value = [
+    ...selectedAdmins.value.filter((plugin) => !visible.has(plugin)),
+    ...adminOptions.value.filter((plugin) => defaults.has(plugin)),
+  ];
   markDirty();
+}
+
+function openEditor(next: NonNullable<typeof editor.value>) {
+  error.value = "";
+  notice.value = "";
+  editor.value = next;
+}
+
+function closeEditor(navigation = false) {
+  if (saving.value || clearingChat.value) return;
+  if (dirty.value && !navigation && !window.confirm("Discard your unsaved changes?")) return;
+  syncFromSettings(props.settings);
+  error.value = "";
+  editor.value = undefined;
+}
+
+function toolLabel(id: string) {
+  const name = id.replace(/[_-]+/g, " ");
+  return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
 function generateDeveloperKey() {
@@ -99,29 +122,27 @@ function generateDeveloperKey() {
   markDirty();
 }
 
-async function save() {
+async function save(scope: "api" | "satellite" | "tools") {
   saving.value = true;
   error.value = "";
   notice.value = "";
-  const payload: Record<string, unknown> = {
-    tater_api_enabled: Boolean(draft.tater_api_enabled),
-    tater_api_mode: draft.tater_api_mode,
-    tater_api_hydra_tools_enabled: Boolean(draft.tater_api_hydra_tools_enabled),
-    admin_only_plugins: [...selectedAdmins.value],
-  };
-  if (apiKey.value.trim()) payload.tater_api_key = apiKey.value.trim();
-  if (
-    Boolean(draft.satellite_command_api_enabled) !== Boolean(props.settings.satellite_command_api_enabled)
-    || developerKey.value.trim()
-  ) {
-    payload.satellite_command_api_enabled = Boolean(draft.satellite_command_api_enabled);
+  const payload: Record<string, unknown> = {};
+  if (scope === "api") {
+    payload.tater_api_enabled = draft.tater_api_enabled;
+    payload.tater_api_mode = draft.tater_api_mode;
+    payload.tater_api_hydra_tools_enabled = draft.tater_api_hydra_tools_enabled;
+    if (apiKey.value.trim()) payload.tater_api_key = apiKey.value.trim();
+  } else if (scope === "satellite") {
+    payload.satellite_command_api_enabled = draft.satellite_command_api_enabled;
     if (developerKey.value.trim()) payload.satellite_command_api_key = developerKey.value.trim();
+  } else {
+    payload.admin_only_plugins = [...selectedAdmins.value];
   }
   try {
     const next = await postJson<AdvancedSettings>(props.endpoint, payload);
     emit("saved", next);
     syncFromSettings(next);
-    notice.value = "Advanced settings saved and synchronized.";
+    notice.value = scope === "api" ? "Application access saved." : scope === "satellite" ? "Developer access saved." : "Tool permissions saved.";
     emit("notify", notice.value, "success");
   } catch (saveError) {
     error.value = saveError instanceof Error ? saveError.message : "Advanced settings could not be saved.";
@@ -132,11 +153,11 @@ async function save() {
 }
 
 async function clearChat() {
-  if (!window.confirm("Clear chat history and uploaded chat attachments now?")) return;
   clearingChat.value = true;
   error.value = "";
   try {
     await postJson<JsonRow>(props.clearChatEndpoint);
+    editor.value = undefined;
     notice.value = "Chat history and uploaded attachments cleared.";
     emit("notify", notice.value, "success");
   } catch (clearError) {
@@ -158,117 +179,136 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
 </script>
 
 <template>
-  <section class="tset-resource">
-    <div v-if="notice || error" class="tv-notice" :class="{ error: Boolean(error) }" aria-live="polite">
+  <section class="tpa-section tsys-settings">
+    <div v-if="!editor && (notice || error)" class="tv-notice" :class="{ error: Boolean(error) }" aria-live="polite">
       {{ error || notice }}
     </div>
 
-    <div class="tset-resource-grid">
-      <section class="tv-panel tset-form-card">
-        <header>
-          <span class="tv-eyebrow">OpenAI-compatible API</span>
-          <h2>Local application access</h2>
-          <p>Allow other applications to call Tater’s Base model directly or through Hydra.</p>
-        </header>
-        <div class="tadvanced-api-guide">
-          <div class="tadvanced-api-guide-title">
-            <span>Quick setup</span>
-            <strong>The request’s model chooses the route</strong>
-            <small>Send the saved key as <code>Authorization: Bearer …</code></small>
-          </div>
-          <div>
-            <code>tater/base</code>
-            <span><strong>Direct</strong><small>Uses the Base LLM without Hydra.</small></span>
-          </div>
-          <div>
-            <code>tater/hydra</code>
-            <span><strong>Hydra</strong><small>Uses Hydra; tool access follows the setting below.</small></span>
-          </div>
-          <p><code>GET /v1/models</code> lists available IDs. Other model IDs use <strong>Default mode</strong>.</p>
+    <template v-if="section === 'tool-permissions'">
+      <header class="tpa-heading">
+        <div>
+          <h2>Administrator-only tools</h2>
+          <p>Limit selected Verbas to linked People marked as administrators.</p>
         </div>
-        <div class="tv-form-grid">
-          <label class="tv-toggle">
-            <input v-model="draft.tater_api_enabled" class="tv-checkbox" type="checkbox" @change="markDirty" />
-            <span><strong>Enable API</strong><small>When disabled, the v1 endpoints reject requests.</small></span>
-          </label>
-          <label>
-            Default mode
-            <select v-model="draft.tater_api_mode" @change="markDirty">
-              <option value="direct">Direct Base LLM</option>
-              <option value="hydra">Hydra</option>
-            </select>
-          </label>
-          <label class="full">
-            API key
-            <div class="tset-input-action">
-              <input v-model="apiKey" :type="apiKeyVisible ? 'text' : 'password'" autocomplete="new-password" :placeholder="settings.tater_api_key_set ? 'Enter a new key to replace the saved key' : 'Generate a key before enabling clients'" @input="markDirty" />
-              <button class="tv-button" type="button" @click="generateKey">Generate</button>
-            </div>
-            <small>{{ apiKeyStatus }}</small>
-          </label>
-          <label class="tv-toggle">
-            <input v-model="draft.tater_api_hydra_tools_enabled" class="tv-checkbox" type="checkbox" @change="markDirty" />
-            <span><strong>Hydra tool use</strong><small>Only applies to requests running in Hydra mode.</small></span>
-          </label>
-          <div class="tset-endpoints">
-            <span>Chat</span><code>{{ chatApiUrl }}</code>
-            <span>Models</span><code>{{ modelsApiUrl }}</code>
-          </div>
-        </div>
-      </section>
-
-      <section class="tv-panel tset-form-card">
-        <header>
-          <span class="tv-eyebrow">Authorization</span>
-          <h2>Admin tool gating</h2>
-          <p>Selected Verbas are limited to linked People marked as administrators.</p>
-        </header>
-        <label class="tset-admin-select">
-          Admin-only plugin IDs
-          <select v-model="selectedAdmins" multiple size="14" @change="markDirty">
-            <option v-for="plugin in adminOptions" :key="plugin" :value="plugin">{{ plugin }}</option>
-          </select>
-          <small>Kernel tools remain admin-only whenever at least one Person is marked as an administrator.</small>
+        <button class="tv-button" type="button" :disabled="saving || !adminOptions.length" @click="useAdminDefaults">Reset to defaults</button>
+      </header>
+      <fieldset class="tpa-box tsys-tool-list" :disabled="saving">
+        <legend class="visually-hidden">Administrator-only Verbas</legend>
+        <label v-for="plugin in adminOptions" :key="plugin" class="tsys-tool">
+          <span><strong>{{ toolLabel(plugin) }}</strong><small>{{ plugin }}</small></span>
+          <input v-model="selectedAdmins" :value="plugin" class="tv-checkbox" type="checkbox" @change="markDirty" />
         </label>
-        <button class="tv-button" type="button" @click="useAdminDefaults">Reset to defaults</button>
-      </section>
+        <p v-if="!adminOptions.length" class="tpa-muted">No Verbas are installed.</p>
+        <p class="tpa-muted">Kernel tools require an administrator whenever at least one Person is marked as an administrator.</p>
+      </fieldset>
+      <footer class="tpa-actions tsys-save">
+        <button class="tv-button primary" type="button" :disabled="saving || !dirty" @click="save('tools')">
+          {{ saving ? "Saving…" : "Save tool permissions" }}
+        </button>
+      </footer>
+    </template>
 
-      <section class="tv-panel tset-form-card">
-        <header>
-          <span class="tv-eyebrow">Developer access</span>
-          <h2>Satellite command API</h2>
-          <p>Allow development tools to send raw commands to paired satellites. Configure this from an administrator account. Requests require a separate developer key.</p>
-        </header>
-        <div class="tv-form-grid">
-          <label class="tv-toggle">
-            <input v-model="draft.satellite_command_api_enabled" class="tv-checkbox" type="checkbox" @change="markDirty" />
-            <span><strong>Enable satellite command API</strong><small>Off by default, including after this security update. Enable only while needed for development.</small></span>
-          </label>
-          <label class="full">
-            Developer key
-            <div class="tset-input-action">
-              <input v-model="developerKey" :type="developerKeyVisible ? 'text' : 'password'" autocomplete="new-password" :placeholder="settings.satellite_command_api_key_set ? 'Leave blank to keep the saved key' : 'Generate a key before enabling developer access'" @input="markDirty" />
-              <button class="tv-button" type="button" @click="generateDeveloperKey">Generate</button>
+    <template v-else-if="section === 'chat-data'">
+      <header class="tpa-heading"><h2>WebUI chat history</h2></header>
+      <section class="tpa-list">
+        <SettingsListRow title="Clear chat history" description="Permanently delete stored WebUI messages and uploaded chat attachments." icon="chat">
+          <template #actions><button class="tv-button danger" type="button" @click="openEditor('clear')">Clear chat history</button></template>
+        </SettingsListRow>
+      </section>
+    </template>
+
+    <template v-else>
+      <header class="tpa-heading"><h2>Application access</h2></header>
+      <section class="tpa-list">
+        <SettingsListRow title="Local application API" description="OpenAI-compatible access to Tater’s Base model and Hydra." icon="code">
+          <template #actions>
+            <span class="tpa-status" :class="{ good: settings.tater_api_enabled }">{{ settings.tater_api_enabled ? "Enabled" : "Off" }}</span>
+            <button class="tv-button" type="button" aria-label="Configure local application API" @click="openEditor('api')">Configure</button>
+          </template>
+        </SettingsListRow>
+        <SettingsListRow title="Satellite command API" description="Key-protected developer access to paired satellites." icon="radio">
+          <template #actions>
+            <span class="tpa-status" :class="{ good: settings.satellite_command_api_enabled }">{{ settings.satellite_command_api_enabled ? "Enabled" : "Off" }}</span>
+            <button class="tv-button" type="button" aria-label="Configure satellite command API" @click="openEditor('satellite')">Configure</button>
+          </template>
+        </SettingsListRow>
+      </section>
+    </template>
+
+    <FocusedWorkspace :open="Boolean(editor)" :title="editor === 'api' ? 'Local application API' : editor === 'satellite' ? 'Satellite command API' : 'Clear chat history'"
+      :back-label="editor === 'clear' ? 'Chat data' : 'Application access'"
+      :description="editor === 'api' ? 'Configure access for OpenAI-compatible clients.' : editor === 'satellite' ? 'Allow development tools to send raw commands to paired satellites.' : undefined"
+      @close="closeEditor">
+      <div class="tpa-section tpa-detail tsys-settings">
+        <div v-if="notice || error" class="tv-notice" :class="{ error: Boolean(error) }" aria-live="polite">{{ error || notice }}</div>
+
+        <template v-if="editor === 'api'">
+          <fieldset class="tpa-box tpa-form tsys-fields" :disabled="saving">
+            <label class="tsys-toggle">
+              <span><strong>Enable local application API</strong><small>Allows OpenAI-compatible clients to call Tater.</small></span>
+              <input v-model="draft.tater_api_enabled" class="tv-checkbox" type="checkbox" @change="markDirty" />
+            </label>
+            <label>Default mode
+              <select v-model="draft.tater_api_mode" @change="markDirty">
+                <option value="direct">Direct Base LLM</option>
+                <option value="hydra">Hydra</option>
+              </select>
+            </label>
+            <label class="tsys-toggle">
+              <span><strong>Hydra tool use</strong><small>Applies to requests that use the Hydra route.</small></span>
+              <input v-model="draft.tater_api_hydra_tools_enabled" class="tv-checkbox" type="checkbox" @change="markDirty" />
+            </label>
+            <label>API key
+              <input v-model="apiKey" :type="apiKeyVisible ? 'text' : 'password'" autocomplete="new-password"
+                :placeholder="settings.tater_api_key_set ? 'Enter a replacement key' : 'Generate or enter a key'" @input="markDirty" />
+              <small class="tpa-muted">{{ apiKeyStatus }}</small>
+            </label>
+            <div class="tpa-actions"><button class="tv-button" type="button" @click="generateKey">Generate key</button></div>
+          </fieldset>
+          <details class="tpa-box tsys-disclosure">
+            <summary>Routes &amp; endpoints</summary>
+            <div class="tpa-section">
+              <p class="tpa-muted">The request’s model chooses the route. Other model IDs use Default mode. Send the saved key as <code>Authorization: Bearer …</code>.</p>
+              <dl class="tpa-facts">
+                <div><dt>Direct Base model</dt><dd><code>tater/base</code></dd></div>
+                <div><dt>Hydra</dt><dd><code>tater/hydra</code></dd></div>
+                <div><dt>Chat</dt><dd><code>{{ chatApiUrl }}</code></dd></div>
+                <div><dt>Models</dt><dd><code>{{ modelsApiUrl }}</code></dd></div>
+              </dl>
             </div>
-            <small>{{ developerKey ? 'Copy this key before saving. It will not be shown again.' : settings.satellite_command_api_key_set ? 'A developer key is saved.' : 'No developer key is saved.' }}</small>
-          </label>
-          <p class="full">Developer requests use <code>X-Tater-Token</code>. Normal voice, playback, and firmware updates work with this option off.</p>
-        </div>
-      </section>
+          </details>
+          <footer class="tpa-actions tsys-save">
+            <button class="tv-button primary" type="button" :disabled="saving || !dirty" @click="save('api')">{{ saving ? "Saving…" : "Save application access" }}</button>
+          </footer>
+        </template>
 
-      <section class="tv-panel tset-form-card tset-danger-card">
-        <header>
-          <span class="tv-eyebrow">Destructive maintenance</span>
-          <h2>Clear chat history</h2>
-          <p>Deletes stored WebUI messages and uploaded chat attachments.</p>
-        </header>
-        <button class="tv-button danger" type="button" :disabled="clearingChat" @click="clearChat">{{ clearingChat ? "Clearing…" : "Clear chat history" }}</button>
-      </section>
-    </div>
+        <template v-else-if="editor === 'satellite'">
+          <fieldset class="tpa-box tpa-form tsys-fields" :disabled="saving">
+            <label class="tsys-toggle">
+              <span><strong>Enable satellite command API</strong><small>Configure from an administrator account. Enable only while needed for development.</small></span>
+              <input v-model="draft.satellite_command_api_enabled" class="tv-checkbox" type="checkbox" @change="markDirty" />
+            </label>
+            <label>Developer key
+              <input v-model="developerKey" :type="developerKeyVisible ? 'text' : 'password'" autocomplete="new-password"
+                :placeholder="settings.satellite_command_api_key_set ? 'Enter a replacement key' : 'Generate or enter a key'" @input="markDirty" />
+              <small class="tpa-muted">{{ developerKey ? "Copy this key before saving. Tater only shows it here before it is saved." : settings.satellite_command_api_key_set ? "A developer key is saved." : "No developer key is saved." }}</small>
+            </label>
+            <div class="tpa-actions"><button class="tv-button" type="button" @click="generateDeveloperKey">Generate key</button></div>
+            <p class="tpa-muted">Send the separate developer key in the <code>X-Tater-Token</code> header.</p>
+          </fieldset>
+          <footer class="tpa-actions tsys-save">
+            <button class="tv-button primary" type="button" :disabled="saving || !dirty" @click="save('satellite')">{{ saving ? "Saving…" : "Save developer access" }}</button>
+          </footer>
+        </template>
 
-    <footer class="tset-save-bar">
-      <div><strong>{{ dirty ? "Unsaved changes" : "Advanced settings are synchronized" }}</strong><span>Secrets are write-only and are never returned by the server.</span></div>
-      <button class="tv-button primary" type="button" :disabled="saving || !dirty" @click="save">{{ saving ? "Saving…" : "Save advanced settings" }}</button>
-    </footer>
+        <section v-else-if="editor === 'clear'" class="tpa-box tpa-section tsys-danger">
+          <p>This permanently deletes stored WebUI messages and uploaded chat attachments.</p>
+          <div class="tpa-actions">
+            <button class="tv-button" type="button" :disabled="clearingChat" @click="closeEditor()">Cancel</button>
+            <button class="tv-button danger" type="button" :disabled="clearingChat" @click="clearChat">{{ clearingChat ? "Clearing…" : "Clear chat history" }}</button>
+          </div>
+        </section>
+      </div>
+    </FocusedWorkspace>
   </section>
 </template>

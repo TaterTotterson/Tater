@@ -7,9 +7,9 @@ from urllib.parse import unquote, urljoin, urlparse
 
 import requests
 
-import verba_registry as verba_registry_mod
-from helpers import redis_client
-from verba_kernel import expand_verba_platforms
+from tater.extensions import verbas as verba_registry_mod
+from tater.llm.runtime import redis_client
+from tater.extensions.kernel import expand_verba_platforms
 
 VERBA_DIR = os.getenv("TATER_VERBA_DIR", "verba")
 VERBA_BUILTIN_DIR = os.getenv("TATER_VERBA_BUILTIN_DIR", "")

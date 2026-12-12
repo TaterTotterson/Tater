@@ -26,8 +26,8 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import requests
 
-from helpers import redis_client
-from tater_paths import runtime_dir
+from tater.llm.runtime import redis_client
+from tater.runtime.paths import runtime_dir
 
 logger = logging.getLogger("airplay_bridge")
 

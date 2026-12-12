@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import type { JsonRow } from "../../types";
+import FocusedWorkspace from "../FocusedWorkspace.vue";
 import ModelFields from "../models/ModelFields.vue";
-import { formSections, itemForms, sectionsToValues, voiceAction } from "./runtime";
+import { filterFormSections, formSections, itemForms, sectionsToValues, voiceAction, wakeSoundKeys } from "./runtime";
 
 const props = defineProps<{ payload: JsonRow; actionEndpoint: string }>();
 const emit = defineEmits<{ refresh: []; notify: [message: string, tone?: string] }>();
@@ -13,12 +14,18 @@ const dirty = ref(false);
 const busy = ref("");
 const error = ref("");
 const notice = ref("");
+const sectionIndex = ref<number | null>(null);
 
 const sharedForm = computed(() => itemForms(props.payload, "global_satellite_settings")[0] || null);
 const pipelineForm = computed(() => itemForms(props.payload, "settings")[0] || null);
-const sharedSections = computed(() => formSections(sharedForm.value));
+const sharedSections = computed<JsonRow[]>(() => filterFormSections(sharedForm.value, field => field.key !== "ble_continuous_scan" && !wakeSoundKeys.includes(field.key))
+  .map((section): JsonRow => ({ ...section, label: section.label === "Wake Sound & Conversation" ? "Conversation" : section.label })));
 const pipelineSections = computed(() => formSections(pipelineForm.value));
-const settingCount = computed(() => [...sharedSections.value, ...pipelineSections.value].reduce((total, section) => total + (Array.isArray(section.fields) ? section.fields.length : 0), 0));
+const sections = computed(() => [
+  ...sharedSections.value.map(section => ({ section, values: sharedValues })),
+  ...pipelineSections.value.map(section => ({ section, values: pipelineValues })),
+]);
+const activeSection = computed(() => sectionIndex.value === null ? undefined : sections.value[sectionIndex.value]);
 
 function replace(target: JsonRow, values: JsonRow) {
   Object.keys(target).forEach((key) => delete target[key]);
@@ -27,7 +34,7 @@ function replace(target: JsonRow, values: JsonRow) {
 
 function hydrate(force = false) {
   if (dirty.value && !force) return;
-  replace(sharedValues, sectionsToValues(formSections(sharedForm.value)));
+  replace(sharedValues, sectionsToValues(sharedSections.value));
   replace(pipelineValues, sectionsToValues(formSections(pipelineForm.value)));
 }
 
@@ -45,7 +52,7 @@ async function save() {
   notice.value = "";
   try {
     const messages: string[] = [];
-    if (sharedForm.value) {
+    if (sharedForm.value && sharedSections.value.length) {
       const result = await voiceAction(props.actionEndpoint, String(sharedForm.value.save_action || "voice_global_satellite_settings_save"), { id: sharedForm.value.id, values: { ...sharedValues } });
       if (result.message) messages.push(String(result.message));
     }
@@ -79,6 +86,7 @@ async function resetDefaults() {
 }
 
 watch(() => props.payload, () => hydrate(false), { deep: true, immediate: true });
+defineExpose({ hasUnsavedChanges: () => dirty.value });
 </script>
 
 <template>
@@ -86,19 +94,14 @@ watch(() => props.payload, () => hydrate(false), { deep: true, immediate: true }
     <div v-if="error" class="tv-notice error">{{ error }}</div>
     <div v-if="notice" class="tv-notice">{{ notice }}</div>
 
-    <section class="tm-form-card tvoice-subhero tvoice-platform-hero"><div><span class="tv-eyebrow">Shared satellite behavior</span><h3>Tune the whole voice network</h3><p>Every control is grouped by purpose. Save once at the bottom to apply shared behavior and runtime tuning together.</p></div><div class="tvoice-subhero-metrics"><span><b>{{ settingCount }}</b>Controls</span><span><b>{{ sharedSections.length + pipelineSections.length }}</b>Groups</span></div></section>
-
-    <section v-if="sharedForm" class="tm-stack tvoice-platform-group">
-      <div class="tvoice-section-heading"><div class="tvoice-card-identity"><span class="tvoice-card-mark">ALL</span><div><span class="tv-eyebrow">Every satellite</span><h3>{{ sharedForm.title || "Shared satellite behavior" }}</h3><p>{{ sharedForm.subtitle }}</p></div></div><span class="tvoice-group-count">{{ sharedSections.length }} groups</span></div>
-      <ModelFields :sections="sharedSections" :values="sharedValues" :disabled="Boolean(busy)" @change="(key, value) => update(sharedValues, key, value)" />
-    </section>
-
-    <section v-if="pipelineForm" class="tm-stack tvoice-platform-group">
-      <div class="tvoice-section-heading"><div class="tvoice-card-identity"><span class="tvoice-card-mark">SYS</span><div><span class="tv-eyebrow">Tater runtime</span><h3>{{ pipelineForm.title || "Voice pipeline" }}</h3><p>{{ pipelineForm.subtitle }}</p></div></div><span class="tvoice-group-count">{{ pipelineSections.length }} groups</span></div>
-      <ModelFields :sections="pipelineSections" :values="pipelineValues" :disabled="Boolean(busy)" @change="(key, value) => update(pipelineValues, key, value)" />
-    </section>
-
-    <div v-if="!sharedForm && !pipelineForm" class="tv-notice">Satellite runtime settings are unavailable.</div>
+    <header class="tvoice-bar"><div><h2>Shared device settings</h2><p>Defaults for all satellites and settings for Tater’s voice pipeline.</p></div></header>
+    <div v-if="sections.length" class="tvoice-list">
+      <section v-for="({ section }, index) in sections" :key="index" class="tvoice-row tvoice-bar">
+        <div><h3>{{ section.label || "Voice settings" }}</h3><p v-if="section.description">{{ section.description }}</p></div>
+        <button class="tv-button" type="button" :aria-label="'Configure ' + section.label" @click="sectionIndex = index">Configure</button>
+      </section>
+    </div>
+    <div v-else class="tv-notice">Satellite runtime settings are unavailable.</div>
 
     <footer v-if="sharedForm || pipelineForm" class="tset-save-bar tvoice-save-bar">
       <div><strong>{{ dirty ? "Unsaved satellite changes" : "Satellite settings are synchronized" }}</strong><span>Saves runtime tuning and immediately applies shared behavior to connected satellites.</span></div>
@@ -107,5 +110,10 @@ watch(() => props.payload, () => hydrate(false), { deep: true, immediate: true }
         <button class="tv-button primary" type="button" :disabled="Boolean(busy)" @click="save">{{ busy === "save" ? "Applying…" : "Save & Apply Satellite Settings" }}</button>
       </div>
     </footer>
+    <FocusedWorkspace :open="Boolean(activeSection)" :title="String(activeSection?.section.label || 'Voice settings')" back-label="Shared device settings" @close="sectionIndex = null">
+      <div v-if="error" class="tv-notice error" role="alert">{{ error }}</div>
+      <ModelFields v-if="activeSection" :sections="[{ ...activeSection.section, label: '' }]" :values="activeSection.values" :disabled="Boolean(busy)" @change="(key, value) => activeSection && update(activeSection.values, key, value)" />
+      <template #footer><span>{{ dirty ? "Unsaved changes" : "Satellite settings are synchronized" }}</span><button class="tv-button primary" type="button" :disabled="Boolean(busy) || !dirty" @click="save">{{ busy ? "Applying…" : "Save shared settings" }}</button></template>
+    </FocusedWorkspace>
   </section>
 </template>

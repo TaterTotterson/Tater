@@ -5,8 +5,8 @@ import json
 import re
 from typing import Any, Dict, Iterable, Optional
 
-from helpers import redis_client as _redis_client
-from verba_kernel import normalize_platform
+from tater.llm.runtime import redis_client as _redis_client
+from tater.extensions.kernel import normalize_platform
 
 
 REDIS_KEY = "tater:admin_only_plugins"
@@ -124,7 +124,7 @@ def _origin_person_name(origin: Dict[str, Any]) -> str:
 
 def _load_people_module() -> Any:
     try:
-        import people as people_module  # type: ignore
+        from tater.identity import people as people_module  # type: ignore
 
         return people_module
     except Exception:
@@ -145,6 +145,8 @@ def resolve_admin_status(
         # Model/tool arguments cannot replace the authenticated browser user.
         origin_payload = {"person_id": account["person_id"], "display_name": account["display_name"]}
     resolved_platform = _platform(platform or origin_payload.get("platform"))
+    if not account and resolved_platform in {"homekit", "xbmc"}:
+        return {"platform": resolved_platform, "matched": False, "person_id": "", "person_name": "", "is_admin": False}
     people_module = _load_people_module()
 
     if people_module is not None and not _origin_person_id(origin_payload):

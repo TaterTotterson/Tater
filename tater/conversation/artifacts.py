@@ -10,7 +10,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-from helpers import redis_blob_client
+from tater.llm.runtime import redis_blob_client
 
 
 CONVERSATION_ARTIFACT_PREFIX = "tater:conversation_artifacts"

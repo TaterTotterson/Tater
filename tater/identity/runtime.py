@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from tater._compat import expose_legacy as _expose_legacy
 _expose_legacy(__name__)
-from tater_paths import APP_ROOT
+from tater.runtime.paths import APP_ROOT
 
 
 import atexit
@@ -22,8 +22,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from tater_paths import runtime_dir
-from spud_link_models import should_use_hub as spud_link_should_use_hub
+from tater.runtime.paths import runtime_dir
+from tater.spudlink.models import should_use_hub as spud_link_should_use_hub
 
 
 from tater.identity.model import (
@@ -145,7 +145,7 @@ def desired_accelerator() -> str:
 
 
 def _worker_path() -> Path:
-    return APP_ROOT / "face_id_worker.py"
+    return Path(__file__).with_name("worker.py")
 
 
 def _missing_runtime_modules(model_id: Any = "") -> List[str]:
@@ -321,6 +321,7 @@ def _run_checked(command: List[str], *, timeout: float) -> str:
         text=True,
         timeout=timeout,
         env=_worker_environment(),
+        cwd=APP_ROOT,
     )
     output = str(completed.stdout or "").strip()
     if completed.returncode != 0:
@@ -392,7 +393,8 @@ def _prepare_model_pack(generation: int, redis_client: Any = None, *, model_id: 
     warmup_command = [
         str(runtime_python()),
         "-s",
-        str(worker),
+        "-m",
+        "tater.identity.worker",
         "--warmup",
         model["id"],
         DETECTOR_BACKEND,
@@ -418,13 +420,14 @@ def _start_worker(model_id: Any = "") -> subprocess.Popen:
         if not _worker_path().is_file():
             raise RuntimeError("The Face ID worker is missing from this Tater installation.")
         _worker_process = subprocess.Popen(
-            [str(runtime_python()), "-s", str(_worker_path()), "--serve"],
+            [str(runtime_python()), "-s", "-m", "tater.identity.worker", "--serve"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
             env=_worker_environment(),
+            cwd=APP_ROOT,
         )
         return _worker_process
 

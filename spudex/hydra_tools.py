@@ -1,17 +1,21 @@
+import asyncio
 import json
 from typing import Any, Callable, Dict, List, Optional
 
-from admin_gate import resolve_admin_status
-from verba_result import action_failure
+from tater.identity.access import resolve_admin_status
+from tater.extensions.results import action_failure, action_success
 
 from .chat_loop import run_spudex_chat_turn
+from .context import terminal_request_context
 from .policy import resolve_spudex_cwd
+from . import runner
 from .runner import create_spudex_session, update_spudex_session
 from .settings import (
     get_spudex_settings,
     spudex_enabled_for_platform,
     spudex_llm_overrides,
 )
+from .task_state import conversation_key, prepare_bound_task
 
 
 SPUDEX_TOOL_ROWS = [
@@ -19,10 +23,15 @@ SPUDEX_TOOL_ROWS = [
         "id": "run_terminal_task",
         "description": (
             "send a natural-language request to run console or terminal work "
-            "on the current PC where the assistant is running; use for local CPU/GPU/RAM/disk "
-            "stats, OS/process diagnostics, scripts, file work, local servers, or other command-line tasks"
+            "on the current PC where the assistant is running, including remote hosts via SSH; "
+            "use for CPU/GPU/RAM/disk stats, OS/process diagnostics, scripts, file work, "
+            "local servers, installs, or other command-line tasks. Its only required input "
+            "is the task in natural language. The original request and conversation go "
+            "directly to Terminal, which interprets connection details, applies normal "
+            "defaults, asks any needed questions, and chooses and runs its commands. "
+            "Follow-ups keep the Terminal context for the current conversation."
         ),
-        "usage": '{"function":"run_terminal_task","arguments":{"request":"<natural-language terminal task to complete>"}}',
+        "usage": '{"function":"run_terminal_task","arguments":{"request":"<full natural-language task>"}}',
     },
 ]
 
@@ -160,10 +169,15 @@ async def _run_spudex_task(
     approval_actor: str = "Hydra",
     session_id: str = "",
     progress_callback: Optional[Callable[..., Any]] = None,
+    task_context: Optional[Dict[str, Any]] = None,
+    conversation_binding: str = "",
 ) -> Dict[str, Any]:
     settings = get_spudex_settings(redis_client)
+    supplied = task_context if isinstance(task_context, dict) else {}
+    original = supplied.get("user_request")
     goal = str(
-        args.get("request")
+        (original if isinstance(original, str) and original.strip() else "")
+        or args.get("request")
         or args.get("goal")
         or args.get("task")
         or args.get("nl")
@@ -184,41 +198,64 @@ async def _run_spudex_task(
             say_hint="Explain that terminal task execution needs the assistant model to plan commands.",
         )
 
+    # Generated request/command fields are deliberately not forwarded when the
+    # original request is available. Terminal owns the whole NL task.
+    original = original if isinstance(original, str) and original.strip() else goal
+    handoff = terminal_request_context(original, supplied.get("conversation"))
     cwd = resolve_spudex_cwd(settings.get("default_cwd"))
     if session_id:
         clean_session_id = str(session_id)
         update_spudex_session(
             clean_session_id,
             status="running",
-            goal=goal,
+            goal=runner.get_spudex_session(clean_session_id).get("goal") or original,
             source=source,
             platform=platform,
             cwd=str(cwd),
+            stop_requested=False,
         )
     else:
-        session = create_spudex_session(
-            label=f"Terminal task: {goal[:80]}",
-            cwd=str(cwd),
-            goal=goal,
-            source=source,
-            platform=platform,
-        )
+        try:
+            session = prepare_bound_task(key=conversation_binding, goal=original, cwd=str(cwd), source=source, platform=platform)
+        except RuntimeError as exc:
+            return action_failure(code="spudex_task_busy", message=str(exc))
+        if session.get("_controller_finishing"):
+            active = runner._ACTIVE_TASKS.get(session["id"])
+            if active is not None and active is not asyncio.current_task():
+                await asyncio.shield(active)
+                session = prepare_bound_task(key=conversation_binding, goal=original, cwd=str(cwd), source=source, platform=platform)
         clean_session_id = str(session["id"])
+        if session.get("_active_controller") or session.get("pending_question"):
+            from .interactions import queue_input
+            try:
+                queue_input(clean_session_id, original)
+            except ValueError as exc:
+                return action_failure(code="spudex_input_rejected", message=str(exc))
+            if session.get("_active_controller"):
+                return action_success(facts={"session_id": clean_session_id, "queued": True}, data={"session_id": clean_session_id, "queued": True}, summary_for_user="Your correction is queued for the running Terminal task. It will apply after the current action.")
 
-    return await run_spudex_chat_turn(
-        session_id=clean_session_id,
-        message=goal,
-        platform=platform,
-        llm_client=llm_client,
-        redis_client=redis_client,
-        task_mode=True,
-        progress_callback=progress_callback,
-        approval_callback=lambda argv: _approval_required(
-            settings,
-            argv,
-            actor=approval_actor,
-        ),
-    )
+    task = asyncio.current_task()
+    if task is not None:
+        runner.register_spudex_task(clean_session_id, task)
+    try:
+        return await run_spudex_chat_turn(
+            session_id=clean_session_id,
+            message=original,
+            platform=platform,
+            llm_client=llm_client,
+            redis_client=redis_client,
+            task_mode=True,
+            task_context=handoff,
+            progress_callback=progress_callback,
+            approval_callback=lambda argv: _approval_required(settings, argv, actor=approval_actor),
+        )
+    except asyncio.CancelledError:
+        runner.finish_spudex_plan(clean_session_id, success=False)
+        update_spudex_session(clean_session_id, status="stopped", finished_ts=runner._now())
+        raise
+    finally:
+        if runner._ACTIVE_TASKS.get(clean_session_id) is task:
+            runner._ACTIVE_TASKS.pop(clean_session_id, None)
 
 
 async def run_spudex_loop_task(
@@ -253,6 +290,7 @@ async def run_spudex_hydra_tool(
     llm_client: Any = None,
     redis_client: Any = None,
     progress_callback: Optional[Callable[..., Any]] = None,
+    task_context: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     token = str(tool_id or "").strip()
     if token not in {str(row["id"]) for row in SPUDEX_TOOL_ROWS}:
@@ -276,8 +314,9 @@ async def run_spudex_hydra_tool(
         return None
 
     overrides = spudex_llm_overrides(redis_client)
+    binding = conversation_key(platform, origin)
     if overrides.get("host") or overrides.get("model"):
-        from helpers import get_llm_client_from_env
+        from tater.llm.runtime import get_llm_client_from_env
 
         llm_kwargs: Dict[str, Any] = {
             "host": overrides.get("host"),
@@ -293,6 +332,8 @@ async def run_spudex_hydra_tool(
                 llm_client=spudex_llm_client,
                 redis_client=redis_client,
                 progress_callback=progress_callback,
+                task_context=task_context,
+                conversation_binding=binding,
             )
     return await _run_spudex_task(
         args=payload,
@@ -300,4 +341,6 @@ async def run_spudex_hydra_tool(
         llm_client=llm_client,
         redis_client=redis_client,
         progress_callback=progress_callback,
+        task_context=task_context,
+        conversation_binding=binding,
     )

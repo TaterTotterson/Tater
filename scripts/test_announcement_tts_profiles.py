@@ -17,7 +17,7 @@ helpers_stub = ModuleType("helpers")
 helpers_stub.redis_client = mock.Mock()
 sys.modules.setdefault("helpers", helpers_stub)
 
-import speech_settings  # noqa: E402
+from tater.audio import settings as speech_settings  # noqa: E402
 
 
 def _load_speak_announcement_targets():

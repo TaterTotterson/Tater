@@ -34,13 +34,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tater_paths import runtime_dir
+from tater.runtime.paths import runtime_dir
 
 os.environ.setdefault("TATER_FACE_MODEL_DIR", str(runtime_dir() / "models" / "face-id"))
 
-import face_id_runtime
-import face_id_worker
-from face_identity import cosine_distance
+from tater.identity import runtime as face_id_runtime
+from tater.identity import worker as face_id_worker
+from tater.identity.faces import cosine_distance
 
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}

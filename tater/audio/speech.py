@@ -27,16 +27,16 @@ import requests
 
 from tater_voice.playback import play_sync as _play_satellite_audio
 
-from announcement_targets import split_announcement_targets
-from helpers import redis_client
-from runtime_executors import run_background, run_tts
-from tater_paths import agent_lab_path
-from managed_tts import clear_managed_tts_workers, synthesize_managed_tts_pcm
-from spud_link_models import allow_local_fallback as spud_link_allow_local_fallback
-from spud_link_models import request_tts_wav_async as spud_link_request_tts_wav_async
-from spud_link_models import should_use_hub as spud_link_should_use_hub
+from tater.audio.announcements import split_announcement_targets
+from tater.llm.runtime import redis_client
+from tater.runtime.executors import run_background, run_tts
+from tater.runtime.paths import agent_lab_path
+from tater.audio.managed import clear_managed_tts_workers, synthesize_managed_tts_pcm
+from tater.spudlink.models import allow_local_fallback as spud_link_allow_local_fallback
+from tater.spudlink.models import request_tts_wav_async as spud_link_request_tts_wav_async
+from tater.spudlink.models import should_use_hub as spud_link_should_use_hub
 from tateros import integration_store as integration_store_module
-from speech_settings import (
+from tater.audio.settings import (
     ANNOUNCEMENT_TTS_DIRECT_BACKEND,
     DEFAULT_ANNOUNCEMENT_TTS_BACKEND,
     DEFAULT_OPENAI_COMPATIBLE_TTS_API_KEY,
@@ -2457,7 +2457,7 @@ def _homeassistant_play_media_sync(
 
 def _integration_device_playback_action(integration_id: str, device_id: str) -> str:
     try:
-        from integration_registry import get_integration_devices_by_capability
+        from tater.extensions.integrations import get_integration_devices_by_capability
 
         devices = get_integration_devices_by_capability("media_player", redis_client)
     except Exception:
@@ -2521,7 +2521,7 @@ def _integration_playback_sync(
     if not _text(source_url):
         return {"ok": False, "sent_count": 0, "error": "Integration playback URL is missing."}
 
-    from integration_registry import run_integration_device_action
+    from tater.extensions.integrations import run_integration_device_action
 
     sent_count = 0
     failures: list[str] = []

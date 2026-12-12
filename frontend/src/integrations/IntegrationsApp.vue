@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { getJson, postJson } from "../shared/api";
 import CatalogToolbar from "../shared/CatalogToolbar.vue";
 import UiIcon from "../shared/UiIcon.vue";
 import { catalogMatches } from "../shared/catalogSearch";
-import PopupTransition from "../shared/PopupTransition.vue";
+import IntegrationIdentity from "./IntegrationIdentity.vue";
 import type { IntegrationSettingsPayload, IntegrationsMountOptions, JsonRow } from "./types";
 
 const props = defineProps<{
@@ -12,7 +12,15 @@ const props = defineProps<{
   options: IntegrationsMountOptions;
 }>();
 
-const shopTabs = [{ id: "installed", label: "Installed" }, { id: "store", label: "Store" }, { id: "manage", label: "Manage" }, { id: "repos", label: "Repositories" }];
+type InstalledRow = { id: string; shop: JsonRow | null; integration: JsonRow | null };
+
+const tabs = [
+  { id: "manager", label: "Connections", icon: "plug" },
+  { id: "devices", label: "Devices", icon: "server" },
+  { id: "rooms", label: "Rooms", icon: "folder" },
+  { id: "runtime", label: "Activity", icon: "activity" },
+];
+const shopTabs = [{ id: "installed", label: "Installed" }, { id: "store", label: "Shop" }, { id: "manage", label: "Manage" }, { id: "repos", label: "Repositories" }];
 const searchQuery = ref("");
 const validTabs = ["manager", "devices", "rooms", "runtime"];
 const activeTab = ref(validTabs.includes(props.options.initialTab || "") ? String(props.options.initialTab) : "manager");
@@ -21,7 +29,14 @@ const busy = ref("");
 const status = ref("");
 const error = ref("");
 const activeCategory = ref("");
-const settingsIntegration = ref<JsonRow | null>(null);
+const deviceRoomFilter = ref("");
+const deviceIntegrationFilter = ref("");
+const settingsRow = ref<InstalledRow | null>(null);
+const settingsIntegration = computed(() => settingsRow.value?.integration || null);
+const settingsSection = ref("settings");
+const backButton = ref<HTMLButtonElement | null>(null);
+const workspace = ref<HTMLElement | null>(null);
+let settingsTrigger: HTMLElement | null = null;
 const fieldValues = ref<Record<string, any>>({});
 const purgeIds = ref<Record<string, boolean>>({});
 const repoName = ref("");
@@ -32,8 +47,13 @@ const runtime = ref<JsonRow>(props.state.settings.integration_runtime || {});
 const runtimeStates = ref<JsonRow>({});
 const runtimeEvents = ref<JsonRow>({});
 const newRoomName = ref("");
-const roomNames = ref<Record<string, string>>({});
-const deviceNames = ref<Record<string, string>>({});
+const addingRoom = ref(false);
+const activeRoom = ref("");
+const roomBeforeDeviceMove = ref<JsonRow | null>(null);
+const roomNameDraft = ref("");
+const roomPlayerDraft = ref("");
+const deviceEditor = ref<{ device: JsonRow; name: string; room: string } | null>(null);
+const showingSettings = computed(() => Boolean(settingsRow.value || deviceEditor.value));
 let activityTimer = 0;
 let registryRefreshRunning = false;
 let registryWarmupRunning = false;
@@ -45,14 +65,10 @@ const shop = computed(() => settings.value.integration_shop || {});
 const installed = computed(() => (Array.isArray(shop.value.installed) ? shop.value.installed : []));
 const available = computed(() => (Array.isArray(shop.value.catalog) ? shop.value.catalog.filter((row: JsonRow) => !row.installed) : []));
 const updates = computed(() => installed.value.filter((row: JsonRow) => row.update_available));
-const enabledCount = computed(() => {
-  const count = installed.value.filter((row: JsonRow) => row.enabled).length;
-  return count || (!installed.value.length ? integrations.value.length : 0);
-});
 const integrationById = computed(() => new Map(integrations.value.map((row: JsonRow) => [canonicalId(row.id), row])));
 const installedRuntimeRows = computed(() => {
   const seen = new Set<string>();
-  const rows: Array<{ id: string; shop: JsonRow | null; integration: JsonRow | null }> = installed.value.map((shopRow: JsonRow) => {
+  const rows: InstalledRow[] = installed.value.map((shopRow: JsonRow) => {
     const id = text(shopRow.id || shopRow.module_key || shopRow.key);
     seen.add(canonicalId(id));
     return { id, shop: shopRow, integration: integrationById.value.get(canonicalId(id)) || null };
@@ -61,16 +77,45 @@ const installedRuntimeRows = computed(() => {
     const id = text(integration.id);
     if (id && !seen.has(canonicalId(id))) rows.push({ id, shop: null, integration });
   });
-  return rows.sort((a, b) => text(a.integration?.name || a.shop?.name || a.id).localeCompare(text(b.integration?.name || b.shop?.name || b.id)));
+  return rows;
 });
-const filteredInstalledRows = computed(() => installedRuntimeRows.value.filter((row) => catalogMatches(searchQuery.value, row.id, row.integration?.name, row.shop?.name, row.integration?.description, row.shop?.description, row.integration?.capabilities || [])));
+const connections = computed(() => installedRuntimeRows.value.map((row) => ({ ...row, health: connectionHealth(row) }))
+  .sort((a, b) => Number(b.health.kind === "attention") - Number(a.health.kind === "attention") || integrationName(a).localeCompare(integrationName(b))));
+const filteredInstalledRows = computed(() => connections.value.filter((row) => catalogMatches(searchQuery.value, row.id, integrationName(row), integrationDescription(row), row.health.label, row.integration?.capabilities || [])));
 const filteredAvailable = computed(() => available.value.filter((row: JsonRow) => catalogMatches(searchQuery.value, row.id, row.name, row.description, row.source_label)));
 const filteredManaged = computed(() => installed.value.filter((row: JsonRow) => catalogMatches(searchQuery.value, row.id, row.name, row.description, row.source_label)));
 const categories = computed(() => (Array.isArray(registry.value.categories) ? registry.value.categories.filter((row: JsonRow) => Number(row.device_count || 0) > 0) : []));
-const selectedCategory = computed(() => categories.value.find((row: JsonRow) => text(row.id) === activeCategory.value) || categories.value[0] || null);
 const deviceQuery = ref("");
-const filteredDeviceRooms = computed(() => (selectedCategory.value?.rooms || []).map((room: JsonRow) => ({ ...room, devices: (room.devices || []).filter((device: JsonRow) => catalogMatches(deviceQuery.value, displayName(device), device.integration_name, device.integration_id, device.type, device.ref, device.id, room.name, device.features || [])) })).filter((room: JsonRow) => room.devices.length || !deviceQuery.value.trim()));
-const matchingDeviceCount = computed(() => filteredDeviceRooms.value.reduce((count: number, room: JsonRow) => count + room.devices.length, 0));
+const allDevices = computed<JsonRow[]>(() => {
+  if (Array.isArray(registry.value.devices)) return registry.value.devices;
+  const devices: JsonRow[] = rooms.value.flatMap((room: JsonRow) => room.devices || []);
+  if (devices.length) return devices;
+  const fromCategories: JsonRow[] = categories.value.flatMap((category: JsonRow) =>
+    category.devices || (category.rooms || []).flatMap((room: JsonRow) => room.devices || []));
+  return [...new Map(fromCategories.map((device) => [deviceKey(device), device])).values()];
+});
+const deviceProviders = computed(() => [...new Map(allDevices.value.map((device) =>
+  [canonicalId(deviceIntegration(device)), text(device.integration_name || deviceIntegration(device))] as const))]
+  .filter(([id]) => id).sort((a, b) => a[1].localeCompare(b[1])));
+const deviceCounts = computed(() => {
+  const counts = new Map<string, number>();
+  for (const device of allDevices.value) {
+    const id = canonicalId(deviceIntegration(device));
+    counts.set(id, (counts.get(id) || 0) + 1);
+  }
+  return counts;
+});
+const matchingDevices = computed(() => {
+  const category = categories.value.find((row: JsonRow) => text(row.id) === activeCategory.value);
+  const categoryDevices: JsonRow[] = category?.devices || (category?.rooms || []).flatMap((room: JsonRow) => room.devices || []);
+  const categoryKeys = new Set(categoryDevices.map(deviceKey));
+  return allDevices.value.filter((device) =>
+    (!activeCategory.value || device.category_ids?.includes(activeCategory.value) || categoryKeys.has(deviceKey(device))) &&
+    (!deviceRoomFilter.value || deviceRoomFilter.value === deviceRoom(device)) &&
+    (!deviceIntegrationFilter.value || deviceIntegrationFilter.value === canonicalId(deviceIntegration(device))) &&
+    catalogMatches(deviceQuery.value, displayName(device), device.integration_name, device.integration_id, device.type,
+      device.ref, device.id, device.room, device.area, deviceFeatures(device)));
+});
 const settingsSteps = computed<JsonRow[]>(() => {
   const integration = settingsIntegration.value;
   if (!integration) return [];
@@ -106,8 +151,24 @@ const rooms = computed(() => {
   const extra = Array.isArray(registry.value.room_overrides?.rooms) ? registry.value.room_overrides.rooms : [];
   const seen = new Set(rows.map((row: JsonRow) => text(row.id)));
   extra.forEach((row: JsonRow) => { if (!seen.has(text(row.id))) rows.push({ ...row, devices: [], categories: [], source: "tater" }); });
-  return rows.sort((a: JsonRow, b: JsonRow) => text(a.name).localeCompare(text(b.name)));
+  return rows.sort((a: JsonRow, b: JsonRow) => Number(roomId(a) === "unassigned") - Number(roomId(b) === "unassigned") || text(a.name).localeCompare(text(b.name)));
 });
+const roomChoices = computed(() => {
+  const sourceRoom = roomBeforeDeviceMove.value;
+  if (!sourceRoom || rooms.value.some((room: JsonRow) => roomId(room) === roomId(sourceRoom))) return rooms.value;
+  return [...rooms.value, sourceRoom];
+});
+const selectedRoom = computed<JsonRow | null>(() => roomChoices.value.find((room: JsonRow) => roomId(room) === activeRoom.value) || null);
+const liveEditedDevice = computed(() => {
+  const device = deviceEditor.value?.device;
+  if (!device) return null;
+  return allDevices.value.find((row) => deviceKey(row) === deviceKey(device)) || device;
+});
+const connectedCount = computed(() => connections.value.filter((row) => row.health.kind === "connected").length);
+const attentionCount = computed(() => connections.value.filter((row) => row.health.kind === "attention").length);
+const enabledCount = computed(() => connections.value.filter((row) => row.health.kind === "enabled").length);
+const backLabel = computed(() => activeTab.value === "rooms" ? `Back to ${selectedRoom.value?.name || "rooms"}`
+  : activeTab.value === "devices" ? "Back to devices" : activeTab.value === "runtime" ? "Back to activity" : "Back to connections");
 const mediaPlayers = computed(() => (Array.isArray(registry.value.room_media_player_options) ? registry.value.room_media_player_options : []));
 const recentEvents = computed(() => {
   const rows = Array.isArray(runtimeEvents.value.events) ? runtimeEvents.value.events : [];
@@ -134,11 +195,61 @@ function optionLabel(option: unknown): string {
   }
   return text(option);
 }
-function notify(message: string, tone = "success") { status.value = message; props.options.onToast?.(message, tone); }
+function notify(message: string, tone = "success") {
+  error.value = tone === "error" ? message : "";
+  status.value = tone === "error" ? "" : message;
+  props.options.onToast?.(message, tone);
+}
 function displayName(row: JsonRow): string { return text(row.name || row.friendly_name || row.label || row.title || row.id || row.ref || "Device"); }
 function roomId(row: JsonRow): string { return text(row.id || "unassigned") || "unassigned"; }
 function deviceId(row: JsonRow): string { return text(row.id || row.ref); }
 function deviceIntegration(row: JsonRow): string { return text(row.integration_id); }
+function deviceKey(row: JsonRow): string { return `${canonicalId(deviceIntegration(row))}:${deviceId(row)}`; }
+function deviceRoom(row: JsonRow): string {
+  return text(row.room_id) || roomId(rooms.value.find((room: JsonRow) => text(room.name) === text(row.room || row.area)) || {});
+}
+function deviceFeatures(row: JsonRow): string[] {
+  const values = row.features?.length ? row.features : row.actions || row.capabilities;
+  return Array.isArray(values) ? values.map((value) => text(value).replaceAll("_", " ")).filter(Boolean) : [];
+}
+function deviceDescription(row: JsonRow): string {
+  return [row.integration_name || deviceIntegration(row), text(row.type).replaceAll("_", " ")].filter(Boolean).join(" · ");
+}
+function integrationName(row: InstalledRow): string { return text(row.integration?.name || row.shop?.name || row.id); }
+function integrationDescription(row: InstalledRow): string { return text(row.integration?.description || row.shop?.description); }
+function integrationIcon(id: unknown): string {
+  switch (canonicalId(id)) {
+    case "unifi_protect": return "eye";
+    case "unifi_network": return "shield";
+    case "hue": return "sun";
+    case "sonos":
+    case "google_cast": return "music";
+    case "homeassistant":
+    case "homekit": return "dashboard";
+    case "shelly": return "activity";
+    default: return "plug";
+  }
+}
+function connectionHealth(row: InstalledRow) {
+  if (row.shop?.enabled === false) return { kind: "disabled", label: "Disabled", detail: "" };
+  const id = canonicalId(row.id);
+  const provider = id === "homekit" ? "ecobee_homekit" : id;
+  const prefixes = [provider, id];
+  const connected = prefixes.some((prefix) => ["connected", "ws_connected", "poll_connected", "eventstream_connected"]
+    .some((key) => runtime.value[`${prefix}_${key}`] === true));
+  if (connected) return { kind: "connected", label: "Connected", detail: "" };
+  const detail = prefixes.map((prefix) => text(runtime.value[`${prefix}_last_error`])).find(Boolean);
+  if (detail) return { kind: "attention", label: "Needs attention", detail };
+  return { kind: "enabled", label: "Enabled", detail: "" };
+}
+function hasIntegrationSettings(row: InstalledRow): boolean {
+  return Boolean(row.integration?.fields?.length || row.integration?.actions?.length);
+}
+function integrationSettingsLabel(row: InstalledRow): string {
+  if (!hasIntegrationSettings(row)) return "Details";
+  if (connectionHealth(row).kind === "attention" && row.integration?.actions?.some((action: JsonRow) => text(action.id) === "reconnect")) return "Reconnect";
+  return "Settings";
+}
 function fieldValue(integration: JsonRow, field: JsonRow): unknown {
   const raw = integration.values && Object.prototype.hasOwnProperty.call(integration.values, field.key) ? integration.values[field.key] : field.default ?? "";
   if (text(field.type).toLowerCase() === "checkbox") {
@@ -205,33 +316,82 @@ async function shopAction(action: string, id = "") {
     const result = await postJson<JsonRow>(`${props.options.endpoints.shop}/${action}`, payload);
     notify(text(result.message) || "Integration action completed.");
     await refreshSettings(true);
+    if (settingsRow.value && id && canonicalId(settingsRow.value.id) === canonicalId(id)) {
+      settingsRow.value = installedRuntimeRows.value.find((row) => canonicalId(row.id) === canonicalId(id)) || settingsRow.value;
+    }
   } catch (requestError) {
     error.value = requestError instanceof Error ? requestError.message : "Integration action failed.";
     notify(error.value, "error");
   } finally { busy.value = ""; }
 }
 
-function openSettings(integration: JsonRow) {
-  settingsIntegration.value = integration;
-  fieldValues.value = Object.fromEntries((Array.isArray(integration.fields) ? integration.fields : []).map((field: JsonRow) => [text(field.key), fieldValue(integration, field)]));
+function focusSettings(event: Event) {
+  settingsTrigger = event.currentTarget as HTMLElement;
+  status.value = "";
+  error.value = "";
+  void nextTick(() => backButton.value?.focus());
+}
+
+function openSettings(row: InstalledRow, event: Event) {
+  settingsRow.value = row;
+  settingsSection.value = hasIntegrationSettings(row) ? "settings" : "details";
+  const integration = row.integration;
+  fieldValues.value = integration && Array.isArray(integration.fields)
+    ? Object.fromEntries(integration.fields.map((field: JsonRow) => [text(field.key), fieldValue(integration, field)])) : {};
+  focusSettings(event);
+}
+
+function openDeviceSettings(device: JsonRow, event: Event) {
+  deviceEditor.value = { device, name: displayName(device), room: deviceRoom(device) };
+  settingsSection.value = "settings";
+  focusSettings(event);
+}
+
+function closeSettings(restoreFocus = true) {
+  settingsRow.value = null;
+  deviceEditor.value = null;
+  fieldValues.value = {};
+  const trigger = settingsTrigger;
+  settingsTrigger = null;
+  status.value = "";
+  error.value = "";
+  if (restoreFocus) void nextTick(() => {
+    const fallback = workspace.value?.querySelector<HTMLElement>('.ti-room-picker [aria-pressed="true"]')
+      || workspace.value?.querySelector<HTMLElement>('.ti-navigation [aria-current="page"]');
+    (trigger?.isConnected ? trigger : fallback)?.focus();
+  });
+}
+
+function showIntegrationDevices(row: InstalledRow) {
+  activeCategory.value = "";
+  deviceRoomFilter.value = "";
+  deviceIntegrationFilter.value = canonicalId(row.id);
+  deviceQuery.value = "";
+  selectTab("devices");
+  void nextTick(() => workspace.value?.querySelector<HTMLInputElement>('input[aria-label="Search devices"]')?.focus());
 }
 
 async function saveIntegrationSettings() {
   const integration = settingsIntegration.value;
-  if (!integration) return;
+  if (!integration || busy.value) return;
   busy.value = `Saving ${displayName(integration)}…`;
   try {
     await postJson<JsonRow>(`${props.options.endpoints.integrationSettings}/${encode(integration.id)}/settings`, { settings: collectedFieldValues(integration) });
-    notify(`${displayName(integration)} settings saved.`);
-    settingsIntegration.value = null;
     await refreshSettings(true);
+    const updated = installedRuntimeRows.value.find((row) => canonicalId(row.id) === canonicalId(integration.id));
+    if (updated?.integration && settingsIntegration.value === integration) {
+      settingsRow.value = updated;
+      const savedIntegration = updated.integration;
+      fieldValues.value = Object.fromEntries((savedIntegration.fields || []).map((field: JsonRow) => [text(field.key), fieldValue(savedIntegration, field)]));
+    }
+    if (!error.value) notify(`${displayName(integration)} settings saved.`);
   } catch (requestError) { notify(requestError instanceof Error ? requestError.message : "Settings save failed.", "error"); }
   finally { busy.value = ""; }
 }
 
 async function runIntegrationAction(action: JsonRow) {
   const integration = settingsIntegration.value;
-  if (!integration) return;
+  if (!integration || busy.value) return;
   busy.value = text(action.status || `Running ${action.label || action.id}…`);
   try {
     const result = await postJson<JsonRow>(`${props.options.endpoints.integrationActions}/${encode(integration.id)}/actions/${encode(action.id)}`, { payload: collectedFieldValues(integration) });
@@ -266,7 +426,6 @@ async function loadRegistry(forRooms = false) {
     const endpoint = forRooms ? props.options.endpoints.rooms : props.options.endpoints.deviceRegistry;
     const result = await getJson<JsonRow>(endpoint);
     registry.value = result.registry || result;
-    if (!activeCategory.value) activeCategory.value = text(categories.value[0]?.id);
     if (text(registry.value.cache?.source) === "building") void waitForRegistryWarmup();
   } catch (requestError) { notify(requestError instanceof Error ? requestError.message : "Device load failed.", "error"); }
 }
@@ -283,7 +442,6 @@ async function waitForRegistryWarmup() {
       const nextRegistry = result.registry || result;
       if (text(nextRegistry.cache?.source) === "building") continue;
       registry.value = nextRegistry;
-      if (!activeCategory.value) activeCategory.value = text(categories.value[0]?.id);
       return;
     }
   } catch {
@@ -313,29 +471,91 @@ async function refreshRegistry(forRooms = false) {
   finally { registryRefreshRunning = false; busy.value = ""; }
 }
 
-async function roomAction(action: string, payload: JsonRow) {
+async function applyRoomAction(action: string, payload: JsonRow) {
+  const result = await postJson<JsonRow>(props.options.endpoints.rooms, { action, payload });
+  registry.value = result.registry || result;
+  return result;
+}
+
+async function saveOrganization(update: () => Promise<void>, message: string) {
+  if (busy.value) return;
   busy.value = "Saving organization changes…";
   try {
-    const result = await postJson<JsonRow>(props.options.endpoints.rooms, { action, payload });
-    registry.value = result.registry || result;
-    notify("Organization changes saved.");
+    await update();
+    notify(message);
   } catch (requestError) { notify(requestError instanceof Error ? requestError.message : "Organization update failed.", "error"); }
   finally { busy.value = ""; }
 }
 
 async function createRoom() {
-  const name = newRoomName.value.trim(); if (!name) return;
-  await roomAction("create_room", { name }); newRoomName.value = "";
+  const name = text(newRoomName.value);
+  if (!name) return;
+  await saveOrganization(async () => {
+    const result = await applyRoomAction("create_room", { name });
+    activeRoom.value = text(result.room_id) || activeRoom.value;
+    newRoomName.value = "";
+    addingRoom.value = false;
+  }, "Room added.");
 }
-async function renameRoom(room: JsonRow) { const name = text(roomNames.value[roomId(room)] || room.name); if (name) await roomAction("rename_room", { room_id: roomId(room), name }); }
-async function moveDevice(device: JsonRow, nextRoom: string) {
-  if (!nextRoom || nextRoom === "unassigned") await roomAction("clear_device_room", { integration_id: deviceIntegration(device), device_id: deviceId(device) });
-  else await roomAction("assign_device_room", { integration_id: deviceIntegration(device), device_id: deviceId(device), room_id: nextRoom, room_name: text(rooms.value.find((row: JsonRow) => roomId(row) === nextRoom)?.name) });
+
+async function saveRoom() {
+  const room = selectedRoom.value;
+  const name = text(roomNameDraft.value);
+  const target = roomPlayerDraft.value;
+  if (!room || !name) return;
+  await saveOrganization(async () => {
+    let id = roomId(room);
+    if (name !== text(room.name)) {
+      const result = await applyRoomAction("rename_room", { room_id: id, name });
+      id = text(result.room_id) || id;
+      activeRoom.value = id;
+      await nextTick();
+    }
+    if (target !== text(room.preferred_media_player)) {
+      roomPlayerDraft.value = target;
+      if (target) await applyRoomAction("set_room_preferred_media_player", { room_id: id, room_name: name, target });
+      else await applyRoomAction("clear_room_preferred_media_player", { room_id: id });
+    }
+  }, "Room settings saved.");
 }
-async function renameDevice(device: JsonRow) { const name = text(deviceNames.value[`${deviceIntegration(device)}:${deviceId(device)}`] || displayName(device)); if (name) await roomAction("rename_device", { integration_id: deviceIntegration(device), device_id: deviceId(device), name }); }
-async function preferredPlayer(room: JsonRow, target: string) {
-  if (target) await roomAction("set_room_preferred_media_player", { room_id: roomId(room), room_name: room.name, target });
-  else await roomAction("clear_room_preferred_media_player", { room_id: roomId(room) });
+
+async function removeRoom() {
+  const room = selectedRoom.value;
+  if (!room || roomId(room) === "unassigned" || busy.value) return;
+  const id = roomId(room);
+  const moveNotice = room.devices?.length ? "\n\nDevices in this room will move to Unassigned." : "";
+  if (!window.confirm(`Remove “${displayName(room)}”?${moveNotice}`)) return;
+
+  await saveOrganization(async () => {
+    await applyRoomAction("remove_room", { room_id: id });
+    roomBeforeDeviceMove.value = null;
+    if (moveNotice && rooms.value.some((row: JsonRow) => roomId(row) === "unassigned")) activeRoom.value = "unassigned";
+  }, "Room removed.");
+}
+
+async function saveDevice(reset?: "name" | "both") {
+  const editor = deviceEditor.value;
+  const device = liveEditedDevice.value;
+  if (!editor || !device) return;
+  const name = text(editor.name);
+  const room = editor.room;
+  if (!reset && !name) return;
+  const identity = { integration_id: deviceIntegration(device), device_id: deviceId(device) };
+  await saveOrganization(async () => {
+    if (reset) {
+      if (device.device_name_source === "tater_override") await applyRoomAction("clear_device_name", identity);
+      if (reset === "both" && device.room_source === "device_override") await applyRoomAction("clear_device_room", identity);
+    } else {
+      if (name !== displayName(device)) await applyRoomAction("rename_device", { ...identity, name });
+      if (room !== deviceRoom(device)) {
+        if (!room || room === "unassigned") await applyRoomAction("clear_device_room", identity);
+        else await applyRoomAction("assign_device_room", { ...identity, room_id: room, room_name: text(rooms.value.find((row: JsonRow) => roomId(row) === room)?.name) });
+      }
+    }
+    const saved = liveEditedDevice.value || device;
+    editor.name = displayName(saved);
+    if (reset !== "name") editor.room = deviceRoom(saved);
+  }, reset === "name" ? "Integration name restored." : reset ? "Integration name and room restored." : "Device settings saved.");
 }
 
 async function refreshActivity(quiet = false) {
@@ -350,7 +570,13 @@ async function refreshActivity(quiet = false) {
 }
 
 function selectTab(tab: string) {
+  if (showingSettings.value) closeSettings(false);
   activeTab.value = tab; props.options.onTabChange?.(tab);
+}
+
+function selectShopTab(tab: string) {
+  if (shopTab.value !== tab) searchQuery.value = "";
+  shopTab.value = tab;
 }
 
 defineExpose({ select: selectTab });
@@ -359,12 +585,21 @@ watch(() => props.state.settings, () => {
   registry.value = props.state.settings.integration_device_registry || registry.value;
   runtime.value = props.state.settings.integration_runtime || runtime.value;
 });
-watch(categories, (rows) => { if (!rows.some((row: JsonRow) => text(row.id) === activeCategory.value)) activeCategory.value = text(rows[0]?.id); }, { immediate: true });
-watch(rooms, (rows) => {
-  const nextRoomNames: Record<string, string> = {}; const nextDeviceNames: Record<string, string> = {};
-  rows.forEach((room: JsonRow) => { nextRoomNames[roomId(room)] = text(room.name); (room.devices || []).forEach((device: JsonRow) => { nextDeviceNames[`${deviceIntegration(device)}:${deviceId(device)}`] = displayName(device); }); });
-  roomNames.value = nextRoomNames; deviceNames.value = nextDeviceNames;
+watch(categories, (rows) => { if (!rows.some((row: JsonRow) => text(row.id) === activeCategory.value)) activeCategory.value = ""; });
+watch(rooms, (rows, previous) => {
+  const hasRoom = rows.some((row: JsonRow) => roomId(row) === activeRoom.value);
+  if (hasRoom) {
+    roomBeforeDeviceMove.value = null;
+  } else if (!roomBeforeDeviceMove.value) {
+    const prior = previous?.find((row: JsonRow) => roomId(row) === activeRoom.value);
+    if (deviceEditor.value && activeTab.value === "rooms" && prior) roomBeforeDeviceMove.value = { ...prior, devices: [] };
+    else activeRoom.value = rows.length ? roomId(rows[0]) : "";
+  }
+  if (deviceRoomFilter.value && !rows.some((row: JsonRow) => roomId(row) === deviceRoomFilter.value)) deviceRoomFilter.value = "";
 }, { immediate: true });
+watch(activeRoom, () => { roomBeforeDeviceMove.value = null; });
+watch([activeRoom, () => selectedRoom.value?.name], () => { roomNameDraft.value = text(selectedRoom.value?.name); }, { immediate: true });
+watch([activeRoom, () => selectedRoom.value?.preferred_media_player], () => { roomPlayerDraft.value = text(selectedRoom.value?.preferred_media_player); }, { immediate: true });
 watch(activeTab, (tab) => {
   window.clearInterval(activityTimer);
   if (tab === "devices") void loadRegistry(false);
@@ -381,89 +616,374 @@ draftRepos.value = Array.isArray(shop.value.repos?.additional) ? shop.value.repo
 
 <template>
   <div class="tater-vue-surface ti-integrations">
-    <header class="tv-page-heading">
-      <div><span class="tv-eyebrow">Connected home</span><h1>Integrations</h1><p>Services, devices, rooms, live state, and Tater Shop updates in one place.</p></div>
-      <div class="tv-heading-actions"><span class="tv-live-pill" :class="{ busy: Boolean(busy) }"><i />{{ busy || "Live" }}</span><button class="tv-button" type="button" @click="refreshSettings()">Refresh</button></div>
-    </header>
-    <div class="tv-metrics ti-summary workspace-library-summary">
-      <div><span>Installed</span><strong>{{ installed.length || integrations.length }}</strong></div><div><span>Enabled</span><strong>{{ enabledCount }}</strong></div><div><span>Devices</span><strong>{{ Number(registry.total || 0) }}</strong></div><div><span>Updates</span><strong>{{ Number(shop.updates_available || updates.length) }}</strong></div>
-    </div>
-    <div v-if="status || error" class="tv-notice" :class="{ error: Boolean(error) }">{{ error || status }}</div>
-    <nav class="tv-tabs" aria-label="Integration sections"><button v-for="tab in [{id:'manager',label:'Manager'},{id:'devices',label:'Devices'},{id:'rooms',label:'Organize'},{id:'runtime',label:'Activity'}]" :key="tab.id" type="button" :class="{ active: activeTab === tab.id }" @click="selectTab(tab.id)">{{ tab.label }}</button></nav>
+    <div v-show="!showingSettings" ref="workspace" class="ti-workspace">
+      <p class="ti-breadcrumb">Tater <UiIcon name="chevron" /> Integrations</p>
+      <header class="tv-page-heading ti-page-heading">
+        <div>
+          <h1>Integrations</h1>
+          <p>Connect your services and organize the devices they bring into Tater.</p>
+        </div>
+        <button class="tv-button primary ti-icon-button" type="button" @click="selectTab('manager'); selectShopTab('store')">
+          <UiIcon name="plus" /> Add integration
+        </button>
+      </header>
 
-    <section v-if="activeTab === 'manager'" class="ti-manager">
-      <div class="workspace-manager-toolbar">
-        <nav class="tv-mini-tabs" aria-label="Integration management views">
-          <button v-for="tab in shopTabs" :key="tab.id" type="button" :class="{ active: shopTab === tab.id }" :aria-current="shopTab === tab.id ? 'page' : undefined" @click="shopTab = tab.id">{{ tab.label }}<span v-if="tab.id === 'manage' && updates.length">{{ updates.length }}</span></button>
+      <nav class="tv-tabs ti-navigation" aria-label="Integration sections">
+        <button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: activeTab === tab.id }"
+          :aria-current="activeTab === tab.id ? 'page' : undefined" @click="selectTab(tab.id)">
+          <UiIcon :name="tab.icon" /> {{ tab.label }}
+        </button>
+      </nav>
+      <div v-if="busy || status || error" class="tv-notice" :class="{ error: Boolean(error) }" :role="error ? 'alert' : 'status'">
+        {{ busy || error || status }}
+      </div>
+
+      <section v-if="activeTab === 'manager'" class="ti-section">
+        <nav class="tv-mini-tabs ti-subnav" aria-label="Connections sections">
+          <button v-for="tab in shopTabs" :key="tab.id" type="button" :class="{ active: shopTab === tab.id }"
+            :aria-current="shopTab === tab.id ? 'page' : undefined" @click="selectShopTab(tab.id)">
+            {{ tab.label }}<span v-if="tab.id === 'manage' && updates.length">{{ updates.length }}</span>
+          </button>
         </nav>
-        <CatalogToolbar v-if="shopTab !== 'repos'" v-model="searchQuery" label="Search integrations" :count="shopTab === 'installed' ? filteredInstalledRows.length : shopTab === 'store' ? filteredAvailable.length : filteredManaged.length" />
-      </div>
-      <div v-if="shop.errors?.length" class="tv-notice error">{{ shop.errors.join(' • ') }}</div>
-      <div v-if="shopTab === 'installed'" class="ti-card-grid">
-        <article v-for="row in filteredInstalledRows" :key="row.id" class="tv-panel ti-integration-card"><span class="workspace-item-icon"><UiIcon name="plug" /></span>
-          <header><div><span class="tv-eyebrow">{{ row.id }}</span><h2>{{ row.integration?.name || row.shop?.name || row.id }}</h2></div><span class="tv-state" :class="{ good: row.shop?.enabled !== false }">{{ row.shop?.enabled === false ? 'Disabled' : 'Enabled' }}</span></header>
-          <p>{{ row.integration?.description || row.shop?.description || 'Connected integration.' }}</p>
-          <details class="workspace-item-details"><summary>Version & details</summary><code class="workspace-item-id">{{ row.id }}</code><div class="ti-version" v-if="row.shop">Installed {{ row.shop.installed_ver || '0.0.0' }} <span>Store {{ row.shop.store_ver || '-' }}</span></div>
-          <div v-if="row.integration?.capabilities?.length" class="ti-tags"><span v-for="capability in row.integration.capabilities" :key="capability">{{ capability }}</span></div></details>
-          <footer><button v-if="row.integration && (row.integration.fields?.length || row.integration.actions?.length)" class="tv-button" type="button" @click="openSettings(row.integration)">Settings</button><span v-else>No configurable settings</span><button v-if="row.shop && !row.shop.required" class="tv-button" type="button" @click="shopAction(row.shop.enabled ? 'disable' : 'enable', row.id)">{{ row.shop.enabled ? 'Disable' : 'Enable' }}</button></footer>
-        </article>
-        <div v-if="!filteredInstalledRows.length" class="tv-empty">No installed integrations found.</div>
-      </div>
-      <div v-else-if="shopTab === 'store'" class="ti-card-grid">
-        <article v-for="row in filteredAvailable" :key="row.id" class="tv-panel ti-integration-card"><span class="workspace-item-icon"><UiIcon name="plug" /></span><header><div><span class="tv-eyebrow">{{ row.id }}</span><h2>{{ row.name || row.id }}</h2></div><span class="tv-state">v{{ row.version || '-' }}</span></header><p>{{ row.description }}</p><details class="workspace-item-details"><summary>Package details</summary><code>{{ row.id }}</code></details><footer><span>{{ row.source_label || 'Tater Shop' }}</span><button class="tv-button primary" type="button" @click="shopAction('install', row.id)">Download</button></footer></article>
-        <div v-if="!filteredAvailable.length" class="tv-empty">No additional integrations are available.</div>
-      </div>
-      <div v-else-if="shopTab === 'manage'" class="ti-manage-list">
-        <div class="ti-manage-toolbar"><div><h2>Manage installed integrations</h2><p>{{ updates.length }} update{{ updates.length === 1 ? '' : 's' }} available.</p></div><button class="tv-button primary" type="button" :disabled="!updates.length" @click="shopAction('update-all')">Update all</button></div>
-        <article v-for="row in filteredManaged" :key="row.id" class="tv-panel ti-manage-row"><div><strong>{{ row.name || row.id }}</strong><span>{{ row.installed_ver || '0.0.0' }} → {{ row.store_ver || '-' }}</span></div><div class="ti-row-actions"><button class="tv-button" type="button" :disabled="!row.update_available" @click="shopAction('update', row.id)">{{ row.update_available ? 'Update' : 'Current' }}</button><button v-if="!row.required" class="tv-button" type="button" @click="shopAction(row.enabled ? 'disable' : 'enable', row.id)">{{ row.enabled ? 'Disable' : 'Enable' }}</button><label v-if="!row.required" class="ti-purge"><input v-model="purgeIds[row.id]" type="checkbox" /> Delete data</label><button v-if="!row.required" class="tv-button danger" type="button" @click="shopAction('remove', row.id)">Remove</button><span v-else class="tv-state good">Required</span></div></article>
-      </div>
-      <div v-else class="tv-panel ti-repos">
-        <header><div><span class="tv-eyebrow">Sources</span><h2>Integration repositories</h2><p>The built-in repository stays available; add trusted sources below.</p></div></header>
-        <article class="ti-repo-row builtin"><div><strong>{{ shop.repos?.default?.name || 'Default' }}</strong><code>{{ shop.repos?.default?.url || '(not set)' }}</code></div><span>Built-in</span></article>
-        <article v-for="(repo, index) in draftRepos" :key="`${repo.url}-${index}`" class="ti-repo-row"><div><strong>{{ repo.name || 'Additional repo' }}</strong><code>{{ repo.url }}</code></div><button class="tv-button" type="button" @click="draftRepos.splice(index, 1)">Remove</button></article>
-        <div class="ti-repo-form"><label><span>Name (optional)</span><input v-model="repoName" type="text" placeholder="My Integration Repo" /></label><label><span>Repo URL</span><input v-model="repoUrl" type="url" placeholder="https://example.com/integrations.json" @keyup.enter="addRepo" /></label><button class="tv-button" type="button" @click="addRepo">Add</button><button class="tv-button primary" type="button" @click="saveRepos">Save repositories</button></div>
-      </div>
-    </section>
+        <div v-if="shop.errors?.length" class="tv-notice error" role="alert">{{ shop.errors.join(' • ') }}</div>
 
-    <section v-else-if="activeTab === 'devices'" class="tv-panel ti-browser">
-      <header class="tv-panel-head"><div><span class="tv-eyebrow">Device registry</span><h2>Browse devices</h2><p>Grouped by category, room, and integration.</p></div><button class="tv-button" type="button" @click="refreshRegistry(false)">Refresh devices</button></header>
-      <CatalogToolbar v-model="deviceQuery" label="Search devices" :count="matchingDeviceCount" />
-      <div v-if="categories.length" class="ti-browser-layout"><aside><button v-for="category in categories" :key="category.id" type="button" :class="{ active: selectedCategory?.id === category.id }" @click="activeCategory = text(category.id)"><strong>{{ category.name }}</strong><span>{{ category.device_count }} devices · {{ category.room_count }} rooms</span></button></aside><div class="ti-device-content"><header><div><span class="tv-eyebrow">{{ selectedCategory?.id }}</span><h2>{{ selectedCategory?.name }}</h2><p>{{ selectedCategory?.description }}</p></div></header><div v-for="room in filteredDeviceRooms" :key="room.id" class="ti-device-room"><div><strong>{{ room.name }}</strong><span>{{ room.devices?.length || 0 }} devices</span></div><article v-for="device in room.devices || []" :key="deviceId(device)" class="ti-device-row"><div><strong>{{ displayName(device) }}</strong><span>{{ [device.integration_name || device.integration_id, device.type, device.ref || device.id].filter(Boolean).join(' / ') }}</span></div><div><span class="tv-state">{{ device.state || device.status || 'unknown' }}</span><small>{{ device.room || device.area || 'Unassigned' }}</small></div><div class="ti-tags"><span v-for="tag in (device.features?.length ? device.features : device.actions || device.capabilities || []).slice(0, 6)" :key="tag">{{ text(tag).replaceAll('_', ' ') }}</span></div></article></div></div></div>
-      <div v-else class="tv-empty">No devices are available from enabled integrations yet.</div>
-    </section>
+        <template v-if="shopTab === 'installed'">
+          <header class="ti-toolbar">
+            <div>
+              <h2>Installed integrations</h2>
+              <p>
+                {{ connectedCount }} connected<span v-if="attentionCount" class="ti-warning"> · {{ attentionCount }} need{{ attentionCount === 1 ? 's' : '' }} attention</span><span v-if="enabledCount"> · {{ enabledCount }} enabled</span>
+              </p>
+            </div>
+            <div class="ti-toolbar-actions">
+              <CatalogToolbar v-model="searchQuery" label="Search integrations" :count="filteredInstalledRows.length"><span /></CatalogToolbar>
+              <button class="tv-button ti-icon-button" type="button" :disabled="Boolean(busy)" @click="refreshSettings()"><UiIcon name="refresh" /> Refresh</button>
+            </div>
+          </header>
+          <div v-if="filteredInstalledRows.length" class="ti-list">
+            <div class="ti-connection-head" aria-hidden="true"><span>Integration</span><span>Status</span><span>Devices</span><span></span></div>
+            <article v-for="row in filteredInstalledRows" :key="row.id" class="ti-connection-row">
+              <IntegrationIdentity :icon="integrationIcon(row.id)" :name="integrationName(row)" :description="integrationDescription(row)" />
+              <span class="ti-connection-state" :data-state="row.health.kind">{{ row.health.label }}</span>
+              <span class="ti-device-count" :aria-label="`${deviceCounts.get(canonicalId(row.id)) || 0} devices`">{{ deviceCounts.get(canonicalId(row.id)) || 0 }}</span>
+              <button class="tv-button" type="button" :aria-label="`${integrationSettingsLabel(row)} for ${integrationName(row)}`" @click="openSettings(row, $event)">
+                {{ integrationSettingsLabel(row) }}
+              </button>
+            </article>
+          </div>
+          <p v-else class="tv-empty">{{ searchQuery ? 'No matching integrations.' : 'No integrations installed. Add one from the Shop.' }}</p>
+        </template>
 
-    <section v-else-if="activeTab === 'rooms'" class="ti-rooms">
-      <div class="tv-panel ti-room-toolbar"><div><span class="tv-eyebrow">Organization</span><h2>Rooms and device names</h2><p>Set Tater-friendly names, room assignments, and preferred playback targets.</p></div><div><input v-model="newRoomName" type="text" placeholder="New room name" @keyup.enter="createRoom" /><button class="tv-button primary" type="button" @click="createRoom">Create room</button><button class="tv-button" type="button" @click="refreshRegistry(true)">Refresh</button></div></div>
-      <div class="ti-room-grid"><article v-for="room in rooms" :key="roomId(room)" class="tv-panel ti-room-card"><header><div><span class="tv-eyebrow">{{ room.source || 'integration' }}</span><h2>{{ room.name || 'Unassigned' }}</h2></div><span>{{ room.devices?.length || 0 }} devices</span></header><div v-if="roomId(room) !== 'unassigned'" class="ti-room-controls"><label><span>Room name</span><div><input v-model="roomNames[roomId(room)]" type="text" /><button class="tv-button" type="button" @click="renameRoom(room)">Rename</button></div></label><label><span>Preferred player</span><select :value="room.preferred_media_player || ''" @change="preferredPlayer(room, ($event.target as HTMLSelectElement).value)"><option value="">Auto</option><option v-if="room.preferred_media_player && !mediaPlayers.some((row: JsonRow) => text(row.value) === text(room.preferred_media_player))" :value="room.preferred_media_player">{{ room.preferred_media_player }} (saved)</option><option v-for="player in mediaPlayers" :key="player.value" :value="player.value">{{ player.label || player.value }}</option></select></label></div><div class="ti-room-devices"><article v-for="device in room.devices || []" :key="`${deviceIntegration(device)}:${deviceId(device)}`"><div><strong>{{ displayName(device) }}</strong><span>{{ device.integration_name || device.integration_id }} · {{ device.type || 'device' }}</span></div><label><span>Room</span><select :value="device.room_id || roomId(room)" @change="moveDevice(device, ($event.target as HTMLSelectElement).value)"><option value="unassigned">Unassigned</option><option v-for="targetRoom in rooms.filter((row: JsonRow) => roomId(row) !== 'unassigned')" :key="roomId(targetRoom)" :value="roomId(targetRoom)">{{ targetRoom.name }}</option></select></label><label><span>Tater name</span><div><input v-model="deviceNames[`${deviceIntegration(device)}:${deviceId(device)}`]" type="text" /><button class="tv-button" type="button" @click="renameDevice(device)">Save</button><button v-if="device.device_name_source === 'tater_override'" class="tv-button" type="button" @click="roomAction('clear_device_name', { integration_id: deviceIntegration(device), device_id: deviceId(device) })">Use integration</button></div></label></article><div v-if="!room.devices?.length" class="tv-empty compact">No devices assigned.</div></div></article></div>
-    </section>
+        <template v-else-if="shopTab === 'store'">
+          <header class="ti-toolbar">
+            <div><h2>Tater Shop</h2><p>Find integrations to add new devices and services.</p></div>
+            <CatalogToolbar v-model="searchQuery" label="Search the Shop" :count="filteredAvailable.length" />
+          </header>
+          <div v-if="filteredAvailable.length" class="ti-shop-grid">
+            <article v-for="row in filteredAvailable" :key="row.id" class="ti-shop-card">
+              <IntegrationIdentity :icon="integrationIcon(row.id)" :name="displayName(row)" :description="text(row.description)" />
+              <details class="workspace-item-details">
+                <summary>Package details</summary><code>{{ row.id }}</code>
+              </details>
+              <footer>
+                <small>{{ row.source_label || 'Tater Shop' }}<span v-if="row.version"> · v{{ row.version }}</span></small>
+                <button class="tv-button ti-icon-button" type="button" :disabled="Boolean(busy)" @click="shopAction('install', row.id)">
+                  <UiIcon name="download" /> Install
+                </button>
+              </footer>
+            </article>
+          </div>
+          <p v-else class="tv-empty">{{ searchQuery ? 'No matching integrations.' : 'No additional integrations are available.' }}</p>
+        </template>
 
-    <section v-else class="tv-panel ti-activity">
-      <header class="tv-panel-head"><div><span class="tv-eyebrow">Live integrations</span><h2>Activity</h2><p>Connection health and recent device-level changes.</p></div><button class="tv-button" type="button" @click="refreshActivity()">Refresh</button></header>
-      <div class="tv-metrics"><div v-for="provider in runtime.enabled_integrations || []" :key="provider"><span>{{ text(provider).replaceAll('_', ' ') }}</span><strong>{{ runtime[`${provider}_ws_connected`] || runtime[`${provider}_connected`] ? 'Connected' : 'Enabled' }}</strong></div><div><span>Events</span><strong>{{ runtime.last_event_seq || 0 }}</strong></div><div><span>Tracked states</span><strong>{{ runtimeStates.count || runtime.state_count || 0 }}</strong></div></div>
-      <div class="ti-event-list"><article v-for="event in recentEvents" :key="event.seq"><span class="ti-provider">{{ text(event.provider).replaceAll('_', ' ') }}</span><div><strong>{{ eventTitle(event) }}</strong><small>{{ eventPayload(event).room || eventPayload(event).area || eventPayload(event).entity_id || eventPayload(event).ref || '' }}</small></div><span class="tv-state">{{ eventState(event) }}</span><time>{{ relativeTime(event.ts) }}</time></article><div v-if="!recentEvents.length" class="tv-empty">No recent device changes in the current activity window.</div></div>
-    </section>
+        <template v-else-if="shopTab === 'manage'">
+          <header class="ti-toolbar">
+            <div>
+              <h2>Manage integrations</h2>
+              <p>{{ updates.length ? `${updates.length} update${updates.length === 1 ? '' : 's'} available` : 'All integrations are up to date.' }}</p>
+            </div>
+            <div class="ti-toolbar-actions">
+              <CatalogToolbar v-model="searchQuery" label="Search installed integrations" :count="filteredManaged.length"><span /></CatalogToolbar>
+              <button v-if="updates.length" class="tv-button primary ti-icon-button" type="button" :disabled="Boolean(busy)" @click="shopAction('update-all')"><UiIcon name="arrow-up" /> Update all</button>
+            </div>
+          </header>
+          <div v-if="filteredManaged.length" class="ti-list">
+            <article v-for="row in filteredManaged" :key="row.id" class="ti-list-row">
+              <IntegrationIdentity :icon="integrationIcon(row.id)" :name="displayName(row)"
+                :description="`v${row.installed_ver || '0.0.0'} · ${row.update_available ? `v${row.store_ver || '—'} available` : 'Up to date'}`" />
+              <div class="ti-row-actions">
+                <button v-if="row.update_available" class="tv-button" type="button" :disabled="Boolean(busy)" @click="shopAction('update', row.id)">Update</button>
+                <template v-if="!row.required">
+                  <button class="tv-button" type="button" :disabled="Boolean(busy)" @click="shopAction(row.enabled ? 'disable' : 'enable', row.id)">{{ row.enabled ? 'Disable' : 'Enable' }}</button>
+                  <label class="ti-purge"><input v-model="purgeIds[row.id]" type="checkbox" /> Delete data</label>
+                  <button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="shopAction('remove', row.id)">Remove</button>
+                </template>
+                <span v-else class="tv-state">Required</span>
+              </div>
+            </article>
+          </div>
+          <p v-else class="tv-empty">No matching integrations.</p>
+        </template>
 
-    <PopupTransition :open="Boolean(settingsIntegration)" @close="settingsIntegration = null">
-      <form class="tv-modal ti-settings-modal" @submit.prevent="saveIntegrationSettings">
-        <header><div><span class="tv-eyebrow">{{ settingsIntegration?.id }}</span><h2>{{ settingsIntegration ? displayName(settingsIntegration) : '' }} settings</h2></div><button class="tv-button" type="button" @click="settingsIntegration = null">Close</button></header>
-        <div class="ti-settings-steps">
-          <section v-for="step in settingsSteps" :key="step.id" class="ti-settings-step">
-            <header v-if="step.eyebrow || step.title || step.description"><span v-if="step.eyebrow" class="tv-eyebrow">{{ step.eyebrow }}</span><h3 v-if="step.title">{{ step.title }}</h3><p v-if="step.description">{{ step.description }}</p></header>
-            <div v-if="step.fields?.length" class="tv-form-grid">
-              <label v-for="field in step.fields" :key="field.key" :class="{ full: field.full_width || field.type === 'textarea', readonly: field.readonly || field.read_only }">
-                <span>{{ field.label || field.key }}</span>
-                <input v-if="field.type === 'checkbox'" v-model="fieldValues[field.key]" class="tv-checkbox" type="checkbox" :disabled="Boolean(field.readonly || field.read_only)" />
-                <textarea v-else-if="field.type === 'textarea'" v-model="fieldValues[field.key]" :rows="field.rows || 3" :placeholder="field.placeholder" :readonly="Boolean(field.readonly || field.read_only)" />
-                <select v-else-if="field.type === 'select'" v-model="fieldValues[field.key]" :disabled="Boolean(field.readonly || field.read_only)"><option v-for="option in field.options || []" :key="optionValue(option)" :value="optionValue(option)">{{ optionLabel(option) }}</option></select>
-                <input v-else v-model="fieldValues[field.key]" :type="['password','number','email','url'].includes(field.type) ? field.type : 'text'" :min="field.min" :max="field.max" :step="field.step" :placeholder="field.placeholder" :readonly="Boolean(field.readonly || field.read_only)" :autocomplete="field.autocomplete" />
-                <small>{{ field.description }}</small>
+        <template v-else>
+          <header class="ti-toolbar"><div><h2>Repositories</h2><p>Choose which catalogs appear in the Shop. Add repositories you trust.</p></div></header>
+          <div class="ti-list">
+            <article class="ti-list-row">
+              <IntegrationIdentity icon="folder" :name="text(shop.repos?.default?.name) || 'Tater Shop'" :description="text(shop.repos?.default?.url)" />
+              <span class="ti-secondary">Built-in</span>
+            </article>
+            <article v-for="(repo, index) in draftRepos" :key="`${repo.url}-${index}`" class="ti-list-row">
+              <IntegrationIdentity icon="git" :name="text(repo.name) || 'Custom repository'" :description="text(repo.url)" />
+              <button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="draftRepos.splice(index, 1)">Remove</button>
+            </article>
+          </div>
+          <form class="ti-box ti-form" @submit.prevent="addRepo">
+            <div class="tv-form-grid">
+              <label>Name (optional)<input v-model="repoName" type="text" placeholder="Community integrations" /></label>
+              <label>Repository manifest URL<input v-model="repoUrl" type="url" placeholder="https://example.com/integrations.json" /></label>
+            </div>
+            <div class="ti-form-actions">
+              <button class="tv-button" type="submit" :disabled="Boolean(busy)">Add repository</button>
+              <button class="tv-button primary" type="button" :disabled="Boolean(busy)" @click="saveRepos">Save repositories</button>
+            </div>
+          </form>
+        </template>
+      </section>
+
+      <section v-else-if="activeTab === 'devices'" class="ti-section">
+        <header class="ti-toolbar">
+          <div><h2>Devices · {{ allDevices.length }}</h2></div>
+          <button class="tv-button ti-icon-button" type="button" :disabled="Boolean(busy)" @click="refreshRegistry(false)"><UiIcon name="refresh" /> Refresh</button>
+        </header>
+        <div class="ti-device-filters">
+          <CatalogToolbar v-model="deviceQuery" label="Search devices" :count="matchingDevices.length"><span /></CatalogToolbar>
+          <select v-model="activeCategory" aria-label="Device category">
+            <option value="">All categories</option>
+            <option v-for="category in categories" :key="category.id" :value="text(category.id)">{{ category.name || category.id }}</option>
+          </select>
+          <select v-model="deviceRoomFilter" aria-label="Device room">
+            <option value="">All rooms</option>
+            <option v-for="room in rooms" :key="roomId(room)" :value="roomId(room)">{{ room.name || 'Unassigned' }}</option>
+          </select>
+          <select v-model="deviceIntegrationFilter" aria-label="Device integration">
+            <option value="">All integrations</option>
+            <option v-for="[id, name] in deviceProviders" :key="id" :value="id">{{ name }}</option>
+          </select>
+        </div>
+        <div v-if="registry.errors?.length" class="tv-notice error" role="alert">{{ registry.errors.join(' • ') }}</div>
+        <div v-if="matchingDevices.length" class="ti-list">
+          <article v-for="device in matchingDevices" :key="deviceKey(device)" class="ti-list-row">
+            <IntegrationIdentity :icon="integrationIcon(deviceIntegration(device))" :name="displayName(device)"
+              :description="[text(device.room || device.area) || 'Unassigned', text(device.integration_name || deviceIntegration(device))].filter(Boolean).join(' · ')" />
+            <div class="ti-row-actions">
+              <span v-if="device.state != null || device.status" class="ti-secondary">{{ device.state ?? device.status }}</span>
+              <button class="tv-button" type="button" :aria-label="`Settings for ${displayName(device)}`" @click="openDeviceSettings(device, $event)">Settings</button>
+            </div>
+          </article>
+        </div>
+        <p v-else class="tv-empty">{{ allDevices.length ? 'No matching devices.' : 'No devices are available from enabled integrations yet.' }}</p>
+      </section>
+
+      <section v-else-if="activeTab === 'rooms'" class="ti-section">
+        <header class="ti-toolbar">
+          <div><h2>Rooms</h2><p>Assign devices and choose where replies play.</p></div>
+          <div class="ti-toolbar-actions">
+            <button class="tv-button ti-icon-button" type="button" :disabled="Boolean(busy)" @click="refreshRegistry(true)"><UiIcon name="refresh" /> Refresh</button>
+            <button class="tv-button ti-icon-button" type="button" :aria-expanded="addingRoom" @click="addingRoom = !addingRoom"><UiIcon name="plus" /> Add room</button>
+          </div>
+        </header>
+        <form v-if="addingRoom" class="ti-box ti-form ti-new-room" @submit.prevent="createRoom">
+          <label class="ti-field">Room name<input v-model="newRoomName" required placeholder="e.g. Workshop" /></label>
+          <button class="tv-button primary" type="submit" :disabled="Boolean(busy)">Create room</button>
+        </form>
+        <div v-if="selectedRoom" class="ti-room-grid">
+          <nav class="ti-list ti-room-picker" aria-label="Rooms">
+            <button v-for="room in roomChoices" :key="roomId(room)" type="button" :aria-pressed="roomId(room) === activeRoom"
+              :disabled="Boolean(busy)" @click="activeRoom = roomId(room)">
+              <UiIcon name="folder" /><span>{{ room.name || 'Unassigned' }}</span><small>{{ room.devices?.length || 0 }}</small>
+            </button>
+          </nav>
+          <div class="ti-section">
+            <section class="ti-box ti-form">
+              <h2>{{ selectedRoom.name || 'Unassigned' }}</h2>
+              <form v-if="roomId(selectedRoom) !== 'unassigned'" class="ti-form" @submit.prevent="saveRoom">
+                <div class="tv-form-grid">
+                  <label>Room name<input v-model="roomNameDraft" required :disabled="Boolean(busy)" /></label>
+                  <label>
+                    Preferred playback
+                    <select v-model="roomPlayerDraft" :disabled="Boolean(busy)">
+                      <option value="">Use the default device</option>
+                      <option v-if="roomPlayerDraft && !mediaPlayers.some((row: JsonRow) => text(row.value) === roomPlayerDraft)" :value="roomPlayerDraft">{{ roomPlayerDraft }} (saved)</option>
+                      <option v-for="player in mediaPlayers" :key="player.value" :value="player.value">{{ player.label || player.value }}</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="ti-form-actions ti-room-actions">
+                  <button class="tv-button" type="submit" :disabled="Boolean(busy)">Save room</button>
+                  <button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="removeRoom">Remove room</button>
+                </div>
+              </form>
+              <p v-else class="ti-secondary">Assign these devices to a room.</p>
+            </section>
+            <div v-if="selectedRoom.devices?.length" class="ti-list ti-room-devices">
+              <article v-for="device in selectedRoom.devices" :key="deviceKey(device)" class="ti-list-row">
+                <IntegrationIdentity :icon="integrationIcon(deviceIntegration(device))" :name="displayName(device)"
+                  :description="text(device.integration_name || deviceIntegration(device))" />
+                <button class="tv-button" type="button" :aria-label="`Edit ${displayName(device)}`" @click="openDeviceSettings(device, $event)">Edit</button>
+              </article>
+            </div>
+            <p v-else class="tv-empty">No devices in this room.</p>
+          </div>
+        </div>
+        <p v-else class="tv-empty">No rooms yet.</p>
+      </section>
+
+      <section v-else class="ti-section">
+        <header class="ti-toolbar">
+          <div><h2>Connection health</h2></div>
+          <button class="tv-button ti-icon-button" type="button" :disabled="Boolean(busy)" @click="refreshActivity()"><UiIcon name="refresh" /> Refresh</button>
+        </header>
+        <div v-if="connections.length" class="ti-list">
+          <article v-for="row in connections" :key="row.id" class="ti-list-row">
+            <IntegrationIdentity :icon="integrationIcon(row.id)" :name="integrationName(row)" :description="row.health.detail || integrationDescription(row)" />
+            <div class="ti-row-actions">
+              <span class="ti-connection-state" :data-state="row.health.kind">{{ row.health.label }}</span>
+              <button v-if="row.health.kind === 'attention' && hasIntegrationSettings(row)" class="tv-button" type="button" @click="openSettings(row, $event)">{{ integrationSettingsLabel(row) }}</button>
+            </div>
+          </article>
+        </div>
+        <p v-else class="tv-empty">No connections to report.</p>
+        <header class="ti-toolbar ti-activity-heading">
+          <div><h2>Recent events</h2>
+            <p v-if="runtime.last_event_seq || runtimeStates.count || runtime.state_count">{{ runtime.last_event_seq || 0 }} events · {{ runtimeStates.count ?? runtime.state_count ?? 0 }} tracked states</p>
+          </div>
+        </header>
+        <div v-if="recentEvents.length" class="ti-list">
+          <article v-for="event in recentEvents" :key="event.seq" class="ti-list-row">
+            <IntegrationIdentity :icon="integrationIcon(event.provider)" :name="eventTitle(event)"
+              :description="[text(integrationById.get(canonicalId(event.provider))?.name || event.provider).replaceAll('_', ' '), eventPayload(event).room || eventPayload(event).area || eventPayload(event).entity_id || eventPayload(event).ref].filter(Boolean).join(' · ')" />
+            <div class="ti-row-actions">
+              <span class="tv-state">{{ eventState(event) }}</span><time class="ti-secondary">{{ relativeTime(event.ts) }}</time>
+            </div>
+          </article>
+        </div>
+        <p v-else class="tv-empty">No recent device changes in the current activity window.</p>
+      </section>
+    </div>
+
+    <section v-if="showingSettings" class="ti-settings-page" aria-label="Settings">
+      <button ref="backButton" class="tv-button ti-back ti-icon-button" type="button" :disabled="Boolean(busy)" @click="closeSettings()">
+        <UiIcon name="back" /> {{ backLabel }}
+      </button>
+      <header class="tv-page-heading ti-detail-heading">
+        <div v-if="settingsRow" class="ti-detail-title">
+          <span class="ti-icon" :data-icon="integrationIcon(settingsRow.id)"><UiIcon :name="integrationIcon(settingsRow.id)" /></span>
+          <div><h1>{{ integrationName(settingsRow) }}</h1><p v-if="integrationDescription(settingsRow)">{{ integrationDescription(settingsRow) }}</p></div>
+        </div>
+        <div v-else-if="liveEditedDevice" class="ti-detail-title">
+          <span class="ti-icon" :data-icon="integrationIcon(deviceIntegration(liveEditedDevice))"><UiIcon :name="integrationIcon(deviceIntegration(liveEditedDevice))" /></span>
+          <div><h1>{{ displayName(liveEditedDevice) }}</h1><p>{{ deviceDescription(liveEditedDevice) }}</p></div>
+        </div>
+        <span v-if="settingsRow" class="ti-connection-state" :data-state="connectionHealth(settingsRow).kind">{{ connectionHealth(settingsRow).label }}</span>
+      </header>
+      <nav v-if="deviceEditor || (settingsRow && hasIntegrationSettings(settingsRow))" class="tv-tabs ti-navigation" aria-label="Settings sections">
+        <button type="button" :class="{ active: settingsSection === 'settings' }" :aria-current="settingsSection === 'settings' ? 'page' : undefined" @click="settingsSection = 'settings'">
+          <UiIcon name="sliders" /> {{ deviceEditor ? 'Settings' : 'Connection' }}
+        </button>
+        <button type="button" :class="{ active: settingsSection === 'details' }" :aria-current="settingsSection === 'details' ? 'page' : undefined" @click="settingsSection = 'details'">
+          <UiIcon name="file" /> Details
+        </button>
+      </nav>
+      <div v-if="busy || status || error" class="tv-notice" :class="{ error: Boolean(error) }" :role="error ? 'alert' : 'status'">{{ busy || error || status }}</div>
+
+      <div class="ti-settings-content">
+        <template v-if="settingsRow">
+          <form v-if="settingsSection === 'settings' && settingsIntegration" class="ti-form ti-detail-form" @submit.prevent="saveIntegrationSettings">
+            <h2>Connection settings</h2>
+            <div v-if="connectionHealth(settingsRow).detail" class="tv-notice ti-warning">{{ connectionHealth(settingsRow).detail }}</div>
+            <div class="ti-settings-steps">
+              <section v-for="step in settingsSteps" :key="step.id" class="ti-settings-step">
+                <header v-if="step.eyebrow || step.title || step.description">
+                  <span v-if="step.eyebrow" class="tv-eyebrow">{{ step.eyebrow }}</span>
+                  <h3 v-if="step.title">{{ step.title }}</h3>
+                  <p v-if="step.description">{{ step.description }}</p>
+                </header>
+                <div v-if="step.fields?.length" class="tv-form-grid">
+                  <label v-for="field in step.fields" :key="field.key" :class="{ full: field.full_width || field.type === 'textarea', readonly: field.readonly || field.read_only }">
+                    <span>{{ field.label || field.key }}</span>
+                    <input v-if="field.type === 'checkbox'" v-model="fieldValues[field.key]" class="tv-checkbox" type="checkbox" :disabled="Boolean(busy || field.readonly || field.read_only)" />
+                    <textarea v-else-if="field.type === 'textarea'" v-model="fieldValues[field.key]" :rows="field.rows || 3" :placeholder="field.placeholder" :readonly="Boolean(field.readonly || field.read_only)" :disabled="Boolean(busy)" />
+                    <select v-else-if="field.type === 'select'" v-model="fieldValues[field.key]" :disabled="Boolean(busy || field.readonly || field.read_only)">
+                      <option v-for="option in field.options || []" :key="optionValue(option)" :value="optionValue(option)">{{ optionLabel(option) }}</option>
+                    </select>
+                    <input v-else v-model="fieldValues[field.key]" :type="['password','number','email','url'].includes(field.type) ? field.type : 'text'"
+                      :min="field.min" :max="field.max" :step="field.step" :placeholder="field.placeholder" :readonly="Boolean(field.readonly || field.read_only)" :autocomplete="field.autocomplete" :disabled="Boolean(busy)" />
+                    <small v-if="field.description">{{ field.description }}</small>
+                  </label>
+                </div>
+                <div v-if="step.actions?.length" class="ti-form-actions ti-step-actions">
+                  <span v-if="step.actions.length > 1" class="ti-secondary">Actions</span>
+                  <button v-for="action in step.actions" :key="action.id" class="tv-button" type="button" :class="{ primary: action.primary }"
+                    :disabled="actionDisabled(action)" @click="runIntegrationAction(action)">{{ action.label || action.id }}</button>
+                </div>
+              </section>
+            </div>
+            <footer v-if="settingsIntegration?.fields?.length && settingsIntegration?.settings_save !== false" class="ti-form-actions">
+              <button class="tv-button primary" type="submit" :disabled="Boolean(busy)">Save settings</button>
+            </footer>
+          </form>
+          <section v-else class="ti-box ti-form">
+            <h2>Integration details</h2>
+            <dl class="ti-facts">
+              <div v-if="settingsRow.shop?.installed_ver"><dt>Installed version</dt><dd>v{{ settingsRow.shop.installed_ver }}</dd></div>
+              <div v-if="settingsRow.shop?.store_ver"><dt>Store version</dt><dd>v{{ settingsRow.shop.store_ver }}</dd></div>
+              <div v-if="settingsRow.shop?.source_label"><dt>Source</dt><dd>{{ settingsRow.shop.source_label }}</dd></div>
+              <div><dt>Integration ID</dt><dd><code>{{ settingsRow.id }}</code></dd></div>
+              <div><dt>Devices</dt><dd>{{ deviceCounts.get(canonicalId(settingsRow.id)) || 0 }}</dd></div>
+              <div v-if="settingsIntegration?.capabilities?.length"><dt>Capabilities</dt><dd class="ti-tags"><span v-for="capability in settingsIntegration.capabilities" :key="capability">{{ capability }}</span></dd></div>
+            </dl>
+            <div class="ti-form-actions">
+              <button v-if="settingsRow.shop && !settingsRow.shop.required" class="tv-button" type="button" :disabled="Boolean(busy)"
+                @click="shopAction(settingsRow.shop.enabled ? 'disable' : 'enable', settingsRow.id)">{{ settingsRow.shop.enabled ? 'Disable integration' : 'Enable integration' }}</button>
+              <button v-if="deviceCounts.get(canonicalId(settingsRow.id))" class="tv-button ti-icon-button" type="button" @click="showIntegrationDevices(settingsRow)"><UiIcon name="server" /> View devices</button>
+            </div>
+          </section>
+        </template>
+
+        <template v-else-if="deviceEditor && liveEditedDevice">
+          <form v-if="settingsSection === 'settings'" class="ti-box ti-form ti-detail-form" @submit.prevent="saveDevice()">
+            <h2>Device settings</h2>
+            <div class="tv-form-grid">
+              <label>Display name<input v-model="deviceEditor.name" required :disabled="Boolean(busy)" /></label>
+              <label>
+                Room
+                <select v-model="deviceEditor.room" :disabled="Boolean(busy)">
+                  <option value="unassigned">{{ deviceRoom(liveEditedDevice) !== 'unassigned' && liveEditedDevice.reported_room_id && liveEditedDevice.reported_room_id !== 'unassigned' ? 'Use integration room' : 'Unassigned' }}</option>
+                  <option v-for="room in rooms.filter((room: JsonRow) => roomId(room) !== 'unassigned')" :key="roomId(room)" :value="roomId(room)">{{ room.name }}</option>
+                </select>
               </label>
             </div>
-            <div v-if="step.actions?.length" class="ti-modal-actions ti-step-actions"><span>{{ step.actions.length === 1 ? 'Continue' : 'Actions' }}</span><button v-for="action in step.actions" :key="action.id" class="tv-button" :class="{ primary: action.primary }" type="button" :disabled="actionDisabled(action)" @click="runIntegrationAction(action)">{{ action.label || action.id }}</button></div>
+            <div class="ti-form-actions">
+              <button v-if="liveEditedDevice.device_name_source === 'tater_override'"
+                class="tv-button" type="button" :disabled="Boolean(busy)" @click="saveDevice('name')">Use integration name</button>
+              <button v-if="liveEditedDevice.room_source === 'device_override'"
+                class="tv-button" type="button" :disabled="Boolean(busy)" @click="saveDevice('both')">Reset name and room</button>
+              <button class="tv-button primary" type="submit" :disabled="Boolean(busy)">Save device</button>
+            </div>
+          </form>
+          <section v-else class="ti-box ti-form">
+            <h2>Device details</h2>
+            <dl class="ti-facts">
+              <div><dt>Integration</dt><dd>{{ liveEditedDevice.integration_name || deviceIntegration(liveEditedDevice) }}</dd></div>
+              <div v-if="liveEditedDevice.type"><dt>Device type</dt><dd>{{ text(liveEditedDevice.type).replaceAll('_', ' ') }}</dd></div>
+              <div><dt>Room</dt><dd>{{ liveEditedDevice.room || liveEditedDevice.area || 'Unassigned' }}</dd></div>
+              <div><dt>Current state</dt><dd>{{ liveEditedDevice.state ?? liveEditedDevice.status ?? 'Unknown' }}</dd></div>
+              <div v-if="liveEditedDevice.ref || liveEditedDevice.id"><dt>Device ID</dt><dd><code>{{ liveEditedDevice.ref || liveEditedDevice.id }}</code></dd></div>
+              <div v-if="deviceFeatures(liveEditedDevice).length"><dt>Capabilities</dt><dd class="ti-tags"><span v-for="feature in deviceFeatures(liveEditedDevice)" :key="feature">{{ feature }}</span></dd></div>
+            </dl>
           </section>
-        </div>
-        <footer><span>{{ busy || status }}</span><button v-if="settingsIntegration?.fields?.length && settingsIntegration?.settings_save !== false" class="tv-button primary" type="submit">Save settings</button></footer>
-      </form>
-    </PopupTransition>
+        </template>
+      </div>
+    </section>
   </div>
 </template>

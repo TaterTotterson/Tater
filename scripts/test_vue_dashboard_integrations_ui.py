@@ -64,6 +64,7 @@ class VueDashboardIntegrationsTests(unittest.TestCase):
             "saveIntegrationSettings",
             "refreshRegistry",
             "create_room",
+            "remove_room",
             "assign_device_room",
             "rename_device",
             "set_room_preferred_media_player",
@@ -73,12 +74,15 @@ class VueDashboardIntegrationsTests(unittest.TestCase):
         self.assertIn('.tater-vue-surface .ti-purge input[type="checkbox"]', styles)
         self.assertIn("min-width: 13px;", styles)
         self.assertIn("white-space: nowrap;", styles)
-        self.assertIn(".ti-browser-layout { display: grid;", styles)
-        self.assertIn("align-items: start;", styles)
-        self.assertIn(".ti-device-content { display: grid; min-width: 0; gap: 12px; align-content: start; }", styles)
-        self.assertIn(".ti-room-grid { display: grid; grid-template-columns: minmax(0, 1fr);", styles)
-        self.assertIn(".ti-room-devices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));", styles)
-        self.assertIn(".ti-room-devices { grid-template-columns: 1fr; }", styles)
+        self.assertIn('class="ti-connection-row"', source)
+        self.assertIn('class="ti-device-filters"', source)
+        self.assertIn('class="ti-list ti-room-picker"', source)
+        self.assertIn('class="ti-settings-page"', source)
+        self.assertIn('openDeviceSettings(device, $event)', source)
+        self.assertIn('v-show="!showingSettings"', source)
+        self.assertIn('v-if="showingSettings"', source)
+        self.assertNotIn("PopupTransition", source)
+        self.assertIn("@container integrations (max-width: 590px)", styles)
 
     def test_integration_select_fields_render_as_dropdowns(self) -> None:
         source = (REPO_ROOT / "frontend" / "src" / "integrations" / "IntegrationsApp.vue").read_text(encoding="utf-8")

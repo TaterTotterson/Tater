@@ -22,8 +22,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib import parse as urllib_parse, request as urllib_request
 
-from helpers import redis_client
-from tater_paths import agent_lab_path
+from tater.llm.runtime import redis_client
+from tater.runtime.paths import agent_lab_path
 
 from . import display_bus
 from . import runtime as esphome_runtime
@@ -747,7 +747,7 @@ def _environment_provider_label(provider: Any) -> str:
 
 def _environment_core_installed() -> bool:
     try:
-        import core_registry
+        from tater.extensions import cores as core_registry
 
         core_dir = getattr(core_registry, "CORE_DIR", None)
         if core_dir is not None and (Path(core_dir) / "environment_core.py").exists():
@@ -934,7 +934,7 @@ def _room_temperature_sensor_select_state(current_value: Any = "") -> Dict[str, 
     current = _text(current_value)
     rows: List[Dict[str, Any]] = []
     try:
-        from integration_registry import get_integration_device_registry
+        from tater.extensions.integrations import get_integration_device_registry
 
         registry = get_integration_device_registry(redis_client)
         for device in registry.get("devices") or []:
@@ -989,7 +989,7 @@ def _thermostat_select_state(current_value: Any = "") -> Dict[str, Any]:
     current = _text(current_value)
     rows: List[Dict[str, Any]] = []
     try:
-        from integration_registry import get_integration_device_registry
+        from tater.extensions.integrations import get_integration_device_registry
 
         registry = get_integration_device_registry(redis_client)
         for device in registry.get("devices") or []:

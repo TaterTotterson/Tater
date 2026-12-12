@@ -14,8 +14,8 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-import face_identity
-from verba_kernel import normalize_platform
+from tater.identity import faces as face_identity
+from tater.extensions.kernel import normalize_platform
 
 
 PEOPLE_STORE_KEY = "tater:people:v1"
@@ -132,7 +132,7 @@ def _default_store() -> Dict[str, Any]:
 def _client(redis_client: Any = None) -> Any:
     if redis_client is not None:
         return redis_client
-    from helpers import redis_client as shared_redis
+    from tater.llm.runtime import redis_client as shared_redis
 
     return shared_redis
 
@@ -365,6 +365,8 @@ def settings(redis_client: Any = None) -> Dict[str, Any]:
 def alias_candidates_from_origin(platform: str, origin: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
     source = origin if isinstance(origin, dict) else {}
     normalized_platform = _platform(platform or source.get("platform"))
+    if normalized_platform in {"homekit", "xbmc"}:
+        return []
     out: List[Dict[str, str]] = []
     seen: set[str] = set()
 

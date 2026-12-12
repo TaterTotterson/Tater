@@ -4,9 +4,9 @@ import json
 import logging
 from typing import Any, Dict, List
 
-import announcement_targets
-import external_audio
-from helpers import redis_client
+from tater.audio import announcements as announcement_targets
+from tater.audio import external as external_audio
+from tater.llm.runtime import redis_client
 
 
 logger = logging.getLogger("tater_voice.airplay_input")

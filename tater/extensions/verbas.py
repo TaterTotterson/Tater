@@ -6,7 +6,7 @@ import os
 import threading
 from typing import Dict
 
-from verba_loader import load_verbas_from_directory
+from tater.extensions.loader import load_verbas_from_directory
 
 # Keep module import side-effects minimal: verba code is loaded lazily.
 verba_registry: Dict[str, object] = {}
@@ -87,6 +87,16 @@ def get_verba_registry_snapshot() -> Dict[str, object]:
     ensure_verbas_loaded()
     with _reload_lock:
         return dict(verba_registry)
+
+
+def get_installed_verba_ids() -> list[str]:
+    # The registry can retain its last loaded entries when a reload fails.
+    # Use the actual source file so declared IDs that differ from filenames work too.
+    return sorted(
+        plugin_id
+        for plugin_id, verba in get_verba_registry_snapshot().items()
+        if (source := getattr(verba, "_tater_source_path", None)) is not None and source.is_file()
+    )
 
 
 def get_verba_registry() -> Dict[str, object]:

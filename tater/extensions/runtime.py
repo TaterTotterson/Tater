@@ -5,15 +5,15 @@ import inspect
 import json
 from typing import Any, Callable, Dict, Optional
 
-from verba_base import ToolVerba
-from verba_kernel import (
+from tater.extensions.base import ToolVerba
+from tater.extensions.kernel import (
     get_verba_help,
     normalize_platform,
     verba_display_name,
     verba_supports_platform,
     infer_needs_from_verba,
 )
-from kernel_tools import (
+from tater.extensions.tools import (
     read_file,
     search_files,
     write_file,
@@ -29,18 +29,18 @@ from kernel_tools import (
     attach_file,
     send_message,
 )
-from verba_result import action_failure, action_success, normalize_verba_result
-from verba_supersession import is_verba_superseded
-from web_research import research_web
-from helpers import llm_structured_chat, redis_client as default_redis
-from admin_gate import (
+from tater.extensions.results import action_failure, action_success, normalize_verba_result
+from tater.extensions.supersession import is_verba_superseded
+from tater.llm.research import research_web
+from tater.llm.runtime import llm_structured_chat, redis_client as default_redis
+from tater.identity.access import (
     admin_denial_message,
     admin_gate_enabled,
     is_admin_only_plugin,
     origin_has_full_tool_access,
     origin_is_admin,
 )
-from hydra_core_extensions import (
+from tater.extensions.hydra import (
     get_hydra_kernel_tools,
     has_hydra_kernel_tool,
     hydra_kernel_tool_purpose,
@@ -615,6 +615,7 @@ async def run_meta_tool(
     origin: Optional[Dict[str, Any]] = None,
     llm_client: Any = None,
     progress_callback: Optional[Callable[..., Any]] = None,
+    task_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     effective_origin = _origin_payload(args, origin)
     gate_result = _admin_gate_blocks_kernel(platform=platform, origin=effective_origin)
@@ -853,6 +854,7 @@ async def run_meta_tool(
         llm_client=llm_client,
         redis_client=default_redis,
         progress_callback=progress_callback,
+        task_context=task_context,
     )
     if isinstance(spudex_result, dict):
         return spudex_result

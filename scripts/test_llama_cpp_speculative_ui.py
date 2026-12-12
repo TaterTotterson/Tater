@@ -5,7 +5,9 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List
+from types import SimpleNamespace
+from typing import Any, Dict, List, Tuple
+from unittest.mock import Mock
 
 from tater.llm import model_inventory
 
@@ -41,14 +43,51 @@ class LlamaCppSpeculativeUiTests(unittest.TestCase):
         app_js = (ROOT / "tateros_static" / "app.js").read_text(encoding="utf-8")
         styles = (ROOT / "frontend" / "src" / "tater-ui.css").read_text(encoding="utf-8")
 
-        self.assertIn('class="tm-llm-provider-picker"', component)
-        self.assertNotIn('<details class="tm-form-card tm-details-card"', component)
+        self.assertIn('setProvider(row, ($event.target as HTMLSelectElement).value)', component)
+        self.assertIn('<section v-if="usesLlamaCpp" class="tm-form-card tm-llm-runtime-card">', component)
+        self.assertIn('<section v-if="usesLlamaCpp" class="tm-form-card tm-llm-speculative"', component)
         self.assertIn('v-if="runtimeProvider === \'llama_cpp\'"', component)
         self.assertIn("Context estimator", component)
         self.assertIn("refreshContextEstimate", component)
         self.assertIn("context-estimate-endpoint", models)
         self.assertIn('modelsContextEstimate: withBasePath("/api/runtime/context-estimate")', app_js)
         self.assertIn(".tm-llm-context-card", styles)
+
+    def test_download_companions_pick_one_per_method_for_the_selected_base(self):
+        source = ROOT / "tater/web/application.py"
+        names = {
+            "_hf_browser_draft_candidates", "_hf_browser_matching_drafts", "_hf_browser_preferred_gguf",
+            "_hf_browser_object_value", "_hf_browser_file_rows", "_hf_browser_size", "_hf_browser_file_quant",
+            "_local_llm_speculative_profile", "_normalize_local_llm_speculative_method",
+        }
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        module = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names], type_ignores=[])
+        scope = {
+            "Any": Any, "Dict": Dict, "List": List, "Tuple": Tuple, "Path": Path,
+            "re": re, "os": os, "logger": Mock(), "model_inventory": model_inventory,
+        }
+        exec(compile(module, str(source), "exec"), scope)
+        base = "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+        mtp = "gemma-4-26B-A4B-it-MTP-Q4_K_M.gguf"
+        dflash = "gemma-4-26B-A4B-it-DFlash-Q8_0.gguf"
+        dspark = "gemma-4-26B-A4B-it-DSpark-Q8_0.gguf"
+        wrong = "gemma-4-31B-it-DSpark-Q8_0.gguf"
+        split = "gemma-4-26B-A4B-it-DSpark-Q4_K_M-00001-of-00002.gguf"
+        repo = "sample/base-GGUF"
+        api = Mock()
+        api.list_models.side_effect = [
+            [SimpleNamespace(id="sample/drafts-GGUF", siblings=[SimpleNamespace(rfilename=name) for name in (dflash, dspark, wrong, split)])],
+            [],
+        ]
+        info = SimpleNamespace(tags=["base_model:quantized:sample/base"], siblings=[])
+        files = scope["_hf_browser_file_rows"](info, [base, mtp, mtp.replace("Q4_K_M", "Q8_0"), "mmproj-F16.gguf"])
+        self.assertEqual(scope["_hf_browser_preferred_gguf"](files), base)
+        drafts = scope["_hf_browser_draft_candidates"](api, repo, info, files)
+        results = scope["_hf_browser_matching_drafts"](repo, base, drafts)
+        self.assertEqual([row["filename"] for row in results], [mtp, dflash, dspark])
+        self.assertEqual([row["repo_id"] for row in results], [repo, "sample/drafts-GGUF", "sample/drafts-GGUF"])
+        self.assertEqual(scope["_hf_browser_matching_drafts"](repo, mtp, drafts), [])
+        self.assertEqual(scope["_hf_browser_matching_drafts"](repo, "different-1B-Q4_K_M.gguf", drafts), [])
 
     def test_llm_boolean_controls_have_visible_state_rows(self):
         component = (ROOT / "frontend" / "src" / "settings" / "components" / "models" / "LlmModels.vue").read_text(encoding="utf-8")

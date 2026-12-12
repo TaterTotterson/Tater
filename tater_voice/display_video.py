@@ -86,8 +86,8 @@ def _client_room(selector: Any) -> str:
 
 def _integration_video_rows() -> list[Dict[str, Any]]:
     try:
-        from announcement_targets import integration_target_value
-        from integration_registry import get_integration_devices_by_capability
+        from tater.audio.announcements import integration_target_value
+        from tater.extensions.integrations import get_integration_devices_by_capability
 
         devices = get_integration_devices_by_capability("media_player")
     except Exception:
@@ -267,7 +267,7 @@ def match_request_target(value: Any) -> str:
 
 def _preferred_room_target(room: str, catalog: list[Dict[str, Any]]) -> str:
     try:
-        from integration_registry import get_integration_room_preferred_media_player
+        from tater.extensions.integrations import get_integration_room_preferred_media_player
 
         preference = get_integration_room_preferred_media_player(room)
     except Exception:
@@ -277,7 +277,7 @@ def _preferred_room_target(room: str, catalog: list[Dict[str, Any]]) -> str:
         return ""
     if requested.lower().startswith("ha:"):
         try:
-            from announcement_targets import integration_target_value
+            from tater.audio.announcements import integration_target_value
 
             requested = integration_target_value("homeassistant", requested.split(":", 1)[1])
         except Exception:
@@ -394,7 +394,7 @@ async def _send(selector: str, payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def _play_external(selector: str, url: str, payload: Dict[str, Any], media_type: str) -> Dict[str, Any]:
-    from media_playback import play_media_url_targets
+    from tater.audio.playback import play_media_url_targets
 
     result = await asyncio.to_thread(
         play_media_url_targets,
@@ -417,8 +417,8 @@ async def _play_external(selector: str, url: str, payload: Dict[str, Any], media
 
 
 async def _control_external(selector: str, action: str) -> Dict[str, Any]:
-    from announcement_targets import parse_integration_target
-    from integration_registry import run_integration_device_action
+    from tater.audio.announcements import parse_integration_target
+    from tater.extensions.integrations import run_integration_device_action
 
     target = parse_integration_target(selector)
     if not target:

@@ -7,10 +7,11 @@ const props = defineProps<{
   kind: "vision" | "audio" | "video";
   draft: JsonRow;
   localModels: JsonRow;
+  editing: boolean;
 }>();
-const emit = defineEmits<{ dirty: [] }>();
+const emit = defineEmits<{ dirty: []; edit: []; back: [] }>();
 
-const label = computed(() => props.kind === "vision" ? "Image Understanding" : props.kind === "audio" ? "Audio Understanding" : "Video Understanding");
+const label = computed(() => props.kind === "vision" ? "Vision" : props.kind === "audio" ? "Audio" : "Video");
 const prefix = computed(() => props.kind === "vision" ? "vision" : `${props.kind}_understanding`);
 const modeKey = computed(() => `${prefix.value}_mode`);
 const providerKey = computed(() => `${prefix.value}_provider`);
@@ -58,11 +59,22 @@ function currentInstalled() { return allInstalled.value.some((model) => String(m
 </script>
 
 <template>
-  <article class="tm-form-card tm-media-card" :class="`tm-media-${kind}`">
+  <article v-if="!editing" class="tm-form-card tm-media-overview">
+    <header><div><h2>{{ label }}</h2><p>{{ kindMeta.short }}</p></div></header>
+    <dl class="tm-workspace-facts">
+      <div><dt>Model source</dt><dd>{{ activeMode.label }}</dd></div>
+      <div v-if="(mode === 'dedicated' || mode === 'api') && draft[modelKey]"><dt>Model</dt><dd>{{ draft[modelKey] }}</dd></div>
+      <div v-if="kind !== 'vision'"><dt>Maximum clip length</dt><dd>{{ draft[maxSecondsKey] }} seconds</dd></div>
+    </dl>
+    <div><button class="tv-button primary" type="button" @click="emit('edit')">Configure {{ label.toLowerCase() }}</button></div>
+  </article>
+  <section v-else class="tm-stack">
+    <button type="button" class="tv-button tm-detail-back" @click="emit('back')">← Back to {{ kind === 'vision' ? 'Vision' : 'Audio & video' }}</button>
+    <article class="tm-form-card tm-media-card" :class="`tm-media-${kind}`">
     <header class="tm-media-header"><div class="tm-media-title"><i>{{ kindMeta.mark }}</i><div><span class="tv-eyebrow">{{ kindMeta.eyebrow }}</span><h3>{{ label }}</h3><p>{{ kindMeta.short }}</p></div></div><span class="tm-speech-status-chip">{{ activeMode.label }}</span></header>
 
     <section class="tm-media-section">
-      <div class="tm-speech-section-heading compact"><div><h3>{{ kindMeta.title }}</h3><p>Pick the routing behavior first. Detailed settings appear only when they are needed.</p></div><span>Route</span></div>
+      <div class="tm-speech-section-heading compact"><div><h3>{{ kindMeta.title }}</h3></div></div>
       <div class="tm-choice-grid tm-media-mode-grid" role="group" :aria-label="`${label} mode`">
         <button v-for="option in modeOptions" :key="option.value" type="button" :class="{ active: mode === option.value }" @click="chooseMode(option.value)"><i>{{ option.mark }}</i><span><strong>{{ option.label }}</strong><small>{{ option.short }}</small></span><b>✓</b></button>
       </div>
@@ -92,4 +104,5 @@ function currentInstalled() { return allInstalled.value.some((model) => String(m
 
     <details v-if="kind === 'vision'" class="tm-speech-advanced tm-media-advanced"><summary><span><strong>llama.cpp performance</strong><small>Context allocation and automatic cache affinity</small></span><b>⌄</b></summary><div class="tm-field-grid"><label class="tm-field"><span class="tm-field-label">Multimodal context</span><input v-model="draft.hydra_llama_cpp_vision_context_tokens" type="number" min="256" max="262144" step="256" @input="changed" /><small>Maximum tokens reserved for image requests. Vision automatically uses the fifth slot in the dedicated-role layout.</small></label></div></details>
   </article>
+  </section>
 </template>

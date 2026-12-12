@@ -120,11 +120,10 @@ class HuggingFaceModelBrowserLayoutTests(unittest.TestCase):
         rule = _css_rule(self.styles, ".tm-hf-download-center")
         self.assertIn("position: sticky", rule)
 
-    def test_model_details_use_a_viewport_modal(self) -> None:
-        rule = _css_rule(self.styles, ".tm-hf-detail-modal")
-        self.assertIn("width: min(880px, 100%)", rule)
-        self.assertIn("max-height: min(90dvh, 900px)", rule)
-        self.assertIn("<PopupTransition :open=\"detailOpen\"", self.component)
+    def test_model_details_open_in_the_library_workspace(self) -> None:
+        self.assertIn('v-if="!detailOpen && !selectedInstalled"', self.component)
+        self.assertIn('class="tm-form-card tm-hf-detail-page"', self.component)
+        self.assertIn('@click="openModel(model)"', self.component)
 
     def test_download_list_and_activity_share_one_sticky_center(self) -> None:
         self.assertIn('class="tm-form-card tm-hf-download-center"', self.component)

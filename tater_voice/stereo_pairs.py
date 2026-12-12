@@ -5,7 +5,7 @@ import re
 import uuid
 from typing import Any, Dict, List
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 REDIS_STEREO_PAIRS_KEY = "tater:voice:stereo_pairs:v1"
 STEREO_SELECTOR_PREFIX = "stereo:"

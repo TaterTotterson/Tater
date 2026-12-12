@@ -10,7 +10,7 @@ const props = withDefaults(defineProps<{
   busy: false,
 });
 
-const emit = defineEmits<{ dirty: [] }>();
+const emit = defineEmits<{ dirty: []; openGallery: [] }>();
 
 const enabled = computed(() => Boolean(props.settings.enabled));
 const modelSwitch = computed<JsonRow>(() => props.status.model_switch && typeof props.status.model_switch === "object" ? props.status.model_switch as JsonRow : {});
@@ -34,19 +34,28 @@ function toggleEnabled(event: Event) {
 </script>
 
 <template>
-  <section class="tm-stack tm-face-workspace">
-    <article class="tm-form-card tm-model-area-hero tm-face-hero">
-      <div class="tm-face-scan-mark"><i /><i /><i /><i /><span>☺</span></div>
-      <div class="tm-model-area-hero-copy"><span class="tv-eyebrow">Visual identity</span><h3>Recognize familiar faces locally</h3><p>Face images and embeddings stay in Tater data. Awareness can attach a known identity without sending the camera image to a recognition service.</p></div>
-      <div class="tm-model-area-status"><span><i :class="{ ready: enabled && stateLabel !== 'Runtime error' }" />{{ stateLabel }}</span><span>{{ accelerator }}</span><span>{{ knownFaces }} known</span></div>
+  <section class="tpa-section tm-face-workspace">
+    <header class="tpa-heading">
+      <div><h2>Face recognition</h2><p>Recognize saved people locally from Awareness camera captures.</p></div>
+      <button class="tv-button" type="button" :disabled="busy" @click="emit('openGallery')">Open face gallery</button>
+    </header>
+
+    <article class="tpa-box tpa-form tpa-detail">
+      <h2>Recognition settings</h2>
+      <label class="tm-identity-master-toggle tm-face-master-toggle">
+        <span><span><strong>Enable Face ID</strong><small>Recognize faces from Awareness camera bursts.</small></span></span>
+        <input type="checkbox" :checked="enabled" :disabled="busy" @change="toggleEnabled" />
+      </label>
     </article>
-
-    <article class="tm-form-card tm-face-runtime-card">
-      <header><div><span class="tv-eyebrow">Runtime</span><h3>Face recognition</h3><p>Recognize saved people with YuNet + SFace. Tater manages the model automatically.</p></div><span class="tm-speech-status-chip" :class="{ ready: enabled }">{{ enabled ? "Enabled" : "Off" }}</span></header>
-      <label class="tm-identity-master-toggle tm-face-master-toggle"><span><i>☺</i><span><strong>Enable Face ID</strong><small>Load the model and recognize faces from Awareness camera bursts.</small></span></span><input type="checkbox" :checked="enabled" :disabled="busy" @change="toggleEnabled" /></label>
-
-      <div v-if="enabled" class="tm-media-route-summary"><i>SF</i><span><strong>YuNet + SFace</strong><small>The same recognition model is used for every saved person.</small></span></div>
-      <div v-else class="tm-media-route-summary"><i>OFF</i><span><strong>Recognition is disabled</strong><small>Existing people and face images remain saved and can be used again when enabled.</small></span></div>
+    <article class="tpa-box tpa-form tpa-detail">
+      <h2>Model status</h2>
+      <dl class="tpa-facts">
+        <div><dt>Recognition</dt><dd>{{ stateLabel }}</dd></div>
+        <div><dt>Model</dt><dd>YuNet + SFace</dd></div>
+        <div><dt>Processing</dt><dd>{{ accelerator }}</dd></div>
+        <div><dt>Saved profiles</dt><dd>{{ knownFaces }}</dd></div>
+      </dl>
+      <p class="tpa-muted">Face images and embeddings stay in Tater data.</p>
     </article>
 
     <article v-if="rebuilding" class="tm-form-card tm-face-rebuild-card">

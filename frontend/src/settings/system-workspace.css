@@ -1,0 +1,45 @@
+.tsys-settings fieldset { min-inline-size: 0; margin: 0; }
+.tsys-settings .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.tsys-fields { gap: 16px; }
+.tpa-form > .tsys-toggle,
+.tsys-redis-fields > .tsys-toggle,
+.tsys-tool {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text);
+}
+.tsys-redis-fields > .tsys-toggle { grid-column: 1 / -1; }
+.tsys-redis-fields > .tsys-toggle input { order: 1; }
+.tsys-toggle > span, .tsys-tool > span { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.tsys-toggle strong, .tsys-tool strong { font-size: 13px; font-weight: 600; }
+.tsys-toggle small, .tsys-tool small { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.tsys-tool-list { padding-block: 0; }
+.tsys-tool { padding: 10px 0; }
+.tsys-tool + .tsys-tool, .tsys-tool + p { border-top: 1px solid var(--line); }
+.tsys-tool-list > p { margin: 0; padding-block: 11px; }
+.tsys-save { justify-content: flex-end; padding-top: 12px; border-top: 1px solid var(--line); }
+.tsys-disclosure > summary { color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer; }
+.tsys-disclosure[open] > summary { margin-bottom: 10px; }
+.tsys-disclosure > summary .tpa-status { margin-inline-start: 5px; }
+.tsys-danger { border-color: color-mix(in srgb, var(--tv-danger) 38%, var(--line)); }
+.tsys-danger > p { margin: 0; }
+.tsys-settings .tv-button[aria-pressed="true"] { color: var(--accent-soft); border-color: var(--accent); }
+.tsys-settings .tlogs-events { min-height: 0; max-height: 56vh; overflow: auto; }
+.tsys-log-row { display: grid; align-items: start; grid-template-columns: 72px 68px minmax(0, 1fr); gap: 10px; padding: 12px 13px; }
+.tsys-log-row + .tsys-log-row { border-top: 1px solid var(--line); }
+.tsys-log-row time, .tsys-log-row > .tpa-status { margin-top: 2px; font-variant-numeric: tabular-nums; }
+.tsys-log-body { display: grid; gap: 3px; min-width: 0; }
+.tsys-log-body > strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.tsys-log-body pre { margin: 0; color: var(--text); font: inherit; font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tsys-log-body details > summary { color: var(--accent-soft); font-size: 12px; }
+.tsys-log-body details > pre { padding: 8px; border-radius: 6px; background: var(--panel-2); font-family: ui-monospace, monospace; font-size: 12px; }
+.tsys-log-error { color: var(--tv-danger); }
+.tpa-status.tsys-log-error { background: color-mix(in srgb, var(--tv-danger) 11%, var(--panel)); }
+
+@container (max-width: 450px) {
+  .tsys-log-row { grid-template-columns: max-content 1fr; gap: 5px 9px; }
+  .tsys-log-body { grid-column: 1 / -1; }
+}

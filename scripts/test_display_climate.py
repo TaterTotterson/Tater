@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import pathlib
 import sys
-import types
 import unittest
 from unittest import mock
 
@@ -11,18 +10,6 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-
-helpers_stub = types.ModuleType("helpers")
-helpers_stub.redis_client = mock.Mock()
-sys.modules.setdefault("helpers", helpers_stub)
-registry_stub = types.ModuleType("integration_registry")
-registry_stub.get_integration_device_registry = mock.Mock()
-registry_stub.run_integration_device_action = mock.Mock()
-registry_stub.refresh_integration_device_registry_cache = mock.Mock()
-sys.modules.setdefault("integration_registry", registry_stub)
-runtime_stub = types.ModuleType("integration_runtime")
-runtime_stub.integration_runtime_states = mock.Mock(return_value={"states": []})
-sys.modules.setdefault("integration_runtime", runtime_stub)
 
 from tater_voice import display_climate  # noqa: E402
 

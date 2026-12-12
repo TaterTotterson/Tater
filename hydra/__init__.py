@@ -28,7 +28,7 @@ from . import hydra_tool_index as tool_index_helpers
 from . import hydra_turn_utils as turn_utils
 from . import hydra_validation as validation
 from . import hydra_validation_flow as validation_flow
-from helpers import (
+from tater.llm.runtime import (
     TOOL_MARKUP_REPAIR_PROMPT,
     get_llm_client_from_env,
     get_tater_name,
@@ -39,23 +39,23 @@ from helpers import (
     redis_client as default_redis,
     run_llama_cpp_decision_model,
 )
-from conversation_artifacts import (
+from tater.conversation.artifacts import (
     load_conversation_artifacts,
     save_conversation_artifacts,
 )
-from verba_kernel import (
+from tater.extensions.kernel import (
     expand_verba_platforms,
     normalize_platform,
     verba_display_name,
     verba_supports_platform,
     verba_when_to_use,
 )
-from verba_result import action_failure, narrate_result, normalize_verba_result, result_for_llm
-from hydra_core_extensions import (
+from tater.extensions.results import action_failure, narrate_result, normalize_verba_result, result_for_llm
+from tater.extensions.hydra import (
     collect_hydra_system_prompt_fragments,
     get_hydra_memory_context_payload,
 )
-from tool_runtime import (
+from tater.extensions.runtime import (
     execute_plugin_call,
     is_meta_tool,
     kernel_tool_ids as runtime_kernel_tool_ids,
@@ -64,6 +64,7 @@ from tool_runtime import (
     run_meta_tool,
 )
 from notify import notifier_destination_catalog
+from spudex.context import terminal_request_context
 
 TOOL_NAME_ALIASES = {
     "search_web": "websearch",
@@ -213,7 +214,7 @@ DEFAULT_RESULT_MEMORY_MAX_SETS = 6
 DEFAULT_RESULT_MEMORY_MAX_ITEMS = 8
 DEFAULT_ASTRAEUS_PLAN_REVIEW_ENABLED = False
 DEFAULT_AUTO_CONTINUE_INCOMPLETE_FINAL_ENABLED = False
-DEFAULT_ASTRAEUS_MAX_TOKENS = 420
+HYDRA_ASTRAEUS_PLANNING_TIMEOUT_SECONDS = 60.0
 HYDRA_HERMES_FINAL_RENDER_TIMEOUT_SECONDS = 24.0
 HYDRA_LLM_HOST_KEY = "tater:hydra:llm_host"
 HYDRA_LLM_PORT_KEY = "tater:hydra:llm_port"
@@ -1418,7 +1419,7 @@ def _core_system_prompt_fragments(
         if speaker_prompt:
             out.append(speaker_prompt)
         try:
-            import people as people_identity
+            from tater.identity import people as people_identity
 
             person_instruction = people_identity.person_instruction_prompt_from_origin(origin)
         except Exception:
@@ -2027,7 +2028,7 @@ def _collect_verbas_status_rows(
 def _collect_portals_status_rows(*, redis_client: Any, platform: str) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     try:
-        import portal_registry as portal_registry_module
+        from tater.extensions import portals as portal_registry_module
 
         portal_entries = list(portal_registry_module.get_portal_registry() or [])
     except Exception:
@@ -2082,7 +2083,7 @@ def _collect_portals_status_rows(*, redis_client: Any, platform: str) -> List[Di
 def _collect_cores_status_rows(*, redis_client: Any) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     try:
-        import core_registry as core_registry_module
+        from tater.extensions import cores as core_registry_module
 
         core_entries = list(core_registry_module.get_core_registry() or [])
     except Exception:
@@ -2988,6 +2989,23 @@ async def run_decision_router_benchmark(
     }
 
 
+async def _request_astraeus_plan(llm_client: Any, **kwargs: Any) -> Dict[str, Any]:
+    def observe_result(request: asyncio.Task) -> None:
+        if not request.cancelled():
+            request.exception()
+
+    timeout = HYDRA_ASTRAEUS_PLANNING_TIMEOUT_SECONDS
+    request = asyncio.create_task(llm_structured_chat(llm_client, timeout=timeout, **kwargs))
+    request.add_done_callback(observe_result)
+    try:
+        async with asyncio.timeout(timeout):
+            # Local providers may keep their model slot while cancellation finishes.
+            return await asyncio.shield(request)
+    finally:
+        if not request.done():
+            request.cancel()
+
+
 async def _run_astraeus_plan(
     *,
     llm_client: Any,
@@ -3003,14 +3021,13 @@ async def _run_astraeus_plan(
     capability_catalog: str,
     available_tool_ids: set[str],
     platform_preamble: str,
-    max_tokens: Optional[int],
     operating_mode: str = "full",
     debug_out: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     fallback_goal = _short_text(turn_request_text or current_user_text, limit=220) or "Fulfill the user request."
     topic_value = _short_text(topic_seed, limit=90)
     topic_shift_value = bool(topic_shift_seed)
-    recent_history_all: List[Dict[str, str]] = []
+    recent_history: List[Dict[str, str]] = []
     for msg in (history or []):
         if not isinstance(msg, dict):
             continue
@@ -3020,11 +3037,8 @@ async def _run_astraeus_plan(
         content = _short_text(msg.get("content"), limit=240)
         if not content:
             continue
-        recent_history_all.append({"role": role, "content": content})
-    recent_history = recent_history_all
-
+        recent_history.append({"role": role, "content": content})
     dynamic_payload = {
-        "current_user_message": str(current_user_text or ""),
         "recent_history": recent_history,
         "route_lock": "planner_only" if str(operating_mode or "").strip().lower() == "planner_only" else "full",
     }
@@ -3067,6 +3081,7 @@ async def _run_astraeus_plan(
             memory_payload["room_memory"] = room_memory
         if memory_payload:
             dynamic_payload["memory_context"] = memory_payload
+    dynamic_payload["current_user_message"] = str(current_user_text or "")
 
     static_payload: Dict[str, Any] = {}
     if capability_catalog:
@@ -3101,7 +3116,7 @@ async def _run_astraeus_plan(
             static_payload=static_payload,
         )
     try:
-        resp = await llm_structured_chat(
+        resp = await _request_astraeus_plan(
             llm_client,
             messages=messages,
             native_system_prompt=prompts.astraeus_native_system_prompt(platform=platform),
@@ -3111,21 +3126,18 @@ async def _run_astraeus_plan(
             temperature=0.1,
             activity="planning",
             cache_namespace="hydra:astraeus",
-            **_chat_with_optional_max_tokens_kwargs(
-                max_tokens=max_tokens if max_tokens is not None else DEFAULT_ASTRAEUS_MAX_TOKENS,
-                minimum=200,
-                fallback=DEFAULT_ASTRAEUS_MAX_TOKENS,
-                maximum=DEFAULT_ASTRAEUS_MAX_TOKENS,
-            ),
         )
-    except Exception:
+    except Exception as exc:
+        timed_out = isinstance(exc, TimeoutError)
         _populate_llm_perf_debug(
             debug_out,
             before=perf_before,
             after=_llm_perf_snapshot(llm_client),
         )
+        if isinstance(debug_out, dict):
+            debug_out["planning_issue"] = "planning_timeout" if timed_out else "structured_plan_failed"
         return {
-            "mode": "unknown",
+            "mode": "blocked" if timed_out else "unknown",
             "relation": "standalone",
             "topic": topic_value,
             "topic_shift": topic_shift_value,
@@ -3145,6 +3157,8 @@ async def _run_astraeus_plan(
         debug_out["completion_chars"] = int(max(0, len(raw)))
     obj = _first_json_object(raw)
     if not isinstance(obj, dict):
+        if isinstance(debug_out, dict):
+            debug_out["planning_issue"] = "invalid_plan"
         return {
             "mode": "unknown",
             "relation": "standalone",
@@ -3206,14 +3220,29 @@ async def _run_astraeus_plan(
             "steps": [],
         }
     if mode == "clarify":
+        clarification = normalized_pending
+        if clarification is None and relation in pending_interaction_helpers.PENDING_FOLLOWUP_RELATIONS:
+            clarification = normalized_current_pending
+        has_question = bool(
+            isinstance(clarification, dict)
+            and clarification.get("kind") == "clarification"
+            and (
+                question
+                or clarification.get("missing_details")
+                or clarification.get("choices")
+                or clarification.get("question")
+            )
+        )
+        if not has_question and isinstance(debug_out, dict):
+            debug_out["planning_issue"] = "invalid_clarification"
         return {
-            "mode": "clarify",
-            "relation": relation,
+            "mode": "clarify" if has_question else "blocked",
+            "relation": relation if has_question else "standalone",
             "topic": topic,
             "topic_shift": topic_shift,
             "goal": goal,
             "question": question,
-            "pending_interaction": normalized_pending or normalized_current_pending,
+            "pending_interaction": clarification if has_question else None,
             "steps": [],
         }
     if raw_steps is None:
@@ -3260,14 +3289,16 @@ async def _run_astraeus_plan(
                 "pending_interaction": None,
                 "steps": out,
             }
+        if isinstance(debug_out, dict):
+            debug_out["planning_issue"] = "no_valid_steps"
         return {
-            "mode": "unknown",
-            "relation": relation,
+            "mode": "blocked",
+            "relation": "standalone",
             "topic": topic,
             "topic_shift": topic_shift,
             "goal": goal,
             "question": question,
-            "pending_interaction": normalized_pending or normalized_current_pending,
+            "pending_interaction": None,
             "steps": [],
         }
     if out:
@@ -3304,7 +3335,6 @@ async def _review_execution_plan_for_completeness(
     capability_catalog: str,
     available_tool_ids: set[str],
     platform_preamble: str,
-    max_tokens: Optional[int],
 ) -> Dict[str, Any]:
     original_steps = [dict(step) for step in steps if isinstance(step, dict)]
     original_goal = _short_text(goal, limit=220) or _short_text(turn_request_text, limit=220) or "Fulfill the user request."
@@ -3327,7 +3357,7 @@ async def _review_execution_plan_for_completeness(
     ]
     messages = _with_platform_preamble(messages, platform_preamble=platform_preamble)
     try:
-        resp = await llm_structured_chat(
+        resp = await _request_astraeus_plan(
             llm_client,
             messages=messages,
             native_system_prompt=prompts.astraeus_plan_review_native_system_prompt(platform=platform),
@@ -3337,12 +3367,6 @@ async def _review_execution_plan_for_completeness(
             temperature=0.0,
             activity="planning",
             cache_namespace="hydra:astraeus:review",
-            **_chat_with_optional_max_tokens_kwargs(
-                max_tokens=max_tokens,
-                minimum=120,
-                fallback=260,
-                maximum=520,
-            ),
         )
     except Exception:
         return {"goal": original_goal, "steps": original_steps}
@@ -5765,7 +5789,7 @@ async def _run_hydra_turn_impl(
     platform = normalize_platform(platform)
     origin_payload = dict(origin) if isinstance(origin, dict) else {}
     try:
-        import people as people_identity
+        from tater.identity import people as people_identity
 
         people_identity.apply_resolution_to_origin(
             platform=platform,
@@ -6041,7 +6065,6 @@ async def _run_hydra_turn_impl(
                 capability_catalog=astraeus_capability_catalog,
                 available_tool_ids=available_execution_tool_ids,
                 platform_preamble=tool_platform_preamble,
-                max_tokens=None,
                 operating_mode=astraeus_operating_mode,
                 debug_out=astraeus_debug,
             )
@@ -6096,7 +6119,6 @@ async def _run_hydra_turn_impl(
             capability_catalog=astraeus_capability_catalog,
             available_tool_ids=available_execution_tool_ids,
             platform_preamble=tool_platform_preamble,
-            max_tokens=None,
         )
         astraeus_ms_total += (time.perf_counter() - plan_review_started) * 1000.0
         if isinstance(reviewed_plan, dict):
@@ -6109,6 +6131,7 @@ async def _run_hydra_turn_impl(
                 if reviewed_queue:
                     structured_plan_queue = reviewed_queue
 
+    planning_timed_out = astraeus_debug.get("planning_issue") == "planning_timeout"
     turn_branch, next_pending_interaction = pending_interaction_helpers.resolve_turn_branch(
         planned_mode=astraeus_mode,
         relation=astraeus_relation,
@@ -6134,8 +6157,10 @@ async def _run_hydra_turn_impl(
         pending_interaction_helpers.clear_pending_interaction(r, platform=platform, scope=scope)
         next_pending_interaction = None
     elif turn_branch == "blocked":
-        pending_interaction_helpers.clear_pending_interaction(r, platform=platform, scope=scope)
-        next_pending_interaction = None
+        if planning_timed_out:
+            next_pending_interaction = pending_interaction
+        else:
+            pending_interaction_helpers.clear_pending_interaction(r, platform=platform, scope=scope)
     else:
         turn_branch = "chat"
         if isinstance(pending_interaction, dict):
@@ -6568,11 +6593,15 @@ async def _run_hydra_turn_impl(
                 checker_action_value="FINAL_ANSWER",
                 checker_reason_value=checker_reason,
             )
-        checker_reason = "needs_user_input"
+        checker_reason = "planning_timeout" if planning_timed_out else "planning_failed"
         return _finish(
-            text="I need a specific request for this turn. Tell me exactly what you want me to do next.",
+            text=(
+                "I ran out of time while planning this request. Please try again."
+                if planning_timed_out
+                else "I couldn’t prepare a plan for this request. Please try again."
+            ),
             status="blocked",
-            checker_action_value="NEED_USER_INFO",
+            checker_action_value="FAIL",
             checker_reason_value=checker_reason,
         )
 
@@ -6862,6 +6891,16 @@ async def _run_hydra_turn_impl(
             )
         tool_used = True
         tool_user_text = round_request_text
+        tool_context = context
+        if planned_tool.get("function") == "run_terminal_task":
+            # round_request_text and arguments.request are model-written plan
+            # steps. Neither is a lossless source for connection details or
+            # follow-ups such as "go ahead". Pass the actual conversation out of
+            # band so it cannot be replaced by generated tool arguments.
+            tool_context = {
+                **(context if isinstance(context, dict) else {}),
+                "terminal_request_context": terminal_request_context(user_text, history_messages),
+            }
         _set_active_chat_job_current_tool(
             active_job_id,
             _active_chat_job_tool_label(tool_call=planned_tool, registry=registry),
@@ -6909,7 +6948,7 @@ async def _run_hydra_turn_impl(
                         platform=platform,
                         registry=registry,
                         enabled_predicate=enabled_predicate,
-                        context=context,
+                        context=tool_context,
                         user_text=tool_user_text,
                         origin=tool_origin_payload,
                         scope=scope,
@@ -6932,7 +6971,7 @@ async def _run_hydra_turn_impl(
                     platform=platform,
                     registry=registry,
                     enabled_predicate=enabled_predicate,
-                    context=context,
+                    context=tool_context,
                     user_text=tool_user_text,
                     origin=tool_origin_payload,
                     scope=scope,
@@ -7005,6 +7044,40 @@ async def _run_hydra_turn_impl(
                 if len(artifacts_out) >= 12:
                     break
         tool_calls_used += 1
+
+        if planned_tool.get("function") == "run_terminal_task":
+            # Terminal received the whole natural-language request, not this
+            # planner's substep. Its result ends this handoff; replaying the
+            # remaining outer plan could repeat work or change the request.
+            structured_plan_queue = []
+            agent_state = _sync_agent_state_with_plan_queue(
+                agent_state=agent_state,
+                plan_queue=[],
+                fallback_goal=turn_request_text or user_text,
+            )
+            terminal_payload = raw_payload if isinstance(raw_payload, dict) else {}
+            terminal_ok = bool(terminal_payload.get("ok"))
+            terminal_data = terminal_payload.get("data") or {}
+            terminal_question = terminal_data.get("question") if isinstance(terminal_data, dict) else None
+            if isinstance(terminal_question, dict):
+                next_pending_interaction = pending_interaction_helpers.save_pending_interaction(
+                    r, platform=platform, scope=scope,
+                    interaction={"kind": "clarification", "tool_hint": "run_terminal_task",
+                        "goal": turn_request_text or user_text, "question": terminal_question.get("question"),
+                        "choices": terminal_question.get("choices") or []},
+                    available_tool_ids=available_execution_tool_ids, source_turn_id=turn_id,
+                )
+            terminal_error = terminal_payload.get("error")
+            terminal_text = str(terminal_payload.get("summary_for_user") or "").strip()
+            if not terminal_text and isinstance(terminal_error, dict):
+                terminal_text = str(terminal_error.get("message") or "").strip()
+            await _settle_tool_progress(progress_delivery_task)
+            return _finish(
+                text=terminal_text or draft_response or "Terminal did not return a result.",
+                status="done" if terminal_ok else "blocked",
+                checker_action_value="FINAL_ANSWER" if terminal_ok else "FAIL",
+                checker_reason_value="complete" if terminal_ok else "terminal_task_failed",
+            )
 
         turn_draft_response = _multi_step_turn_draft(
             completed_steps=completed_tool_steps,

@@ -3,7 +3,7 @@ _expose_legacy(__name__)
 
 from typing import Any, Dict, Optional
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 VISION_SETTINGS_KEY = "verba_settings:Vision"
 DEFAULT_VISION_API_BASE = "http://127.0.0.1:1234"

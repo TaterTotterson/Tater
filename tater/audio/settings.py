@@ -9,8 +9,8 @@ import importlib
 import importlib.util
 from typing import Any, Dict, List, Optional
 
-from helpers import redis_client
-from tater_runtime_profile import remote_only_enabled
+from tater.llm.runtime import redis_client
+from tater.runtime.profile import remote_only_enabled
 
 SPEECH_SETTINGS_KEY = "verba_settings:Speech"
 DEFAULT_STT_BACKEND = "wyoming" if remote_only_enabled() else "faster_whisper"

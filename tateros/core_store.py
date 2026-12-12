@@ -6,7 +6,7 @@ import re as _re
 from urllib.parse import urljoin, urlparse
 
 import requests
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 CORE_DIR = os.getenv("TATER_CORE_DIR", "cores")
 CORE_BUILTIN_DIR = os.getenv("TATER_CORE_BUILTIN_DIR", "")

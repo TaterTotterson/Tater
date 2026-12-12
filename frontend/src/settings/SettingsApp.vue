@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
+import "./people-workspace.css";
+import "./system-workspace.css";
 import { settingsCategories, settingsPages, settingsPageForLegacy, searchSettings } from "./navigation";
 import type { SettingsCategory, SettingsPage } from "./navigation";
 import SettingsIcon from "./components/SettingsIcon.vue";
@@ -53,25 +55,28 @@ const searchResults = computed(() => searchSettings(searchQuery.value).filter(pa
 const summary = computed(() => props.state.summary || {});
 const activePanel = ref<{ hasUnsavedChanges?: () => boolean } | null>(null);
 const panelRevision = ref(0);
-const pendingNavigation = ref<{ page: SettingsPage; notify: boolean } | null>(null);
+type PeopleDestination = { tab: "people" | "faces"; personId?: string };
+const peopleDestination = ref<PeopleDestination | null>(null);
+const pendingNavigation = ref<{ page: SettingsPage; notify: boolean; people?: PeopleDestination } | null>(null);
 const focusedWorkspace = provideSettingsWorkspace();
 const { target: workspaceTarget, active: activeWorkspace } = focusedWorkspace;
 
-function selectPage(page: SettingsPage, notify = true) {
+function selectPage(page: SettingsPage, notify = true, people?: PeopleDestination) {
   // Remembered pages can be Vue proxies; authorize by stable ID and use the
   // current allowed page rather than relying on object identity.
   const target = availablePages.value.find(candidate => candidate.id === page.id);
   if (!target) return;
   if (target.id !== activePage.value.id && activePanel.value?.hasUnsavedChanges?.()) {
-    pendingNavigation.value = { page: target, notify };
+    pendingNavigation.value = { page: target, notify, people };
     return;
   }
-  commitPage(target, notify);
+  commitPage(target, notify, people);
 }
 
-function commitPage(page: SettingsPage, notify: boolean) {
-  focusedWorkspace.close.value?.();
+function commitPage(page: SettingsPage, notify: boolean, people?: PeopleDestination) {
+  focusedWorkspace.close.value?.(page.id !== activePage.value.id || Boolean(people));
   visited.set(activePage.value.category, activePage.value);
+  peopleDestination.value = people || null;
   activePage.value = page;
   searchQuery.value = "";
   props.options.onPageChange?.(page.id);
@@ -84,7 +89,17 @@ function discardAndNavigate() {
   if (!pending) return;
   pendingNavigation.value = null;
   panelRevision.value += 1;
-  commitPage(pending.page, pending.notify);
+  commitPage(pending.page, pending.notify, pending.people);
+}
+
+function openPeople(destination: PeopleDestination) {
+  const page = availablePages.value.find((item) => item.id === "people");
+  if (page) selectPage(page, true, destination);
+}
+
+function navigateAccount(page: string, personId?: string) {
+  if (page === "people" && personId) openPeople({ tab: "people", personId });
+  else select(page, true);
 }
 
 function selectPageFromInput(event: Event) {
@@ -188,7 +203,7 @@ defineExpose({ select: (tab: string, childTab = "") => select(tab, false, childT
         </div>
         <p v-else class="tv-empty">Try a setting name such as “wake word,” “password,” “Hydra,” or “Redis.”</p>
       </section>
-      <div v-show="!searchQuery.trim()" class="tset-page-content">
+      <div v-show="!searchQuery.trim()" class="tset-page-content" :class="{ 'tpa-category': activeCategory.id === 'people' }">
         <header class="tset-page-heading"><h1>{{ options.accountOnly ? 'Your settings' : activeCategory.label }}</h1><p>{{ options.accountOnly ? 'Manage your account, sign-in methods, and recovery options.' : activeCategory.description }}</p></header>
         <nav v-if="sections.length > 1" class="tset-section-nav" :aria-label="`${activeCategory.label} sections`">
           <button v-for="section in sections" :key="section.section" type="button" :aria-current="activePage.section === section.section ? 'page' : undefined" :data-settings-vue-tab="section.panel" @click="selectPage(section)">{{ section.sectionLabel }}</button>
@@ -202,7 +217,7 @@ defineExpose({ select: (tab: string, childTab = "") => select(tab, false, childT
               :key="activePage.id"
               ref="activePanel"
               :section="activePage.child === 'management' ? 'management' : 'personal'"
-              @navigate="select($event, true)"
+              @navigate="navigateAccount"
             />
 
             <GeneralSettingsPanel
@@ -232,11 +247,14 @@ defineExpose({ select: (tab: string, childTab = "") => select(tab, false, childT
               ref="activePanel"
               embedded
               :settings="state.models"
+              :people="state.people"
               :endpoints="options.endpoints"
               :initial-tab="activePage.child"
               :on-tab-change="modelsTabChanged"
               @changed="applyModels"
+              @people-changed="applyPeople"
               @notify="notify"
+              @open-face-gallery="openPeople({ tab: 'faces' })"
             />
 
             <PeopleSettingsPanel
@@ -244,13 +262,15 @@ defineExpose({ select: (tab: string, childTab = "") => select(tab, false, childT
               :payload="state.people"
               :endpoint="options.endpoints.people"
               :action-endpoint="options.endpoints.peopleAction"
-              :initial-tab="options.initialPeopleTab"
+              :initial-tab="peopleDestination?.tab || options.initialPeopleTab"
+              :initial-person-id="peopleDestination?.personId"
               :initial-sort="options.initialPeopleSort"
               @changed="applyPeople"
               @tab-change="options.onPeopleTabChange?.($event)"
               @sort-change="options.onPeopleSortChange?.($event)"
               @notify="notify"
               @accounts="select('accounts', true)"
+              @face-settings="select('faceid', true)"
             />
 
             <SpudLinkSettingsPanel
@@ -309,7 +329,9 @@ defineExpose({ select: (tab: string, childTab = "") => select(tab, false, childT
 
             <AdvancedSettingsPanel
               v-else-if="activeTab === 'advanced'"
+              :key="activePage.id"
               ref="activePanel"
+              :section="activePage.child"
               :settings="state.advanced"
               :endpoint="options.endpoints.advanced"
               :clear-chat-endpoint="options.endpoints.clearChat"

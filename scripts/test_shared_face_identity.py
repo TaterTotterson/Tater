@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import face_identity
+from tater.identity import faces as face_identity
 import people
 
 
@@ -961,14 +961,14 @@ class SharedFaceIdentityTests(unittest.TestCase):
         self.assertIn("people_face_enroll", app)
         self.assertIn("const enrollmentOpen = ref(false)", app)
         self.assertIn("const cameraActive = ref(false)", app)
-        self.assertIn('v-if="selectedFace"', app)
+        self.assertIn('v-else-if="selectedFace"', app)
         self.assertIn(':aria-pressed="selectedObservations.includes', app)
         self.assertIn("Select shown", app)
         self.assertIn("people_face_trust_images", app)
         self.assertIn("Load more", app)
         self.assertIn("Permanently delete", app)
         self.assertIn("people-face-gallery", app)
-        self.assertIn("people-face-enroll-dialog", app)
+        self.assertIn('v-else-if="enrollmentOpen"', app)
 
     def test_face_id_settings_have_one_fixed_model(self):
         app = (ROOT / "frontend/src/settings/components/ModelsSettings.vue").read_text()

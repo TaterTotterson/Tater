@@ -4,9 +4,9 @@ _expose_legacy(__name__)
 import json
 from typing import Any, Dict, List
 
-from helpers import llm_structured_chat
-from kernel_tools import inspect_webpage, search_web
-from verba_result import action_failure, action_success
+from tater.llm.runtime import llm_structured_chat
+from tater.extensions.tools import inspect_webpage, search_web
+from tater.extensions.results import action_failure, action_success
 
 
 def _messages_content(resp: Any) -> str:

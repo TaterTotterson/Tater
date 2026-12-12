@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import type { JsonRow } from "../types";
+import FocusedWorkspace from "./FocusedWorkspace.vue";
+import SettingsListRow from "./PeopleSettingsRow.vue";
 
 const props = withDefaults(defineProps<{
   task: JsonRow;
@@ -14,6 +16,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   run: [taskId: string, coreKey: string];
 }>();
+const open = ref(false);
 
 function bool(value: unknown, fallback = false): boolean {
   if (typeof value === "boolean") return value;
@@ -44,11 +47,7 @@ const statusLabel = computed(() => {
   if (status.value === "waiting") return "Waiting";
   return enabled.value ? "Ready" : "Disabled";
 });
-const statusTone = computed(() => {
-  if (props.busy || running.value) return "running";
-  if (!enabled.value) return "disabled";
-  return status.value || "idle";
-});
+const statusTone = computed(() => statusLabel.value === "Ready" ? "good" : ["Starting", "Running", "Needs attention"].includes(statusLabel.value) ? "pending" : "");
 const duration = computed(() => {
   const milliseconds = Math.max(0, Number(props.task.duration_ms || 0));
   if (!milliseconds) return "—";
@@ -60,6 +59,11 @@ const nextRun = computed(() => {
   if (running.value) return "After this run";
   return enabled.value ? timeLabel(props.task.next_run_at, true) : "Off";
 });
+const summary = computed(() => [
+  schedule.value,
+  props.task.finished_at ? `Last run ${timeLabel(props.task.finished_at)}` : "Not run yet",
+  props.task.next_run_label ? nextRun.value : `Next ${nextRun.value}`,
+].join(" · "));
 
 function timeLabel(value: unknown, future = false): string {
   const seconds = Number(value || 0);
@@ -90,46 +94,33 @@ function intervalLabel(value: unknown): string {
 </script>
 
 <template>
-  <article class="system-task-card" :class="`tone-${statusTone}`">
-    <div class="system-task-process">
-      <div>
-        <i class="system-task-process-dot" />
-        <h3>{{ label }}</h3>
+  <SettingsListRow :title="label" :description="summary" icon="clock">
+    <template #actions>
+      <span class="tpa-status" :class="statusTone">{{ statusLabel }}</span>
+      <button class="tv-button" type="button" :aria-label="'View ' + label" @click="open = true">View details</button>
+    </template>
+  </SettingsListRow>
+
+  <FocusedWorkspace :open="open" :title="label" back-label="Background tasks" @close="open = false">
+    <section class="tpa-box tpa-section tpa-detail">
+      <header class="tpa-heading">
+        <div><h2>Run details</h2><p v-if="description">{{ description }}</p></div>
+        <span class="tpa-status" :class="statusTone">{{ statusLabel }}</span>
+      </header>
+      <dl class="tpa-facts">
+        <div><dt>Schedule</dt><dd>{{ schedule }}</dd></div>
+        <div><dt>Last activity</dt><dd>{{ timeLabel(task.finished_at) }}</dd></div>
+        <div><dt>{{ task.next_run_label ? "Trigger" : "Next run" }}</dt><dd>{{ nextRun }}</dd></div>
+        <div><dt>Last duration</dt><dd>{{ duration === "—" ? "Not recorded" : duration }}</dd></div>
+        <div><dt>Completed runs</dt><dd>{{ Number(task.run_count || 0) }}</dd></div>
+      </dl>
+      <div v-if="task.last_error" class="tv-notice error">{{ task.last_error }}</div>
+      <div class="tpa-actions">
+        <button v-if="manual" class="tv-button primary" type="button" :disabled="disabled" @click="emit('run', taskId, coreKey)">
+          {{ busy ? "Starting…" : running ? "Running…" : "Run now" }}
+        </button>
+        <p v-else class="tpa-muted">Automatic task</p>
       </div>
-      <p v-if="description">{{ description }}</p>
-      <small>
-        {{ Number(task.run_count || 0) ? `${Number(task.run_count)} completed run${Number(task.run_count) === 1 ? "" : "s"}` : "Waiting for its first run" }}
-      </small>
-    </div>
-
-    <div class="system-task-cell">
-      <span>Schedule</span>
-      <strong>{{ schedule }}</strong>
-    </div>
-    <div class="system-task-cell">
-      <span>Last activity</span>
-      <strong>{{ timeLabel(task.finished_at) }}</strong>
-      <small>{{ duration === "—" ? "No duration yet" : duration }}</small>
-    </div>
-    <div class="system-task-cell">
-      <span>{{ task.next_run_label ? "Trigger" : "Next / trigger" }}</span>
-      <strong>{{ nextRun }}</strong>
-    </div>
-
-    <div v-if="task.last_error" class="system-task-error">{{ task.last_error }}</div>
-
-    <div class="system-task-command">
-      <span class="system-task-status" :class="`tone-${statusTone}`"><i />{{ statusLabel }}</span>
-      <button
-        v-if="manual"
-        class="tv-button"
-        type="button"
-        :disabled="disabled"
-        @click="emit('run', taskId, coreKey)"
-      >
-        {{ busy ? "Starting…" : running ? "Running…" : "Run now" }}
-      </button>
-      <button v-else class="tv-button" type="button" disabled>Automatic</button>
-    </div>
-  </article>
+    </section>
+  </FocusedWorkspace>
 </template>

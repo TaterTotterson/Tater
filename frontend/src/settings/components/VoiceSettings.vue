@@ -43,6 +43,9 @@ const loading = ref(false);
 const refreshing = ref(false);
 const error = ref("");
 const satellitePanel = ref<{ hasUnsavedChanges: () => boolean } | null>(null);
+const platformPanel = ref<{ hasUnsavedChanges: () => boolean } | null>(null);
+const stereoPanel = ref<{ hasUnsavedChanges: () => boolean } | null>(null);
+const airPlayPanel = ref<{ hasUnsavedChanges: () => boolean } | null>(null);
 let requestSequence = 0;
 
 const activeSpec = computed(() => tabs.find((tab) => tab.id === activeTab.value) || tabs[0]);
@@ -81,7 +84,7 @@ function notify(message: string, tone = "success") {
   emit("notify", message, tone);
 }
 
-defineExpose({ select, hasUnsavedChanges: () => Boolean(satellitePanel.value?.hasUnsavedChanges()) });
+defineExpose({ select, hasUnsavedChanges: () => [satellitePanel, platformPanel, stereoPanel, airPlayPanel].some(panel => panel.value?.hasUnsavedChanges()) });
 
 watch(() => props.initialTab, (next) => {
   const normalized = normalize(next);
@@ -120,12 +123,12 @@ onBeforeUnmount(() => { requestSequence += 1; });
     <div v-if="loading" class="tv-notice">Loading {{ activeSpec.label }}…</div>
 
     <VoiceSatellites v-if="activeTab === 'satellites' && !loading" ref="satellitePanel" :payload="payload" :action-endpoint="actionEndpoint" @refresh="refresh(true)" @notify="notify" />
-    <VoiceBluetooth v-else-if="activeTab === 'bluetooth' && !loading" :endpoint="bluetoothEndpoint" @notify="notify" />
+    <VoiceBluetooth v-else-if="activeTab === 'bluetooth' && !loading" :endpoint="bluetoothEndpoint" :payload="payload" :action-endpoint="actionEndpoint" @refresh="refresh(true)" @notify="notify" />
     <VoiceFirmware v-else-if="activeTab === 'firmware' && !loading" :payload="payload" :action-endpoint="actionEndpoint" @refresh="refresh(true)" @notify="notify" />
-    <VoiceStereo v-else-if="activeTab === 'stereo' && !loading" :payload="payload" :action-endpoint="actionEndpoint" @refresh="refresh(true)" @notify="notify" />
-    <VoiceAirPlay v-else-if="activeTab === 'airplay' && !loading" :payload="payload" :action-endpoint="actionEndpoint" @refresh="refresh(true)" @notify="notify" />
+    <VoiceStereo v-else-if="activeTab === 'stereo' && !loading" ref="stereoPanel" :payload="payload" :action-endpoint="actionEndpoint" @refresh="refresh(true)" @notify="notify" />
+    <VoiceAirPlay v-else-if="activeTab === 'airplay' && !loading" ref="airPlayPanel" :payload="payload" :action-endpoint="actionEndpoint" @refresh="refresh(true)" @notify="notify" />
     <VoiceStats v-else-if="activeTab === 'stats' && !loading" :payload="payload" :action-endpoint="actionEndpoint" @refresh="refresh(true)" @notify="notify" />
-    <VoicePlatform v-else-if="activeTab === 'platform' && !loading" :payload="payload" :action-endpoint="actionEndpoint" @refresh="refresh(true)" @notify="notify" />
+    <VoicePlatform v-else-if="activeTab === 'platform' && !loading" ref="platformPanel" :payload="payload" :action-endpoint="actionEndpoint" @refresh="refresh(true)" @notify="notify" />
     <details v-if="headerStats.length && activeTab !== 'stats'" class="tset-runtime-details">
       <summary>Satellite runtime details</summary>
       <div class="tm-metrics tvoice-metrics"><article v-for="metric in headerStats" :key="String(metric.label)"><span>{{ metric.label }}</span><strong>{{ metric.value }}</strong></article></div>

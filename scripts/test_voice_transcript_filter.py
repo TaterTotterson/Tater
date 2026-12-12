@@ -8,7 +8,7 @@ from unittest import mock
 
 from tater_voice import voice_pipeline as vp
 from tater_voice.voice_pipeline import backends, conversation
-from tater_voice import display_cameras, intercom, speaker_id
+from tater_voice import display_cameras, intercom, speaker_focus, speaker_id
 
 
 def session(**kwargs):
@@ -96,6 +96,102 @@ class VoiceTranscriptTests(unittest.IsolatedAsyncioTestCase):
                     result = await vp._process_voice_turn(session())
                 self.assertTrue(result["no_op"])
                 self.hydra.assert_not_awaited()
+
+    async def test_focused_stream_starts_after_confirmation_and_sends_only_isolated_audio(self):
+        focus = speaker_focus.SpeakerFocusTurn(None, None, None, endpoint=False, extract=True)
+        focus.output.extend(b"first word")
+        turn = session(speaker_focus=focus, stt_backend_effective="voxtral_realtime_llama_cpp")
+        received = []
+
+        async def transcribe_stream(*, queue, session_ref, **kwargs):
+            while (chunk := await queue.get()) is not None:
+                received.append(chunk)
+            session_ref.stt_transcript = "First word and the rest."
+
+        with (
+            mock.patch.object(vp, "_native_voxtral_realtime_stream_stt_task", new=transcribe_stream),
+            mock.patch.object(vp, "_wyoming_stt_queue_max_chunks", return_value=8),
+            mock.patch.object(vp, "_transcribe_captured_pcm", new=mock.AsyncMock()) as batch,
+        ):
+            vp._feed_speaker_focus_stt(turn)
+            self.assertIsNone(turn.stt_task)
+            focus.confirmed = True
+            vp._feed_speaker_focus_stt(turn)
+            self.assertEqual(turn.speaker_focus_stt_bytes, len(b"first word"))
+            result = await vp._finish_speaker_focus_stt(turn, b"first word and the rest")
+        self.assertEqual(received, [b"first word", b" and the rest"])
+        self.assertEqual(result, "First word and the rest.")
+        batch.assert_not_awaited()
+
+    async def test_unclear_focused_speech_ends_quietly_without_using_mixed_audio(self):
+        for confirmed, wake_score, isolated, followup in (
+            (True, None, b"isolated", False), (False, .72, b"", False), (False, None, b"", True),
+        ):
+            with self.subTest(confirmed=confirmed, followup=followup):
+                focus = speaker_focus.SpeakerFocusTurn(None, None, None, endpoint=True, extract=True, followup=followup)
+                focus.confirmed, focus.wake_score = confirmed, wake_score
+                turn = session(speaker_focus=focus, audio_buffer=bytearray(b"mixed audio"), speech_duration_s=1.0)
+                runtime = {"lock": asyncio.Lock(), "session": turn}
+                with (
+                    mock.patch.object(vp, "_selector_runtime", return_value=runtime),
+                    mock.patch.object(focus, "extracted_audio", new=mock.AsyncMock(return_value=isolated)),
+                    mock.patch.object(vp, "_native_transcribe_session_audio", new=mock.AsyncMock()) as regular,
+                    mock.patch.object(vp, "_transcribe_captured_pcm", new=mock.AsyncMock(return_value="")) as batch,
+                    mock.patch.object(speaker_focus, "record_turn") as record,
+                    mock.patch.object(vp, "_esphome_send_event", new=mock.AsyncMock()) as send_event,
+                    mock.patch.object(vp, "_send_voice_no_text_recognized", new=mock.AsyncMock()) as error,
+                    mock.patch.object(vp, "_send_voice_run_end", new=mock.AsyncMock()) as finish,
+                    mock.patch.object(vp, "_continued_chat_enabled") as continued_chat,
+                ):
+                    await vp._finalize_session(
+                        turn.selector, object(), object(), session_id=turn.session_id,
+                        abort=False, reason="speaker_focus" if confirmed else "server_vad",
+                    )
+                self.assertIsNone(runtime["session"])
+                self.assertEqual(turn.stt_transcript, "")
+                self.assertEqual(record.call_args.kwargs["reason"], "speaker_focus_unclear")
+                self.assertEqual(finish.await_args.kwargs["reason"], "speaker_focus_unclear")
+                self.assertEqual([call.args[2][-1] for call in send_event.await_args_list], ["STT_VAD_END", "STT_END"])
+                error.assert_not_awaited()
+                continued_chat.assert_not_called()
+                if isolated:
+                    batch.assert_awaited_once_with(turn, isolated)
+                else:
+                    batch.assert_not_awaited()
+                regular.assert_not_awaited()
+                self.hydra.assert_not_awaited()
+
+    def test_followup_voice_is_consumed_only_for_the_pending_conversation(self):
+        runtime = {}
+        with mock.patch.object(vp, "_now", return_value=1.0) as now:
+            for conversation in ("", "chat"):
+                vp._arm_pending_followup(runtime, "chat", speaker_id="speaker")
+                self.assertEqual(vp._claim_pending_followup(runtime, conversation), ("chat", "speaker"))
+                self.assertEqual(vp._claim_pending_followup(runtime), ("", ""))
+
+            vp._arm_pending_followup(runtime, "chat", speaker_id="speaker")
+            self.assertEqual(vp._claim_pending_followup(runtime, "new chat"), ("", ""))
+            self.assertEqual(vp._claim_pending_followup(runtime, "chat"), ("", ""))
+
+            vp._arm_pending_followup(runtime, "chat", speaker_id="speaker")
+            now.return_value += vp.DEFAULT_CONTINUED_CHAT_REUSE_SECONDS + 1
+            self.assertEqual(vp._claim_pending_followup(runtime), ("", ""))
+
+            vp._arm_pending_followup(runtime, "chat", speaker_id="speaker", playback_s=40.0)
+            now.return_value += 40.0
+            self.assertEqual(vp._claim_pending_followup(runtime, "chat"), ("chat", "speaker"))
+
+    async def test_unconfirmed_focus_uses_regular_transcription(self):
+        focus = speaker_focus.SpeakerFocusTurn(None, None, None, endpoint=True, extract=True)
+        turn = session(speaker_focus=focus, stt_backend_effective="voxtral_realtime_llama_cpp")
+        turn.audio_buffer.extend(b"room audio")
+        with (
+            mock.patch.object(backends, "spud_link_should_use_hub", return_value=False),
+            mock.patch.object(speaker_focus, "record_turn"),
+            mock.patch.object(vp, "_transcribe_captured_pcm", new=mock.AsyncMock(return_value="Hello")) as batch,
+        ):
+            self.assertEqual(await vp._transcribe_with_speaker_focus(turn), "Hello")
+        batch.assert_awaited_once_with(turn, b"room audio")
 
     async def test_no_speech_finishes_quietly_without_an_error_prompt(self):
         turn = session(audio_buffer=bytearray(32000))

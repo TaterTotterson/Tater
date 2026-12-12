@@ -305,11 +305,20 @@ class AudioAndSpeakerTests(unittest.TestCase):
             self.assertIsNone(turn.wake_match)
             self.assertEqual(set(turn.voices), {"0", "1"})
 
+            followup, reason = speaker_id.new_speaker_focus_turn("native:test", format, followup_speaker_id="1")
+            self.assertEqual(reason, "")
+            self.assertTrue(followup.followup)
+            self.assertFalse(followup.confirmed)
+            self.assertEqual(followup.speaker_id, "1")
+            self.assertEqual(set(followup.voices), {"1"})
+
             settings[extractor.TARGET_SETTING] = "0"
             turn, reason = speaker_id.new_speaker_focus_turn("native:test", format, wake_preroll_boundary=True)
             self.assertEqual(reason, "")
-            self.assertIsNone(turn.wake_match)
             self.assertEqual(turn.speaker_name, "A")
+            for scores, expected in (((.62, .50, .20), "0"), ((.50, .67, .25), "")):
+                query[:4] = [*scores, sqrt(1.0 - sum(score ** 2 for score in scores))]
+                self.assertEqual(turn.wake_match(b""), (expected, max(scores)))
 
     def test_enrollment_persists_an_optional_extractor_voiceprint_with_the_sample(self):
         extractor = speaker_id.speaker_focus

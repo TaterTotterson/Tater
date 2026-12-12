@@ -80,6 +80,15 @@ export function formSections(form: JsonRow | null | undefined): JsonRow[] {
   return form && Array.isArray(form.sections) ? form.sections as JsonRow[] : [];
 }
 
+export const wakeSoundKeys = ["wake_sound_enabled", "wake_sound", "wake_sound_url"];
+
+export function filterFormSections(form: JsonRow | null | undefined, include: (field: JsonRow) => boolean): JsonRow[] {
+  return formSections(form).flatMap(section => {
+    const fields = Array.isArray(section.fields) ? section.fields.filter(include) : [];
+    return fields.length ? [{ ...section, fields }] : [];
+  });
+}
+
 export function formFields(form: JsonRow | null | undefined): JsonRow[] {
   return form && Array.isArray(form.fields) ? form.fields as JsonRow[] : [];
 }

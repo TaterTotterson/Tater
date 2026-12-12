@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from tater._compat import expose_legacy as _expose_legacy
 _expose_legacy(__name__)
-from tater_paths import APP_ROOT
+from tater.runtime.paths import APP_ROOT
 
 
 import atexit
@@ -26,7 +26,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from tater_paths import agent_lab_path
+from tater.runtime.paths import agent_lab_path
 
 
 logger = logging.getLogger("managed_tts")
@@ -595,7 +595,6 @@ class _ManagedWorker:
                 continue
             break
         python_bin = ensure_managed_tts_environment(self.backend, acceleration)
-        worker_path = APP_ROOT / "managed_tts_worker.py"
         env = dict(os.environ)
         cache_root = managed_tts_root(self.backend) / "cache"
         cache_root.mkdir(parents=True, exist_ok=True)
@@ -603,13 +602,14 @@ class _ManagedWorker:
         env["HUGGINGFACE_HUB_CACHE"] = str(cache_root / "hub")
         env["TATER_MANAGED_TTS_ACCELERATION"] = acceleration
         process = subprocess.Popen(
-            [str(python_bin), str(worker_path), "--backend", self.backend],
+            [str(python_bin), "-m", "tater.audio.worker", "--backend", self.backend],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
             env=env,
+            cwd=APP_ROOT,
         )
         self.process = process
         self.acceleration = acceleration

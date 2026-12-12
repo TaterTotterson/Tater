@@ -1,6 +1,6 @@
 from tater._compat import expose_legacy as _expose_legacy
 _expose_legacy(__name__)
-from tater_paths import APP_ROOT
+from tater.runtime.paths import APP_ROOT
 
 import atexit
 import hashlib
@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import redis
 from redis.exceptions import RedisError
 
-from tater_paths import agent_lab_dir, runtime_dir
+from tater.runtime.paths import agent_lab_dir, runtime_dir
 from tater.runtime import redis_private
 
 

@@ -721,7 +721,7 @@ install_airplay_runtime_dependencies() {
   AIRPLAY_SENDER_BIN="$(
     TATER_RUNTIME_DIR="${RUNTIME_DIR}" \
     TATER_AIRPLAY_CLI_PATH="${TATER_AIRPLAY_CLI_PATH:-}" \
-      "${venv_python}" -c 'from airplay_bridge import ensure_airplay_cli; print(ensure_airplay_cli())'
+      "${venv_python}" -c 'from tater.audio.airplay import ensure_airplay_cli; print(ensure_airplay_cli())'
   )"
   [ -x "${AIRPLAY_SENDER_BIN}" ] || fail "The AirPlay sender was not installed."
   "${AIRPLAY_SENDER_BIN}" --check >/dev/null 2>&1 \
@@ -1671,8 +1671,8 @@ print(f"redis_runtime=private:{redis_server}")
 
 print("core imports ok")
 
-from airplay_bridge import ensure_airplay_cli
-from external_audio import SHAIRPORT_SYNC_VERSION, _find_shairport_sync
+from tater.audio.airplay import ensure_airplay_cli
+from tater.audio.external import SHAIRPORT_SYNC_VERSION, _find_shairport_sync
 from tater_voice.sendspin_playback import _ffmpeg_binary
 
 ffmpeg = _ffmpeg_binary()
@@ -1792,7 +1792,7 @@ else:
 
 if remote_only:
     import tateros_app
-    from speech_settings import DEFAULT_STT_BACKEND
+    from tater.audio.settings import DEFAULT_STT_BACKEND
     from tater_voice.voice_pipeline import DEFAULT_VAD_BACKEND
 
     if DEFAULT_STT_BACKEND != "wyoming":

@@ -7,6 +7,7 @@ Keep package initializers lightweight so circular imports retain their old order
 from __future__ import annotations
 
 import importlib
+from importlib.util import spec_from_loader
 import sys
 from types import ModuleType
 
@@ -39,6 +40,9 @@ LEGACY_MODULES = {'admin_gate': 'tater.identity.access',
  'speech_tts': 'tater.audio.speech',
  'spud_link_models': 'tater.spudlink.models',
  'system_tasks': 'tater.runtime.tasks',
+ 'tater_paths': 'tater.runtime.paths',
+ 'tater_runtime_profile': 'tater.runtime.profile',
+ 'tater_version': 'tater.runtime.version',
  'tateros_app': 'tater.web.application',
  'tool_runtime': 'tater.extensions.runtime',
  'verba_base': 'tater.extensions.base',
@@ -52,6 +56,46 @@ LEGACY_MODULES = {'admin_gate': 'tater.identity.access',
  'vision_settings': 'tater.llm.vision_settings',
  'voice_core_entities': 'tater.voice.entities',
  'web_research': 'tater.llm.research'}
+
+
+# Keep physical shims for the published entry points and compatibility modules
+# that tools, older launchers, and extension author scripts can import directly.
+STANDALONE_ENTRY_POINTS = frozenset({
+    "face_id_worker",
+    "helpers",
+    "managed_tts_worker",
+    "people",
+    "speech_tts",
+    "tater_paths",
+    "tater_runtime_profile",
+    "tater_version",
+    "tateros_app",
+    "verba_base",
+    "verba_result",
+})
+RUNTIME_ALIASES = frozenset(LEGACY_MODULES) - STANDALONE_ENTRY_POINTS
+
+
+class _RuntimeAliasFinder:
+    def find_spec(self, fullname, path=None, target=None):
+        if path is None and fullname in RUNTIME_ALIASES:
+            return spec_from_loader(fullname, self)
+        return None
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module: ModuleType) -> None:
+        legacy = module.__name__
+        redirect_module(legacy, LEGACY_MODULES[legacy])
+
+
+_runtime_alias_finder = _RuntimeAliasFinder()
+
+
+def install_runtime_aliases() -> None:
+    if _runtime_alias_finder not in sys.meta_path:
+        sys.meta_path.append(_runtime_alias_finder)
 
 
 def expose_legacy(module_name: str) -> None:

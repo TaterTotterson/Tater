@@ -1,18 +1,24 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { getJson, postJson } from "../../../shared/api";
-import type { JsonRow } from "../../types";
+import UiIcon from "../../../shared/UiIcon.vue";
+import FocusedWorkspace from "../FocusedWorkspace.vue";
+import PeopleSettingsRow from "../PeopleSettingsRow.vue";
+import type { JsonRow, PeopleSettingsPayload } from "../../types";
 
 const props = defineProps<{
   kind: "speakerid" | "emotionid";
   runtimeEndpoint: string;
   actionEndpoint: string;
+  peopleActionEndpoint?: string;
+  people?: PeopleSettingsPayload;
 }>();
 
 const emit = defineEmits<{
   notify: [message: string, tone?: string];
   dirty: [];
   subtab: [tab: "people" | "settings"];
+  peopleChanged: [people: PeopleSettingsPayload];
 }>();
 
 const data = ref<JsonRow>({});
@@ -25,12 +31,18 @@ const error = ref("");
 const localDirty = ref(false);
 const editingSpeaker = ref(false);
 const speakerTab = ref<"people" | "settings">("people");
+const addingSpeaker = ref(false);
+const createPersonId = ref("");
+const selectedSpeakerId = ref("");
+const linkedPersonDraft = ref("");
 let timer: number | null = null;
 
 const isSpeaker = computed(() => props.kind === "speakerid");
 const sections = computed<JsonRow[]>(() => Array.isArray(data.value.settings_sections) ? data.value.settings_sections : []);
 const metrics = computed<JsonRow[]>(() => Array.isArray(data.value.summary_metrics) ? data.value.summary_metrics : []);
 const speakers = computed<JsonRow[]>(() => Array.isArray(data.value.speakers) ? data.value.speakers : []);
+const selectedSpeaker = computed(() => speakers.value.find((speaker) => String(speaker.speaker_id) === selectedSpeakerId.value) || null);
+const knownPeople = computed<JsonRow[]>(() => Array.isArray(props.people?.people) ? props.people.people : []);
 const pending = computed<JsonRow | null>(() => {
   const candidate = data.value.pending;
   if (!candidate || typeof candidate !== "object") return null;
@@ -41,6 +53,7 @@ const lastResult = computed<JsonRow>(() => data.value.last_result && typeof data
 const lastFocus = computed<JsonRow>(() => data.value.speaker_focus_last_turn as JsonRow || {});
 const focusStatus = computed(() => {
   const turn = lastFocus.value;
+  if (turn.reason === "speaker_focus_unclear") return "Focused audio unclear · ended listening";
   if (turn.ended && turn.extracted) return "Focused audio and ended listening";
   if (turn.extracted) return "Focused audio used";
   if (turn.ended) return "Ended listening";
@@ -82,6 +95,62 @@ function targetChecked(event: Event): boolean { return (event.target as HTMLInpu
 function selectSpeakerTab(tab: "people" | "settings") {
   speakerTab.value = tab;
   emit("subtab", tab);
+}
+
+function linkedPerson(speaker: JsonRow): JsonRow | undefined {
+  return (props.people?.identities || []).find((identity: JsonRow) =>
+    identity.platform === "voice_core" && String(identity.external_id) === String(speaker.speaker_id) && identity.person_id);
+}
+
+function openSpeaker(speaker: JsonRow) {
+  selectedSpeakerId.value = String(speaker.speaker_id || "");
+  linkedPersonDraft.value = String(linkedPerson(speaker)?.person_id || "");
+}
+
+function hasSpeakerDrafts() {
+  return Boolean(addingSpeaker.value && (String(createDraft.speaker_name || "").trim() || createPersonId.value) ||
+    selectedSpeaker.value && (editingSpeaker.value || linkedPersonDraft.value !== String(linkedPerson(selectedSpeaker.value)?.person_id || "")));
+}
+
+function closeSpeakerWorkspace(navigation = false) {
+  if (!navigation && (busy.value || (hasSpeakerDrafts() && !window.confirm("Discard changes to this voice profile?")))) return;
+  addingSpeaker.value = false;
+  createDraft.speaker_name = "";
+  createPersonId.value = "";
+  selectedSpeakerId.value = "";
+  linkedPersonDraft.value = "";
+  if (editingSpeaker.value) {
+    editingSpeaker.value = false;
+    hydrateSpeakers(true);
+  }
+}
+
+async function saveSpeakerLink(speaker: JsonRow) {
+  if (busy.value || !props.peopleActionEndpoint) return;
+  const personId = linkedPersonDraft.value;
+  const previous = String(linkedPerson(speaker)?.person_id || "");
+  if (personId === previous) return;
+  busy.value = "speaker-person-link";
+  error.value = "";
+  try {
+    const result = await postJson<JsonRow>(props.peopleActionEndpoint, {
+      action: personId ? "people_alias_attach" : "people_alias_detach",
+      payload: {
+        person_id: personId || previous,
+        platform: "voice_core",
+        external_id: String(speaker.speaker_id),
+        label: String(speaker.name || ""),
+        kind: "speaker_id",
+      },
+    });
+    if (result.people) emit("peopleChanged", result.people as PeopleSettingsPayload);
+    emit("notify", String(result.message || "Person link saved."), "success");
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : "Could not save the person link.";
+    emit("notify", error.value, "error");
+  } finally {
+    busy.value = "";
+  }
 }
 
 function hydrateSettings(force = false) {
@@ -175,13 +244,25 @@ async function apply(): Promise<JsonRow> {
 }
 
 async function createSpeaker() {
-  if (!String(createDraft.speaker_name || "").trim()) {
+  const personId = createPersonId.value;
+  const name = String(createDraft.speaker_name || knownPeople.value.find((person) => String(person.id) === personId)?.display_name || "").trim();
+  if (!name) {
     error.value = "Enter a speaker name first.";
     return;
   }
   try {
-    await runAction("speaker_id_speaker_create", { values: { speaker_name: createDraft.speaker_name } }, "Speaker created.");
+    await runAction("speaker_id_speaker_create", { values: { speaker_name: name } }, "Speaker created.");
+    addingSpeaker.value = false;
     createDraft.speaker_name = "";
+    createPersonId.value = "";
+    const speaker = speakers.value.find((item) => String(item.name) === name);
+    if (speaker) {
+      openSpeaker(speaker);
+      if (personId) {
+        linkedPersonDraft.value = personId;
+        await saveSpeakerLink(speaker);
+      }
+    }
   } catch { /* surfaced above */ }
 }
 
@@ -208,6 +289,7 @@ async function deleteSpeaker(speaker: JsonRow) {
   if (!window.confirm(`Delete ${name} and all saved voice samples?`)) return;
   try {
     await runAction("speaker_id_speaker_delete", { speaker_id: String(speaker.speaker_id || "") }, "Speaker deleted.");
+    closeSpeakerWorkspace(true);
   } catch { /* surfaced above */ }
 }
 
@@ -225,34 +307,31 @@ onMounted(() => {
 
 onBeforeUnmount(() => { if (timer !== null) window.clearInterval(timer); });
 
-defineExpose({ apply, refresh });
+defineExpose({ apply, refresh, hasSpeakerDrafts });
 </script>
 
 <template>
-  <section class="tm-stack tm-identity-workspace" :class="isSpeaker ? 'tm-identity-speaker' : 'tm-identity-emotion'">
+  <section class="tpa-section tm-identity-workspace" :class="isSpeaker ? 'tm-identity-speaker' : 'tm-identity-emotion'">
     <div v-if="loading" class="tv-notice">Loading live {{ isSpeaker ? "Speaker" : "Emotion" }} ID settings…</div>
     <div v-if="error" class="tv-notice error">{{ error }}</div>
 
-    <article class="tm-form-card tm-model-area-hero tm-identity-hero">
-      <div class="tm-identity-hero-mark">{{ isSpeaker ? "ID" : "♪" }}</div>
-      <div class="tm-model-area-hero-copy"><span class="tv-eyebrow">{{ isSpeaker ? "Voice identity" : "Voice tone" }}</span><h3>{{ isSpeaker ? "Know who is speaking" : "Understand how it was said" }}</h3><p>{{ isSpeaker ? "Match each voice turn against enrolled local profiles before Hydra responds." : "Classify vocal emotion and optionally add a subtle tone hint to Hydra's prompt." }}</p></div>
-      <div class="tm-model-area-status"><span><i :class="{ ready: enabled }" />{{ enabled ? "Enabled" : "Disabled" }}</span><span>{{ availability.available === false ? "Needs attention" : "Runtime ready" }}</span></div>
-    </article>
-
-    <div v-if="heroMetrics.length" class="tm-metrics tm-identity-metrics"><article v-for="metric in heroMetrics" :key="String(metric.label)"><span>{{ metric.label }}</span><strong>{{ metric.value }}</strong></article></div>
+    <header v-if="!isSpeaker" class="tpa-heading">
+      <div><h2>Voice tone</h2><p>Classify the tone of spoken requests.</p></div>
+      <span class="tpa-status" :class="enabled ? 'good' : ''">{{ enabled ? 'Enabled' : 'Off' }}</span>
+    </header>
 
     <article v-if="availability.detail || availability.error" class="tm-status-card" :class="{ error: availability.error || availability.available === false }">
       <strong>{{ availability.available === false ? "Runtime needs attention" : "Runtime ready" }}</strong>
       <span>{{ availability.detail || availability.error }}</span>
     </article>
 
-    <nav v-if="isSpeaker" class="tv-tabs tm-inner-tabs tm-identity-tabs" aria-label="Speaker ID sections">
-      <button type="button" :class="{ active: speakerTab === 'people' }" @click="selectSpeakerTab('people')">People</button>
-      <button type="button" :class="{ active: speakerTab === 'settings' }" @click="selectSpeakerTab('settings')">Settings</button>
+    <nav v-if="isSpeaker" class="workspace-management-tabs tm-identity-tabs" aria-label="Voice profile sections">
+      <button type="button" :aria-current="speakerTab === 'people' ? 'page' : undefined" @click="selectSpeakerTab('people')">Profiles</button>
+      <button type="button" :aria-current="speakerTab === 'settings' ? 'page' : undefined" @click="selectSpeakerTab('settings')">Recognition settings</button>
     </nav>
 
-    <article v-if="!isSpeaker || speakerTab === 'settings'" class="tm-form-card tm-identity-runtime-card">
-      <header><div><span class="tv-eyebrow">Runtime</span><h3>{{ isSpeaker ? "Speaker matching" : "Emotion classification" }}</h3><p>{{ isSpeaker ? "Choose how strict matching should be. Enrollment controls remain with each person below." : "Choose when tone context is useful and how confident the model must be." }}</p></div><span class="tm-speech-status-chip">{{ enabled ? "Active" : "Off" }}</span></header>
+    <article v-if="!isSpeaker || speakerTab === 'settings'" class="tm-form-card tm-identity-runtime-card tpa-detail">
+      <header><div><h3>{{ isSpeaker ? "Speaker matching" : "Emotion classification" }}</h3><p>{{ isSpeaker ? "Choose how strict voice matching should be." : "Choose when tone context is useful and how confident the model must be." }}</p></div><span class="tm-speech-status-chip">{{ enabled ? "Active" : "Off" }}</span></header>
 
       <label class="tm-identity-master-toggle"><span><i>{{ isSpeaker ? "ID" : "♪" }}</i><span><strong>Enable {{ isSpeaker ? "Speaker" : "Emotion" }} ID</strong><small>{{ field(enabledKey).description }}</small></span></span><input type="checkbox" :checked="enabled" :disabled="fieldDisabled(enabledKey)" @change="setSetting(enabledKey, targetChecked($event))" /></label>
 
@@ -273,7 +352,7 @@ defineExpose({ apply, refresh });
           </div>
           <div v-if="!data.speaker_focus_model_installed" class="tv-notice">The local speaker focus test model is required.</div>
           <template v-else>
-            <div v-if="!Number(data.speaker_focus_ready_profiles || 0)" class="tv-notice">Capture one fresh voice sample in People to set up Speaker Focus.</div>
+            <div v-if="!Number(data.speaker_focus_ready_profiles || 0)" class="tv-notice">Capture a fresh voice sample in Profiles to set up Speaker Focus.</div>
             <div class="tm-wake-feedback-grid">
               <label v-for="key in ['VOICE_SPEAKER_FOCUS_ENDPOINTING', 'VOICE_SPEAKER_FOCUS_EXTRACTION']" :key="key" class="tm-wake-toggle-card tm-identity-option-card">
                 <span><strong>{{ field(key).label }}</strong><small>{{ field(key).description }}</small></span>
@@ -291,7 +370,9 @@ defineExpose({ apply, refresh });
               <span v-if="lastFocus.satellite"> · {{ lastFocus.satellite }}</span>
               <span v-if="lastFocus.speaker_name"> · {{ lastFocus.speaker_name }}</span>
               <span v-if="lastFocus.speaker_name && lastFocus.selection_source === 'wake'"> · Matched from wake phrase</span>
+              <span v-if="lastFocus.speaker_name && lastFocus.selection_source === 'wake_command'"> · Matched from wake phrase and command</span>
               <span v-if="lastFocus.speaker_name && lastFocus.selection_source === 'command'"> · Matched from command</span>
+              <span v-if="lastFocus.speaker_name && lastFocus.selection_source === 'continued_chat'"> · Focus voice from previous turn</span>
               <span v-if="typeof lastFocus.wake_score === 'number'"> · Wake match {{ lastFocus.wake_score.toFixed(2) }}</span>
               <span v-if="typeof lastFocus.score === 'number'"> · Voice match {{ lastFocus.score.toFixed(2) }}</span>
               <span v-if="lastFocus.updated_at"> · {{ lastFocus.updated_at }}</span>
@@ -305,7 +386,7 @@ defineExpose({ apply, refresh });
       <template v-else-if="enabled">
         <section class="tm-identity-section">
           <div class="tm-speech-section-heading compact"><div><h3>Prompt behavior</h3><p>Classification can run quietly or provide tone context to Hydra.</p></div><span>{{ promptHints ? "Prompt hints on" : "Classify only" }}</span></div>
-          <div class="tm-wake-feedback-grid"><label class="tm-wake-toggle-card"><span><strong>Add To Prompt</strong><small>{{ field('VOICE_EMOTION_ID_PROMPT_HINT_ENABLED').description }}</small></span><input type="checkbox" :checked="promptHints" :disabled="fieldDisabled('VOICE_EMOTION_ID_PROMPT_HINT_ENABLED')" @change="setSetting('VOICE_EMOTION_ID_PROMPT_HINT_ENABLED', targetChecked($event))" /></label><label v-if="promptHints" class="tm-wake-toggle-card"><span><strong>Use Neutral Context</strong><small>{{ field('VOICE_EMOTION_ID_INCLUDE_NEUTRAL').description }}</small></span><input type="checkbox" :checked="Boolean(values.VOICE_EMOTION_ID_INCLUDE_NEUTRAL)" :disabled="fieldDisabled('VOICE_EMOTION_ID_INCLUDE_NEUTRAL')" @change="setSetting('VOICE_EMOTION_ID_INCLUDE_NEUTRAL', targetChecked($event))" /></label></div>
+          <div class="tm-wake-feedback-grid"><label class="tm-wake-toggle-card"><span><strong>Use tone in replies</strong><small>{{ field('VOICE_EMOTION_ID_PROMPT_HINT_ENABLED').description }}</small></span><input type="checkbox" :checked="promptHints" :disabled="fieldDisabled('VOICE_EMOTION_ID_PROMPT_HINT_ENABLED')" @change="setSetting('VOICE_EMOTION_ID_PROMPT_HINT_ENABLED', targetChecked($event))" /></label><label v-if="promptHints" class="tm-wake-toggle-card"><span><strong>Use Neutral Context</strong><small>{{ field('VOICE_EMOTION_ID_INCLUDE_NEUTRAL').description }}</small></span><input type="checkbox" :checked="Boolean(values.VOICE_EMOTION_ID_INCLUDE_NEUTRAL)" :disabled="fieldDisabled('VOICE_EMOTION_ID_INCLUDE_NEUTRAL')" @change="setSetting('VOICE_EMOTION_ID_INCLUDE_NEUTRAL', targetChecked($event))" /></label></div>
           <div class="tm-field-grid"><label v-if="promptHints" class="tm-field"><span class="tm-field-label">Prompt confidence threshold</span><input type="number" :value="values.VOICE_EMOTION_ID_CONFIDENCE_THRESHOLD" min="0" max="1" step="0.01" :disabled="fieldDisabled('VOICE_EMOTION_ID_CONFIDENCE_THRESHOLD')" @input="setSetting('VOICE_EMOTION_ID_CONFIDENCE_THRESHOLD', targetValue($event))" /><small>{{ field('VOICE_EMOTION_ID_CONFIDENCE_THRESHOLD').description }}</small></label><label class="tm-field"><span class="tm-field-label">Minimum speech length</span><input type="number" :value="values.VOICE_EMOTION_ID_MIN_SPEECH_S" min="0.4" max="15" step="0.05" :disabled="fieldDisabled('VOICE_EMOTION_ID_MIN_SPEECH_S')" @input="setSetting('VOICE_EMOTION_ID_MIN_SPEECH_S', targetValue($event))" /><small>{{ field('VOICE_EMOTION_ID_MIN_SPEECH_S').description }}</small></label></div>
         </section>
       </template>
@@ -319,33 +400,92 @@ defineExpose({ apply, refresh });
         <button class="tv-button" type="button" :disabled="Boolean(busy)" @click="cancelCapture">Cancel capture</button>
       </article>
 
-      <article class="tm-form-card tm-identity-add-card">
-        <header><div><span class="tv-eyebrow">New profile</span><h3>Add a speaker</h3><p>Create the person first, then capture one or more clear voice samples.</p></div><i class="tm-identity-add-mark">+</i></header>
-        <label class="tm-field tm-field-wide"><span class="tm-field-label">Speaker name</span><input v-model="createDraft.speaker_name" type="text" placeholder="Name" /></label>
-        <div class="tm-inline-actions"><button class="tv-button" type="button" :disabled="Boolean(busy)" @click="createSpeaker">Add speaker</button></div>
-      </article>
-
-      <section class="tm-card-grid tm-identity-speaker-grid">
-        <article v-for="speaker in speakers" :key="String(speaker.speaker_id)" class="tm-form-card tm-speaker-card">
-          <header><div class="tm-speaker-heading"><i>{{ String(speaker.name || "?").charAt(0).toUpperCase() }}</i><div><h3>{{ speaker.name || "Speaker" }}</h3><p>{{ speaker.sample_count || 0 }} voice sample{{ Number(speaker.sample_count || 0) === 1 ? "" : "s" }} · Updated {{ speaker.updated_at || "—" }}</p></div></div><span class="tm-speech-status-chip" :class="{ ready: Number(speaker.sample_count || 0) > 0 }">{{ Number(speaker.sample_count || 0) > 0 ? "Ready" : "Needs sample" }}</span></header>
-          <div class="tm-field-grid">
-            <label class="tm-field"><span class="tm-field-label">Speaker name</span><input v-model="speakerDrafts[String(speaker.speaker_id)].speaker_name" type="text" @input="markSpeakerEditing" /></label>
-            <label class="tm-field"><span class="tm-field-label">Capture from satellite</span><select v-model="speakerDrafts[String(speaker.speaker_id)].preferred_selector" @change="markSpeakerEditing"><option v-for="option in data.selector_options || []" :key="String(option.value)" :value="option.value">{{ option.label }}</option></select><small>Used for the next voice sample. Leave on Any satellite to capture from whichever device hears the speaker.</small></label>
-          </div>
-          <p v-if="data.speaker_focus_model_installed">{{ speaker.focus_voiceprint_ready ? "Speaker Focus voiceprint saved." : "Capture a fresh sample to use this voice with Speaker Focus." }}</p>
-          <div class="tm-inline-actions">
-            <button class="tv-button primary" type="button" :disabled="Boolean(busy)" @click="captureSpeaker(speaker)">Capture voice sample</button>
-            <button class="tv-button" type="button" :disabled="Boolean(busy)" @click="saveSpeaker(speaker)">Save profile</button>
-            <button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="deleteSpeaker(speaker)">Delete</button>
-          </div>
-        </article>
-        <div v-if="!speakers.length" class="tm-identity-empty"><i>ID</i><strong>No speakers enrolled yet</strong><span>Add a profile above, then capture a clear sentence.</span></div>
-      </section>
+      <header class="tpa-heading">
+        <div><h2>Enrolled voices</h2><p>Capture samples or manage a person’s voice profile.</p></div>
+        <button class="tv-button primary" type="button" :disabled="Boolean(busy || loading)" @click="addingSpeaker = true"><UiIcon name="plus" />Add speaker</button>
+      </header>
+      <div v-if="speakers.length" class="tpa-list">
+        <PeopleSettingsRow v-for="speaker in speakers" :key="String(speaker.speaker_id)" :title="speaker.name || 'Speaker'" icon="mic"
+          :description="`${speaker.sample_count || 0} voice sample${Number(speaker.sample_count || 0) === 1 ? '' : 's'} · ${linkedPerson(speaker)?.person_name || 'No linked person'}`">
+          <template #actions>
+            <span class="tpa-status" :class="Number(speaker.sample_count || 0) > 0 ? 'good' : 'pending'">{{ Number(speaker.sample_count || 0) > 0 ? 'Enrolled' : 'Needs a sample' }}</span>
+            <button class="tv-button" type="button" :aria-label="`Manage voice profile for ${speaker.name || 'speaker'}`" @click="openSpeaker(speaker)">Manage profile</button>
+          </template>
+        </PeopleSettingsRow>
+      </div>
+      <p v-else class="tv-empty">No speakers enrolled yet. Add a profile, then capture a voice sample.</p>
     </template>
 
-    <article v-if="!isSpeaker" class="tm-form-card tm-emotion-result-card">
-      <header><div><span class="tv-eyebrow">Live result</span><h3>Latest voice tone</h3><p>Emotion2vec+ recognizes angry, disgusted, fearful, happy, neutral, sad, and surprised delivery. Other and unknown results add no tone hint.</p></div><span class="tm-speech-status-chip">{{ lastResult.updated_at || "Waiting" }}</span></header>
-      <div class="tm-emotion-result"><div class="tm-emotion-score" :style="{ '--tm-score': `${scorePercent * 3.6}deg` }"><span><strong>{{ scorePercent }}%</strong><small>confidence</small></span></div><div class="tm-emotion-copy"><span>Detected tone</span><strong>{{ lastResult.emotion || "No result yet" }}</strong><p>{{ lastResult.prompt_hint || "No prompt hint was added for the latest turn." }}</p></div></div>
+    <article v-if="!isSpeaker" class="tpa-box tpa-form tpa-detail tm-emotion-result-card">
+      <header class="tpa-heading">
+        <div><h2>Latest voice tone</h2><p>Other and unknown results add no tone hint.</p></div>
+        <span class="tpa-status">{{ lastResult.updated_at || 'Waiting' }}</span>
+      </header>
+      <dl class="tpa-facts">
+        <div><dt>Detected tone</dt><dd>{{ lastResult.emotion || 'No result yet' }}</dd></div>
+        <div><dt>Confidence</dt><dd>{{ lastResult.emotion ? `${scorePercent}%` : '—' }}</dd></div>
+        <div><dt>Model</dt><dd>Emotion2vec+</dd></div>
+      </dl>
+      <p class="tpa-muted">{{ lastResult.prompt_hint || 'No prompt hint was added for the latest turn.' }}</p>
     </article>
+
+    <FocusedWorkspace :open="Boolean(addingSpeaker || selectedSpeaker)" :title="addingSpeaker ? 'Add a speaker' : String(selectedSpeaker?.name || 'Voice profile')"
+      :description="addingSpeaker ? 'Create a voice profile, then capture a clear sentence from a satellite.' : 'Speaker ID'" back-label="Back to voice profiles" @close="closeSpeakerWorkspace">
+      <div class="tpa-section tpa-detail">
+        <div v-if="error" class="tv-notice error" role="alert">{{ error }}</div>
+        <article v-if="pending" class="tm-status-card live tm-identity-capture-live">
+          <div><i class="tm-identity-pulse" /><span><strong>Listening for {{ pending.speaker_name || 'speaker' }}</strong><small>Start a voice turn from {{ pending.selector_label || 'a satellite' }} and speak a clear sentence in a quiet room.</small></span></div>
+          <button class="tv-button" type="button" :disabled="Boolean(busy)" @click="cancelCapture">Cancel capture</button>
+        </article>
+        <section v-if="addingSpeaker" class="tpa-box tpa-form">
+          <h2>Voice profile</h2>
+          <form class="tpa-form" @submit.prevent="createSpeaker">
+            <label v-if="peopleActionEndpoint && knownPeople.length">Linked person (optional)
+              <select v-model="createPersonId"><option value="">No linked person</option><option v-for="person in knownPeople" :key="person.id" :value="String(person.id)">{{ person.display_name }}</option></select>
+            </label>
+            <label>Speaker name<input v-model="createDraft.speaker_name" type="text" :required="!createPersonId" :placeholder="createPersonId ? 'Defaults to the person’s name' : 'Name'" /></label>
+            <div class="tpa-actions tpa-detail-actions"><button class="tv-button primary" type="submit" :disabled="Boolean(busy)">Add speaker</button></div>
+          </form>
+        </section>
+
+        <template v-else-if="selectedSpeaker && speakerDrafts[selectedSpeakerId]">
+          <section class="tpa-box tpa-form">
+            <h2>Voice profile</h2>
+            <form class="tpa-form" @submit.prevent="saveSpeaker(selectedSpeaker)">
+              <label>Speaker name<input v-model="speakerDrafts[selectedSpeakerId].speaker_name" type="text" @input="markSpeakerEditing" /></label>
+              <label>Capture from satellite<select v-model="speakerDrafts[selectedSpeakerId].preferred_selector" @change="markSpeakerEditing">
+                <option v-for="option in data.selector_options || []" :key="String(option.value)" :value="option.value">{{ option.label }}</option>
+              </select><small class="tpa-muted">Used for the next voice sample. Leave on Any satellite to capture from whichever device hears the speaker.</small></label>
+              <div class="tpa-actions tpa-detail-actions">
+                <button class="tv-button" type="submit" :disabled="Boolean(busy)">Save profile</button>
+                <button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="deleteSpeaker(selectedSpeaker)">Remove profile</button>
+              </div>
+            </form>
+          </section>
+          <section v-if="peopleActionEndpoint && knownPeople.length" class="tpa-box tpa-form">
+            <h2>Linked person</h2>
+            <form class="tpa-form" @submit.prevent="saveSpeakerLink(selectedSpeaker)">
+              <label>Person<select v-model="linkedPersonDraft"><option value="">No linked person</option><option v-for="person in knownPeople" :key="person.id" :value="String(person.id)">{{ person.display_name }}</option></select></label>
+              <div class="tpa-actions tpa-detail-actions"><button class="tv-button" type="submit" :disabled="Boolean(busy) || linkedPersonDraft === String(linkedPerson(selectedSpeaker)?.person_id || '')">Save person link</button></div>
+            </form>
+          </section>
+          <section class="tpa-box tpa-form">
+            <h2>Capture a voice sample</h2>
+            <p class="tpa-muted">Speak one clear sentence near the selected satellite.</p>
+            <dl class="tpa-facts">
+              <div><dt>Saved samples</dt><dd>{{ selectedSpeaker.sample_count || 0 }}</dd></div>
+              <div><dt>Updated</dt><dd>{{ selectedSpeaker.updated_at || '—' }}</dd></div>
+            </dl>
+            <p v-if="data.speaker_focus_model_installed" class="tpa-muted">{{ selectedSpeaker.focus_voiceprint_ready ? 'Speaker Focus voiceprint saved.' : 'Capture a fresh sample to use this voice with Speaker Focus.' }}</p>
+            <div class="tpa-actions tpa-detail-actions"><button class="tv-button primary" type="button" :disabled="Boolean(busy)" @click="captureSpeaker(selectedSpeaker)">Capture voice sample</button></div>
+          </section>
+        </template>
+      </div>
+    </FocusedWorkspace>
+
+    <details v-if="heroMetrics.length" class="tpa-box tpa-detail">
+      <summary class="tpa-muted">Recognition details</summary>
+      <dl class="tpa-facts"><div v-for="metric in heroMetrics" :key="String(metric.label)"><dt>{{ metric.label }}</dt><dd>{{ metric.value }}</dd></div></dl>
+    </details>
   </section>
 </template>

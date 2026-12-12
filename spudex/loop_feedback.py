@@ -29,15 +29,18 @@ def _executable(argv: List[str]) -> str:
 
 def command_failure_context(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     missing: List[Dict[str, Any]] = []
-    failed: List[Dict[str, Any]] = []
+    latest = {}
     for row in rows:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or ("argv" not in row and row.get("action") != "verify"):
             continue
         argv = _argv_list(row.get("argv"))
         error = row.get("error") if isinstance(row.get("error"), dict) else {}
         item = {
+            "attempt": row.get("attempt"),
             "argv": argv,
             "executable": str(error.get("executable") or _executable(argv) or "").strip(),
+            "destination": row.get("destination") or "",
+            "ok": bool(row.get("ok")),
             "status": str(row.get("status") or "").strip(),
             "returncode": row.get("returncode"),
             "error_code": str(error.get("code") or "").strip(),
@@ -45,12 +48,28 @@ def command_failure_context(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         }
         if item["error_code"] == "executable_not_found":
             missing.append(item)
-        elif not bool(row.get("ok")):
-            failed.append(item)
+        latest = item
     return {
         "missing_executables": missing[-8:],
-        "recent_failed_commands": failed[-8:],
+        "latest_attempt": latest,
     }
+
+
+def recorded_command_failure(row: Dict[str, Any]) -> str:
+    label = "Verification" if row.get("verification") else "Command"
+    destination = row.get("destination")
+    if destination:
+        label += f" on {destination}"
+    code = row.get("returncode")
+    detail = (row.get("error") or {}).get("message")
+    if code is None:
+        return str(detail or f"{label} did not return an exit status.")
+    statement = f"{label} exited with code {code}."
+    if detail:
+        return f"{statement} {detail}"
+    if not row.get("stderr"):
+        return f"{statement} It returned no error output."
+    return statement
 
 
 def repeated_missing_executable(argv: List[str], rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import unittest
 
-import integration_runtime
+from tater.extensions import integration_runtime as integration_runtime
 
 
 class _FakeRedis:

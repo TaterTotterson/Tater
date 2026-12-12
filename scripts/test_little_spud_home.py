@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from little_spud_home import (  # noqa: E402
+from tater.spudlink.home import (  # noqa: E402
     SATELLITE_THERMOSTAT_DISABLED,
     build_home_snapshot,
     build_satellite_climate_snapshot,

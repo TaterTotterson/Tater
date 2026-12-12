@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest import mock
 
-from system_tasks import CoreTaskRunManager, SystemTaskManager
+from tater.runtime.tasks import CoreTaskRunManager, SystemTaskManager
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -226,7 +226,7 @@ class SystemTaskIntegrationContractTests(unittest.TestCase):
         self.assertIn("bool(props.task.manual, true)", ui_source)
         self.assertIn("props.task.schedule_label", ui_source)
         self.assertIn("props.task.next_run_label", ui_source)
-        self.assertIn(">Automatic</button>", ui_source)
+        self.assertIn('<p v-else class="tpa-muted">Automatic task</p>', ui_source)
 
     def test_satellite_snapshot_is_event_driven_with_five_minute_fallback(self) -> None:
         app_source = (REPO_ROOT / 'tater/web/application.py').read_text(encoding="utf-8")

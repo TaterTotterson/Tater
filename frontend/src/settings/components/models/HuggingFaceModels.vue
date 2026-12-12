@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { modelPresentation } from "./modelPresentation";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import PopupTransition from "../../../shared/PopupTransition.vue";
 import { getJson, postJson } from "../../../shared/api";
 import type { JsonRow } from "../../types";
 
@@ -14,6 +13,7 @@ interface DownloadChoice {
   filename: string;
   task: string;
   sizeLabel: string;
+  includeSpeculativeDrafts: boolean;
 }
 
 const props = defineProps<{
@@ -50,6 +50,8 @@ const selectedProvider = ref("llama_cpp");
 const selectedTask = ref("text-generation");
 const selectedFiles = ref<string[]>([]);
 const detailOpen = ref(false);
+const selectedInstalled = ref<JsonRow | null>(null);
+const includeSpeculativeDrafts = ref(true);
 const nextCursor = ref("");
 const integration = ref<JsonRow>({});
 const downloadList = ref<DownloadChoice[]>([]);
@@ -59,7 +61,7 @@ let queuedStartTimer: number | null = null;
 let searchSequence = 0;
 
 const providers = [
-  { value: "llama_cpp", label: "llama.cpp / GGUF", help: "Browse Hugging Face and download individual GGUF files for llama.cpp." },
+  { value: "llama_cpp", label: "llama.cpp / GGUF", help: "Choose GGUF files for llama.cpp. Matching vision projectors and compatible speculative drafts are included when available." },
 ];
 const tasks = [
   { value: "text-generation", label: "Text / chat" },
@@ -79,6 +81,13 @@ const installed = computed<JsonRow[]>(() => Array.isArray(props.localModels?.mod
 const files = computed<JsonRow[]>(() => selected.value && Array.isArray(selected.value.files) ? selected.value.files : []);
 const detailModel = computed<JsonRow>(() => selected.value?.model && typeof selected.value.model === "object" ? selected.value.model as JsonRow : {});
 const ggufFiles = computed(() => files.value.filter((file) => String(file.name || file.path || "").toLowerCase().endsWith(".gguf") && !String(file.name || file.path || "").toLowerCase().includes("mmproj")));
+const draftCompanions = computed(() => {
+  const byFilename = selected.value?.speculative_companions;
+  const drafts = selectedFiles.value.flatMap(filename => Array.isArray(byFilename?.[filename]) ? byFilename[filename] as JsonRow[] : []);
+  return [...new Map(drafts.map(row => [String(row.model), row])).values()];
+});
+const pendingDrafts = computed(() => draftCompanions.value.filter(row => !isTargetInstalled(selectedProvider.value, String(row.repo_id), String(row.filename))));
+const draftBytes = computed(() => pendingDrafts.value.reduce((total, row) => total + (Number(row.size) || 0), 0));
 const mmprojFiles = computed(() => files.value.filter((file) => String(file.name || file.path || "").toLowerCase().includes("mmproj")));
 const warmupItems = computed<JsonRow[]>(() => Array.isArray(warmup.value.items) ? warmup.value.items : []);
 const selectedCount = computed(() => downloadList.value.length);
@@ -293,6 +302,7 @@ async function fetchModelDetail(model: JsonRow): Promise<JsonRow> {
 
 async function openModel(model: JsonRow) {
   selected.value = null;
+  includeSpeculativeDrafts.value = true;
   selectedProvider.value = modelProvider(model);
   selectedTask.value = task.value;
   selectedFiles.value = [];
@@ -323,7 +333,7 @@ function closeDetail() {
   detailOpen.value = false;
 }
 
-function addChoice(model: JsonRow, providerValue: string, taskValue: string, filename = "", detail: JsonRow | null = null) {
+function addChoice(model: JsonRow, providerValue: string, taskValue: string, filename = "", detail: JsonRow | null = null, includeDrafts = true) {
   const repoId = modelRepo(model);
   if (!repoId) return;
   const providerToken = normalizeProvider(providerValue);
@@ -336,6 +346,7 @@ function addChoice(model: JsonRow, providerValue: string, taskValue: string, fil
     modelId,
     filename,
     task: taskValue,
+    includeSpeculativeDrafts: includeDrafts,
     sizeLabel: String(model.size_label || model.model_size || detail?.model_size || ""),
   };
   const index = downloadList.value.findIndex((item) => item.key === choice.key);
@@ -401,6 +412,7 @@ async function toggleModel(model: JsonRow) {
     const filename = String(detail.preferred_gguf || "");
     if (!filename || isTargetInstalled(providerValue, repoId, filename)) {
       selected.value = detail;
+      includeSpeculativeDrafts.value = true;
       selectedProvider.value = providerValue;
       selectedTask.value = task.value;
       selectedFiles.value = [];
@@ -426,12 +438,13 @@ function queueFromDetail() {
   removeRepoChoices(selectedProvider.value, repoId);
   if (selectedProvider.value === "llama_cpp") {
     selectedFiles.value.forEach((filename) => {
-      if (!isTargetInstalled(selectedProvider.value, repoId, filename)) addChoice(detailModel.value, selectedProvider.value, selectedTask.value, filename, selected.value);
+      if (!isTargetInstalled(selectedProvider.value, repoId, filename)) addChoice(detailModel.value, selectedProvider.value, selectedTask.value, filename, selected.value, includeSpeculativeDrafts.value);
     });
   } else if (!isTargetInstalled(selectedProvider.value, repoId)) {
     addChoice(detailModel.value, selectedProvider.value, selectedTask.value, "", selected.value);
   }
   closeDetail();
+  libraryTab.value = "downloads";
 }
 
 async function downloadSelected() {
@@ -448,6 +461,7 @@ async function downloadSelected() {
         model_id: item.modelId,
         filename: item.filename,
         task: item.task,
+        include_speculative_drafts: item.includeSpeculativeDrafts,
       })),
     });
     if (result.already_running) {
@@ -488,6 +502,13 @@ async function deleteModel(model: JsonRow) {
   }
 }
 
+async function deleteInstalled() {
+  const model = selectedInstalled.value;
+  if (!model) return;
+  await deleteModel(model);
+  if (!installed.value.some(row => row.model === model.model && row.provider === model.provider)) selectedInstalled.value = null;
+}
+
 async function pollWarmup() {
   try {
     warmup.value = await getJson<JsonRow>(props.endpoints.modelsHfWarmup);
@@ -525,9 +546,9 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="tm-stack tm-hf-browser">
-    <nav class="tset-subsection-nav tm-library-tabs" aria-label="Model library views"><button type="button" :aria-current="libraryTab === 'discover' ? 'page' : undefined" @click="libraryTab = 'discover'">Discover</button><button type="button" :aria-current="libraryTab === 'installed' ? 'page' : undefined" @click="libraryTab = 'installed'">Installed <span>{{ installed.length }}</span></button></nav>
-    <details class="tm-library-downloads" :open="Boolean(warmup.running || selectedCount || error)"><summary><span><strong>Download center</strong><small>{{ warmup.running ? 'Downloading models' : selectedCount ? `${selectedCount} waiting` : 'Ready for downloads' }}</small></span><span>View queue & progress</span></summary>
-    <article class="tm-form-card tm-hf-download-center" :class="{ quiet: !selectedCount && !warmupItems.length }">
+    <template v-if="!detailOpen && !selectedInstalled">
+    <nav class="tset-subsection-nav tm-library-tabs" aria-label="Model library views"><button type="button" :aria-current="libraryTab === 'discover' ? 'page' : undefined" @click="libraryTab = 'discover'">Discover</button><button type="button" :aria-current="libraryTab === 'installed' ? 'page' : undefined" @click="libraryTab = 'installed'">Installed <span>{{ installed.length }}</span></button><button type="button" :aria-current="libraryTab === 'downloads' ? 'page' : undefined" @click="libraryTab = 'downloads'">Downloads <span v-if="warmup.running || selectedCount">{{ selectedCount + warmupItems.length - completedCount }}</span></button></nav>
+    <article v-show="libraryTab === 'downloads'" class="tm-form-card tm-hf-download-center" :class="{ quiet: !selectedCount && !warmupItems.length }">
       <header>
         <div><span class="tv-eyebrow">Download center</span><h3>{{ warmup.running ? `Downloading ${Math.min(completedCount + 1, warmupItems.length)} of ${warmupItems.length}` : batchStarting ? `Starting ${selectedCount} model file${selectedCount === 1 ? '' : 's'}…` : selectedCount ? `${selectedCount} model file${selectedCount === 1 ? '' : 's'} waiting` : warmupItems.length ? "Latest download batch" : "Ready for model downloads" }}</h3><p v-if="activeDownload">{{ activeDownload.model }} · {{ downloadMeta(activeDownload) }}<template v-if="selectedCount"> · {{ selectedCount }} queued next</template></p><p v-else-if="selectedCount">Starting automatically. Files download one at a time.</p><p v-else-if="warmupItems.length">{{ completedCount }} of {{ warmupItems.length }} completed.</p><p v-else>Choose a model below and Tater will start it automatically.</p></div>
         <div class="tm-hf-selection-actions"><span v-if="selectedCount" class="tm-hf-auto-pill">{{ batchStarting ? "Starting…" : "Auto-start on" }}</span><button v-if="selectedCount" class="tv-button" type="button" @click="clearDownloadQueue">Clear waiting</button><button v-if="error && selectedCount && !warmup.running" class="tv-button primary" type="button" :disabled="batchStarting" @click="downloadSelected">{{ batchStarting ? "Retrying…" : "Retry queue" }}</button><button v-if="warmup.running" class="tv-button danger" type="button" @click="cancelWarmup()">Cancel all</button></div>
@@ -535,14 +556,11 @@ onBeforeUnmount(() => {
       <section v-if="selectedCount" class="tm-hf-waiting"><header><div><strong>Up next</strong><span>Starts automatically when the current file finishes.</span></div><b>{{ selectedCount }} waiting</b></header><div class="tm-hf-queue-list"><div v-for="item in downloadList" :key="item.key" class="tm-hf-queue-item"><div><strong>{{ item.repoId }}</strong><span>{{ item.providerLabel }}<template v-if="item.filename"> · {{ item.filename }}</template><template v-if="item.sizeLabel"> · {{ item.sizeLabel }}</template></span></div><button type="button" aria-label="Remove from download queue" @click="removeChoice(item.key)">×</button></div></div></section>
       <section v-if="warmup.running || warmupItems.length" class="tm-hf-activity">
         <div v-if="warmup.running && activeDownload" class="tm-hf-current-progress"><div><span>Current file</span><strong>{{ downloadState(activeDownload) }}</strong><b>{{ Math.round(downloadProgress(activeDownload)) }}%</b></div><progress class="tm-batch-progress" :value="downloadProgress(activeDownload)" max="100" /></div>
-        <details class="tm-download-details" :open="Boolean(warmup.running)">
-          <summary><span>Download activity</span><small>{{ warmupItems.length }} item{{ warmupItems.length === 1 ? '' : 's' }} · {{ completedCount }} complete</small></summary>
-          <div class="tm-progress-list"><div v-for="item in warmupItems" :key="String(item.key || item.model)" class="tm-progress-row" :class="downloadTone(item)"><div class="tm-progress-copy"><div><strong>{{ item.model }}</strong><span class="tm-download-state">{{ downloadState(item) }}</span></div><span>{{ item.provider_label || item.provider }} · {{ downloadMeta(item) }}</span></div><progress :value="downloadProgress(item)" max="100" /><button v-if="item.cancelable" class="tv-button" type="button" @click="cancelWarmup(item)">Cancel</button></div></div>
-        </details>
+        <div class="tm-download-details">
+          <div class="tm-progress-list"><div v-for="item in warmupItems" :key="String(item.key || item.model)" class="tm-progress-row" :class="downloadTone(item)"><div class="tm-progress-copy"><div><strong>{{ item.model }}</strong><span class="tm-download-state">{{ downloadState(item) }}</span></div><span>{{ Array.isArray(item.roles) && item.roles.includes("Speculative draft") ? "Speculative draft" : item.provider_label || item.provider }} · {{ downloadMeta(item) }}</span></div><progress :value="downloadProgress(item)" max="100" /><button v-if="item.cancelable" class="tv-button" type="button" @click="cancelWarmup(item)">Cancel</button></div></div>
+        </div>
       </section>
     </article>
-
-    </details>
 
     <div v-if="integration.setup_needed" class="tv-notice">Public models can still be available, but gated or private models need the Hugging Face integration enabled with an access token.</div>
     <div v-if="error" class="tv-notice error" aria-live="polite">{{ error }}</div>
@@ -550,37 +568,55 @@ onBeforeUnmount(() => {
     <article v-show="libraryTab === 'discover'" class="tm-form-card tm-hf-guide">
       <header><div><span class="tv-eyebrow">Local model library</span><h3>Find GGUF models on Hugging Face</h3><p>{{ task === 'decision' ? "Only text-classification GGUFs whose Hub metadata confirms native llama.cpp System One support are shown. Multimodal, wrapper-based, and ordinary classifiers are excluded." : providers[0].help }}</p></div><ol class="tm-hf-steps" aria-label="Download steps"><li><span>1</span><strong>Find</strong></li><li><span>2</span><strong>Choose</strong></li><li><span>3</span><strong>Download</strong></li></ol></header>
       <div class="tm-hf-filters">
+        <form class="tm-hf-search" @submit.prevent="search()"><label class="tm-field"><span class="tm-field-label">Search Hugging Face</span><input v-model="query" type="search" placeholder="Model name or repository" /></label><button class="tv-button" type="submit" :disabled="loading">{{ loading ? "Searching…" : "Search" }}</button></form>
         <label class="tm-field"><span class="tm-field-label">Capability</span><select v-model="task" @change="search()"><option v-for="option in tasks" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
-        <form class="tm-hf-search" @submit.prevent="search()"><label class="tm-field"><span class="tm-field-label">Search Hugging Face</span><input v-model="query" type="search" placeholder="Model name or creator" /></label><button class="tv-button primary" type="submit" :disabled="loading">{{ loading ? "Searching…" : "Search" }}</button></form>
+        <label class="tm-field"><span class="tm-field-label">Collection</span><select v-model="view" @change="search()"><option v-for="option in views" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
       </div>
-      <div class="tm-hf-view-switch" role="group" aria-label="Model list"><button v-for="option in views" :key="option.value" type="button" :class="{ active: view === option.value }" :aria-pressed="view === option.value" @click="view = option.value; search()">{{ option.label }}</button></div>
     </article>
 
     <section v-show="libraryTab === 'discover'" class="tm-hf-results">
       <header class="tm-hf-results-head"><div><h3>{{ views.find((option) => option.value === view)?.label }} models</h3><p>{{ loading && !results.length ? "Finding compatible models…" : task === 'decision' ? `${results.length} verified native System One model${results.length === 1 ? '' : 's'} shown` : `${results.length} compatible ${taskLabel(task).toLowerCase()} model${results.length === 1 ? '' : 's'} shown` }}</p></div><span v-if="selectedCount" class="tm-hf-selected-pill">{{ selectedCount }} selected</span></header>
-      <div class="tm-model-grid" :aria-busy="loading">
-        <article v-for="model in results" :key="String(model.repo_id || model.id)" class="tm-model-card" :class="{ selected: modelIsSelected(model), pick: model.tater_pick, installed: installedCount(model) > 0, 'target-installed': directTargetInstalled(model) }">
-          <div class="tm-model-card-head"><div class="tm-model-badges"><span class="tm-model-kind">{{ model.tater_pick_label || model.pipeline_tag || taskLabel(task) }}</span><span v-if="installedLabel(model)" class="tm-model-installed-badge">✓ {{ installedLabel(model) }}</span></div><button class="tm-model-select" :class="{ selected: modelIsSelected(model), installed: directTargetInstalled(model) }" type="button" :aria-pressed="modelIsSelected(model)" :disabled="Boolean(addingRepo) || directTargetInstalled(model)" @click="toggleModel(model)"><span aria-hidden="true">{{ directTargetInstalled(model) || modelIsSelected(model) ? "✓" : "↓" }}</span>{{ addingRepo === modelRepo(model) ? "Checking…" : directTargetInstalled(model) ? "Installed" : modelIsSelected(model) ? "Queued" : "Download" }}</button></div>
+      <div class="tm-workspace-list tm-library-results" :aria-busy="loading">
+        <article v-for="model in results" :key="String(model.repo_id || model.id)" class="tm-model-card tm-workspace-row" :class="{ selected: modelIsSelected(model), pick: model.tater_pick, installed: installedCount(model) > 0, 'target-installed': directTargetInstalled(model) }">
+          <div class="tm-library-identity">
           <button class="tm-model-card-preview" type="button" @click="openModel(model)"><strong>{{ modelPresentation(modelName(model), modelRepo(model)).name }}</strong><small>{{ model.author || modelRepo(model).split('/')[0] }} · {{ providerLabel(modelProvider(model)) }}</small><span v-if="model.tater_pick_note" class="tm-model-pick-note">{{ model.tater_pick_note }}</span><div class="tm-model-meta"><span v-if="model.size_label || model.model_size">{{ model.size_label || model.model_size }}</span><span v-if="model.quant">{{ model.quant }}</span><span v-if="model.supports_decisions">Native System One<template v-if="model.decision_type"> · {{ model.decision_type }}</template></span><span v-if="model.supports_vision">Vision</span><span v-if="model.supports_audio">Audio</span><span v-if="model.supports_video">Video</span><span v-if="modelProvider(model) === 'llama_cpp'">{{ formatCount(model.downloads) }} downloads</span><span v-if="modelProvider(model) === 'llama_cpp' && model.likes">{{ formatCount(model.likes) }} likes</span></div></button>
-          <div class="tm-model-card-actions"><button class="tv-button" type="button" @click="openModel(model)">Details & files</button><a class="tv-button" :href="hubUrl(modelRepo(model))" target="_blank" rel="noopener noreferrer">Open Hub</a></div>
+            <div class="tm-model-badges"><span class="tm-model-kind">{{ model.tater_pick_label || model.pipeline_tag || taskLabel(task) }}</span><span v-if="installedLabel(model)" class="tm-model-installed-badge">✓ {{ installedLabel(model) }}</span></div>
+          </div>
+          <div class="tm-inline-actions tm-library-row-actions"><button class="tv-button" type="button" @click="openModel(model)">View files</button><button class="tm-model-select" :class="{ selected: modelIsSelected(model), installed: directTargetInstalled(model) }" type="button" :aria-pressed="modelIsSelected(model)" :disabled="Boolean(addingRepo) || directTargetInstalled(model)" @click="toggleModel(model)"><span aria-hidden="true">{{ directTargetInstalled(model) || modelIsSelected(model) ? "✓" : "↓" }}</span>{{ addingRepo === modelRepo(model) ? "Checking…" : directTargetInstalled(model) ? "Installed" : modelIsSelected(model) ? "Queued" : "Download" }}</button></div>
         </article>
         <div v-if="!loading && !results.length" class="tv-notice">{{ view === "picks" && task === "decision" ? "No Tater decision recommendations are published yet. Browse the other model lists or search for a compatible decision model." : "No compatible models matched this search. Try another capability, runtime, or search phrase." }}</div>
       </div>
       <button v-if="nextCursor" class="tv-button tm-load-more" type="button" :disabled="loading" @click="search(true)">{{ loading ? "Loading…" : "Load more models" }}</button>
     </section>
 
-    <article v-show="libraryTab === 'installed'" class="tm-form-card tm-library-installed"><header><div><h3>Installed local models</h3><p>Only these downloaded models appear in Tater's LLM, Decision Router, Vision, Audio, and Video selectors.</p></div><button class="tv-button" type="button" @click="refreshLocalModels">Refresh</button></header><div class="tm-installed-list"><div v-for="model in installed" :key="`${model.provider}:${model.model}`"><div><strong>{{ modelPresentation(String(model.label || model.model), String(model.model || '')).name }}</strong><details class="tm-model-identifier"><summary>Full model identifier</summary><code>{{ model.model }}</code></details><span>{{ model.provider_label || model.provider }}<template v-if="model.quant || modelPresentation(String(model.label || model.model), String(model.model || '')).quant"> · {{ model.quant || modelPresentation(String(model.label || model.model), String(model.model || '')).quant }}</template><template v-if="model.supports_decisions"> · Decision</template><template v-if="model.supports_vision"> · Vision</template><template v-if="model.supports_audio"> · Audio</template><template v-if="model.supports_video"> · Video</template></span></div><button class="tv-button danger" type="button" @click="deleteModel(model)">Delete</button></div><div v-if="!installed.length" class="tv-notice">No local models are installed yet.</div></div></article>
+    <article v-show="libraryTab === 'installed'" class="tm-form-card tm-library-installed"><header><div><h3>Installed local models</h3><p>Only these downloaded models appear in Tater's LLM, Decision Router, Vision, Audio, and Video selectors.</p></div><button class="tv-button" type="button" @click="refreshLocalModels">Refresh</button></header><div class="tm-installed-list"><div v-for="model in installed" :key="`${model.provider}:${model.model}`"><div><strong>{{ modelPresentation(String(model.label || model.model), String(model.model || '')).name }}</strong><details class="tm-model-identifier"><summary>Full model identifier</summary><code>{{ model.model }}</code></details><span>{{ model.provider_label || model.provider }}<template v-if="model.quant || modelPresentation(String(model.label || model.model), String(model.model || '')).quant"> · {{ model.quant || modelPresentation(String(model.label || model.model), String(model.model || '')).quant }}</template><template v-if="model.supports_decisions"> · Decision</template><template v-if="model.supports_vision"> · Vision</template><template v-if="model.supports_audio"> · Audio</template><template v-if="model.supports_video"> · Video</template></span></div><button class="tv-button" type="button" @click="selectedInstalled = model">Manage</button></div><div v-if="!installed.length" class="tv-notice">No local models are installed yet.</div></div></article>
 
-    <PopupTransition :open="detailOpen" backdrop-class="tv-modal-backdrop tset-modal" @close="closeDetail">
-      <section class="tv-modal tm-hf-detail-modal" role="dialog" aria-modal="true" aria-labelledby="tm-hf-detail-title">
-        <header class="tv-modal-header"><div><span class="tv-eyebrow">Model details</span><h2 id="tm-hf-detail-title">{{ detailLoading ? "Loading model…" : modelName(detailModel) }}</h2><p v-if="!detailLoading">{{ providerLabel(selectedProvider) }} · {{ taskLabel(selectedTask) }}</p></div><button class="tv-button" type="button" @click="closeDetail">Close</button></header>
+    </template>
+    <section v-else-if="selectedInstalled" class="tm-stack">
+      <button class="tv-button tm-detail-back" type="button" @click="selectedInstalled = null">← Back to Installed</button>
+      <div v-if="error" class="tv-notice error" role="alert">{{ error }}</div>
+      <article class="tm-form-card">
+        <header><div><h2>{{ modelPresentation(String(selectedInstalled.label || selectedInstalled.model), String(selectedInstalled.model || "")).name }}</h2><p>Installed file · {{ selectedInstalled.provider_label || selectedInstalled.provider }}</p></div></header>
+        <p class="tm-workspace-identifier">{{ selectedInstalled.model }}</p>
+        <div class="tm-inline-actions"><button class="tv-button danger" type="button" @click="deleteInstalled()">Delete file</button></div>
+      </article>
+    </section>
+    <section v-else class="tm-stack">
+      <button class="tv-button tm-detail-back" type="button" @click="closeDetail">← Back to Discover</button>
+      <article class="tm-form-card tm-hf-detail-page">
+        <header><div><h2>{{ modelPresentation(modelName(detailModel), modelRepo(detailModel)).name }}</h2><p>{{ modelRepo(detailModel) }} · {{ taskLabel(selectedTask) }}</p></div></header>
         <div v-if="detailLoading" class="tv-notice">Reading model details…</div>
         <template v-else-if="selected">
+          <div v-if="error" class="tv-notice error" role="alert">{{ error }}</div>
           <div class="tm-hf-detail-summary"><p>{{ detailModel.description || "Review the available files and add this model to your download list." }}</p><a class="tv-button" :href="hubUrl(modelRepo(detailModel))" target="_blank" rel="noopener noreferrer">Open on Hugging Face</a></div>
-          <section class="tm-hf-file-section"><div><h3>Choose one or more GGUF files</h3><p>Select every quantization you want, then add them to the download center together. Files already on this Tater are disabled.</p></div><div v-if="!ggufFiles.length" class="tv-notice error">No downloadable GGUF files were found in this repository.</div><div v-else class="tm-hf-file-list"><button v-for="file in ggufFiles" :key="String(file.name || file.path)" type="button" class="tm-hf-file-choice" :class="{ selected: selectedFiles.includes(String(file.name || file.path)), installed: fileInstalled(file) }" :aria-pressed="selectedFiles.includes(String(file.name || file.path))" :disabled="fileInstalled(file)" @click="toggleSelectedFile(String(file.name || file.path))"><span>{{ file.name || file.path }}</span><small>{{ file.quant || "GGUF" }}<template v-if="file.size_label"> · {{ file.size_label }}</template><template v-if="fileInstalled(file)"> · Already installed</template></small><i aria-hidden="true">{{ fileInstalled(file) ? "✓" : selectedFiles.includes(String(file.name || file.path)) ? "✓" : "" }}</i></button></div><div v-if="mmprojFiles.length" class="tm-status-card"><div><strong>Vision projector included</strong><span>{{ selected.preferred_mmproj || "Tater will match it automatically." }}</span></div></div></section>
+          <section class="tm-hf-file-section"><div><h3>Choose one or more GGUF files</h3><p>Select every quantization you want, then add them to the download center together. Files already on this Tater are disabled.</p></div><div v-if="!ggufFiles.length" class="tv-notice error">No downloadable GGUF files were found in this repository.</div><div v-else class="tm-hf-file-list"><button v-for="file in ggufFiles" :key="String(file.name || file.path)" type="button" class="tm-hf-file-choice" :class="{ selected: selectedFiles.includes(String(file.name || file.path)), installed: fileInstalled(file) }" :aria-pressed="selectedFiles.includes(String(file.name || file.path))" :disabled="fileInstalled(file)" @click="toggleSelectedFile(String(file.name || file.path))"><span>{{ file.name || file.path }}</span><small>{{ file.quant || "GGUF" }}<template v-if="file.size_label || Number(file.size)"> · {{ file.size_label || formatBytes(file.size) }}</template><template v-if="fileInstalled(file)"> · Already installed</template></small><i aria-hidden="true">{{ fileInstalled(file) ? "✓" : selectedFiles.includes(String(file.name || file.path)) ? "✓" : "" }}</i></button></div><div v-if="mmprojFiles.length" class="tm-status-card"><div><strong>Vision projector included</strong><span>{{ selected.preferred_mmproj || "Tater will match it automatically." }}</span></div></div></section>
+          <section v-if="draftCompanions.length && selectedTask !== 'decision'" class="tm-workspace-companions">
+            <label class="tv-toggle"><input v-model="includeSpeculativeDrafts" type="checkbox" /><span><strong>Include compatible speculative drafts</strong><small>{{ !pendingDrafts.length ? "Installed files are reused." : pendingDrafts.every(row => Number(row.size) > 0) ? formatBytes(draftBytes) + " of additional downloads" : `${pendingDrafts.length} additional draft file${pendingDrafts.length === 1 ? "" : "s"}` }}</small></span></label>
+            <ul><li v-for="draft in draftCompanions" :key="String(draft.model)"><strong>{{ draft.method_label }}</strong> · {{ draft.filename }}<template v-if="isTargetInstalled(selectedProvider, String(draft.repo_id), String(draft.filename))"> · Installed</template></li></ul>
+          </section>
           <footer class="tm-hf-detail-footer"><div><strong>{{ detailRepositoryInstalled ? "This model is already installed" : `${selectedFiles.length} file${selectedFiles.length === 1 ? '' : 's'} selected` }}</strong><span>{{ selectedFiles.length ? "Selected files will download one at a time." : "Choose one or more available GGUF files above." }}</span></div><button class="tv-button primary" type="button" :disabled="detailRepositoryInstalled || !selectedFiles.length" @click="queueFromDetail">{{ detailRepositoryInstalled ? "Installed" : detailQueued ? "Update queue" : selectedFiles.length > 1 ? `Download ${selectedFiles.length} files` : "Download model" }}</button></footer>
         </template>
-      </section>
-    </PopupTransition>
+      </article>
+    </section>
   </section>
 </template>

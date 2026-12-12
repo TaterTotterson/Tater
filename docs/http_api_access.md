@@ -24,7 +24,7 @@ Some HTTP and WebSocket interfaces are required by external clients:
 | Native mascot status | Launcher token; this exemption covers only the status route |
 | Runtime/shared audio and media downloads | Scoped identifiers or short-lived session tokens |
 | Siri/HomeKit and Xbox Portal APIs | Existing Portal API authentication settings and `X-Tater-Token` |
-| Ecowitt weather upload | Environment Core's configured `ECOWITT_PASSKEY`, when set |
+| Ecowitt weather upload | Ecowitt integration's station PASSKEY, when set |
 | Music Core artwork | Administrator login or an authorized paired Little Spud Music credential |
 
 Core and Portal gateways no longer grant anonymous access to arbitrary
@@ -36,6 +36,10 @@ Portal handler. Store errors and enabled authentication without a key deny
 access.
 
 ## Compatibility exceptions
+
+Set the Ecowitt station’s Custom Server path to `/api/integrations/ecowitt/webhook`.
+Tater enables the integration on startup when it detects existing Ecowitt
+settings or readings and no integration preference has been saved.
 
 Existing Siri and Xbox installations may have Portal API authentication off.
 To avoid breaking them, tokenless access is preserved for these routes only:
@@ -50,15 +54,11 @@ Xbox background video is a fixed public release asset and remains accessible
 without a token even when Portal authentication is enabled, because the video
 client does not send credentials.
 
-Ecowitt's exact `/api/cores/environment_core/webhook/ecowitt` GET/POST upload
-route retains its existing optional passkey behavior so weather stations keep
-working. The handler still validates the passkey when configured. No other
-Core webhook inherits this exemption.
+The Ecowitt integration validates the station PASSKEY when configured. Its
+GET and POST upload route is accessible without a WebUI session.
 
 **An installation using tokenless Siri/Xbox controls or keyless Ecowitt uploads
 still has those intentional anonymous interfaces.** These integrations are not
 made private by setting a WebUI password. To authenticate them, enable Portal
 API authentication and configure the key on both Tater and its client, or set
-the Ecowitt passkey on both Tater
-and the weather station. This update does not change existing integration
-credentials or disable those clients.
+the Ecowitt passkey on both Tater and the weather station.

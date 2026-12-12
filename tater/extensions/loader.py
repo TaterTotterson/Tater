@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Dict, Optional
 
-from verba_base import ToolVerba
+from tater.extensions.base import ToolVerba
 
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_\-]+$")
 
@@ -110,6 +110,7 @@ def load_verbas_from_directory(
                 print(f"WARNING: Duplicate verba id '{vid}' from file {path.name}; skipping.")
                 continue
 
+            verba._tater_source_path = path
             registry[vid] = verba
 
     return registry

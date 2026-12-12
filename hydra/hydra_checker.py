@@ -1,7 +1,7 @@
 import json
 from typing import Any, Callable, Dict, Optional
 
-from helpers import llm_structured_chat
+from tater.llm.runtime import llm_structured_chat
 
 
 def normalize_minos_decision(label: str) -> str:

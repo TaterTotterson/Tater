@@ -4,7 +4,7 @@ import SettingsIcon from "./SettingsIcon.vue";
 import { settingsWorkspaceKey } from "../focusedWorkspace";
 
 const props = defineProps<{ open: boolean; title: string; eyebrow?: string; description?: string; backLabel: string }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: [navigation?: boolean] }>();
 const host = inject(settingsWorkspaceKey, null);
 const id = useId();
 const heading = ref<HTMLElement | null>(null);
@@ -25,7 +25,7 @@ watch(() => props.open, async (open) => {
         scrollPositions.push({ element, top: element.scrollTop, left: element.scrollLeft });
       }
     }
-    if (host) { host.active.value = id; host.close.value = () => emit("close"); }
+    if (host) { host.active.value = id; host.close.value = (navigation) => emit("close", navigation); }
     await nextTick();
     if (!props.open) return;
     surface.value?.scrollIntoView({ block: "start", behavior: "instant" });
@@ -47,7 +47,10 @@ onBeforeUnmount(release);
     <section v-if="open" ref="surface" class="tset-focused-workspace" :aria-labelledby="`${id}-title`" @keydown.esc.stop.prevent="emit('close')">
       <button class="tset-workspace-back" type="button" @click="emit('close')"><SettingsIcon name="back" />{{ backLabel }}</button>
       <header class="tset-workspace-heading">
-        <div><span v-if="eyebrow" class="tv-eyebrow">{{ eyebrow }}</span><h1 :id="`${id}-title`" ref="heading" tabindex="-1">{{ title }}</h1><p v-if="description">{{ description }}</p></div>
+        <div :class="{ 'tpa-identity': Boolean($slots.leading) }">
+          <slot name="leading" />
+          <div><span v-if="eyebrow" class="tv-eyebrow">{{ eyebrow }}</span><h1 :id="`${id}-title`" ref="heading" tabindex="-1">{{ title }}</h1><p v-if="description">{{ description }}</p></div>
+        </div>
         <slot name="status" />
       </header>
       <slot />

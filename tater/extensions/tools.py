@@ -1,6 +1,6 @@
 from tater._compat import expose_legacy as _expose_legacy
 _expose_legacy(__name__)
-from tater_paths import APP_ROOT
+from tater.runtime.paths import APP_ROOT
 
 import base64
 import codecs
@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from helpers import (
+from tater.llm.runtime import (
     HYDRA_LLM_PROVIDER_LLAMA_CPP_REMOTE,
     HYDRA_LLM_PROVIDER_OPENAI_COMPATIBLE,
     analyze_media_with_local_llm,
@@ -47,21 +47,21 @@ from helpers import (
     _is_local_hydra_llm_provider,
     _normalize_hydra_llm_provider,
 )
-from verba_loader import load_verbas_from_directory
-from verba_registry import reload_verbas
-from verba_result import action_failure, action_success
+from tater.extensions.loader import load_verbas_from_directory
+from tater.extensions.verbas import reload_verbas
+from tater.extensions.results import action_failure, action_success
 from notify import dispatch_notification_sync, notifier_destination_catalog
 from notify.queue import ALLOWED_PLATFORMS, normalize_platform as normalize_notify_platform
-from vision_settings import (
+from tater.llm.vision_settings import (
     DEFAULT_VISION_API_BASE,
     DEFAULT_VISION_MODEL,
     get_vision_settings,
 )
-from media_understanding_settings import get_media_understanding_settings
-from spud_link_models import allow_local_fallback as spud_link_allow_local_fallback
-from spud_link_models import request_media as spud_link_request_media
-from spud_link_models import should_use_hub as spud_link_should_use_hub
-from tater_paths import agent_lab_dir
+from tater.llm.media_settings import get_media_understanding_settings
+from tater.spudlink.models import allow_local_fallback as spud_link_allow_local_fallback
+from tater.spudlink.models import request_media as spud_link_request_media
+from tater.spudlink.models import should_use_hub as spud_link_should_use_hub
+from tater.runtime.paths import agent_lab_dir
 from tater.runtime.public_http import download_public_file, public_get
 
 

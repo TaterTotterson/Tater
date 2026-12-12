@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import media_playback
+from tater.audio import playback as media_playback
 
 
 class _Response:
@@ -151,7 +151,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
         post.assert_not_called()
 
     def test_external_airplay_native_route_uses_sendspin_instead_of_media_session_http(self) -> None:
-        import external_audio
+        from tater.audio import external as external_audio
 
         sendspin_result = {
             "ok": True,
@@ -834,7 +834,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
         self.assertEqual(voice.call_args.kwargs["airplay_players"], ["804af2c57d78"])
 
     def test_automatic_sonos_route_uses_airplay_when_a_satellite_is_selected(self) -> None:
-        import announcement_targets
+        from tater.audio import announcements as announcement_targets
 
         order = []
 
@@ -887,7 +887,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
         sonos.assert_not_called()
 
     def test_automatic_sonos_route_stays_native_for_sonos_only_playback(self) -> None:
-        import announcement_targets
+        from tater.audio import announcements as announcement_targets
 
         with (
             mock.patch.object(
@@ -919,7 +919,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
         self.assertEqual(sonos.call_args.kwargs["speakers"], ["RINCON_KITCHEN"])
 
     def test_external_audio_sonos_only_route_is_forced_through_airplay(self) -> None:
-        import announcement_targets
+        from tater.audio import announcements as announcement_targets
 
         order = []
 
@@ -963,7 +963,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
         sonos.assert_not_called()
 
     def test_external_audio_skips_sonos_when_its_airplay_endpoint_is_missing(self) -> None:
-        import announcement_targets
+        from tater.audio import announcements as announcement_targets
 
         with (
             mock.patch.object(
@@ -985,7 +985,7 @@ class MediaPlaybackSessionTests(unittest.TestCase):
         sonos.assert_not_called()
 
     def test_mixed_sendspin_bridge_reports_group_start_failure_atomically(self) -> None:
-        import airplay_bridge
+        from tater.audio import airplay as airplay_bridge
 
         with (
             mock.patch.object(airplay_bridge, "stop_airplay_targets") as stop,

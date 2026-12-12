@@ -46,7 +46,7 @@ def _integer(value: Any, default: int, minimum: int, maximum: int) -> int:
 
 
 def _model_file(asset: Dict[str, str]) -> Path:
-    from tater_paths import runtime_dir
+    from tater.runtime.paths import runtime_dir
 
     root = Path(os.environ.get("TATER_FACE_MODEL_DIR") or runtime_dir() / "models" / "face-id")
     root.mkdir(parents=True, exist_ok=True)

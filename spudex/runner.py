@@ -17,10 +17,11 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List
 
-from kernel_tools import AGENT_LAB_DIR
+from tater.extensions.tools import AGENT_LAB_DIR
 
 from .policy import display_agent_path, explain_policy_block, normalize_argv, resolve_spudex_cwd, resolve_spudex_directory, resolve_spudex_file_path, validate_spudex_command
 from .settings import get_spudex_settings
+from . import ssh_credentials
 
 
 SPUDEX_DIR = AGENT_LAB_DIR / "spudex"
@@ -30,6 +31,9 @@ _ACTIVE_PROCESSES: dict[str, Any] = {}
 _ACTIVE_TASKS: dict[str, asyncio.Task[Any]] = {}
 _SESSION_LOCK = asyncio.Lock()
 _META_LOCK = threading.RLock()
+_SSH_PASSWORDS: dict[str, set[str]] = {}
+_SSH_LOGINS: dict[str, dict[ssh_credentials.SSHAddress, str]] = {}
+_VERIFIED_SSH_LOGINS: dict[str, dict[ssh_credentials.SSHAddress, str]] = {}
 _DEFAULT_SUBPROCESS_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 _TERMINAL_BUILTINS = {"dir", "ls", "pwd"}
 
@@ -210,7 +214,7 @@ async def _stream_reader_for_fd(fd: int) -> tuple[asyncio.StreamReader, asyncio.
     pipe = os.fdopen(fd, "rb", buffering=0)
     try:
         transport, _ = await loop.connect_read_pipe(lambda: protocol, pipe)
-    except Exception:
+    except BaseException:
         pipe.close()
         raise
     return reader, transport
@@ -273,7 +277,7 @@ async def _spawn_macos_process(
         stdout_connected = True
         stderr, stderr_transport = await _stream_reader_for_fd(stderr_read)
         transports.append(stderr_transport)
-    except Exception:
+    except BaseException:
         try:
             os.killpg(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
@@ -317,9 +321,21 @@ async def _spawn_command_process(
 
 async def _terminate_process(process: Any, *, force: bool = False) -> None:
     if process.returncode is not None:
+        # A command can exit while its descendants keep stdout/stderr open.
+        # The still-owned process group must not survive Stop in that case.
+        if os.name != "nt" and any(owned is process for owned in _ACTIVE_PROCESSES.values()):
+            try:
+                if hasattr(process, "master"):
+                    process.kill()
+                else:
+                    os.killpg(int(process.pid), signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
         return
     try:
-        if os.name != "nt" and getattr(process, "pid", None):
+        if hasattr(process, "master"):
+            process.kill() if force else process.terminate()
+        elif os.name != "nt" and getattr(process, "pid", None):
             os.killpg(int(process.pid), signal.SIGKILL if force else signal.SIGTERM)
         elif force:
             process.kill()
@@ -591,6 +607,39 @@ def get_spudex_session(session_id: str) -> Dict[str, Any]:
     return _load_meta(session_id)
 
 
+def check_stop_requested(session_id: str) -> None:
+    """Check the task and its parents before starting any more work."""
+    seen = set()
+    while session_id and session_id not in seen:
+        seen.add(session_id)
+        meta = _load_meta(session_id)
+        if meta.get("stop_requested"):
+            raise asyncio.CancelledError("Terminal task was stopped.")
+        session_id = str(meta.get("parent_session_id") or "")
+
+
+def child_sessions(session_id: str) -> list[Dict[str, Any]]:
+    return [row for row in list_spudex_sessions(limit=100000) if row.get("parent_session_id") == session_id]
+
+
+def mark_task_change(session_id: str) -> int:
+    with _META_LOCK:
+        check_stop_requested(session_id)
+        meta = _load_meta(session_id)
+        revision = int(meta.get("work_revision") or 0) + 1
+        update_spudex_session(session_id, work_revision=revision, needs_verification=True)
+        return revision
+
+
+@_metadata_update
+def require_target_verification(session_id: str, destination: str) -> None:
+    meta = _load_meta(session_id)
+    destinations = set(meta.get("verification_destinations") or [])
+    if destination not in destinations:
+        meta.update(verification_destinations=sorted(destinations | {destination}), needs_verification=True)
+        _save_meta(meta)
+
+
 def register_spudex_task(session_id: str, task: asyncio.Task[Any]) -> None:
     clean_id = str(session_id or "").strip()
     if not clean_id:
@@ -602,15 +651,88 @@ def register_spudex_task(session_id: str, task: asyncio.Task[Any]) -> None:
     task.add_done_callback(finished)
 
 
+def remember_ssh_passwords(
+    session_id: str, *, text: str = "", argv: list[str] | None = None, user_input: bool = False,
+) -> None:
+    passwords = ssh_credentials.explicit_passwords(text, user_input=user_input)
+    argument = ssh_credentials.password_argument(argv or [])
+    if argument:
+        passwords.add(argument[1])
+    if not passwords:
+        return
+    with _META_LOCK:
+        known = _SSH_PASSWORDS.setdefault(session_id, set())
+        newly_found = passwords - known
+        if not newly_found:
+            return
+        known.update(newly_found)
+        _, log_path = _paths(session_id)
+        if not log_path.exists():
+            return
+        # The original request may have supplied a password without labeling
+        # it. Once the command identifies it, scrub earlier lines too.
+        temporary = log_path.with_suffix(f".{uuid.uuid4().hex}.redact")
+        try:
+            with log_path.open(encoding="utf-8") as source, temporary.open("w", encoding="utf-8") as target:
+                for line in source:
+                    try:
+                        saved = json.loads(line)
+                        target.write(json.dumps(ssh_credentials.redact(saved, known), ensure_ascii=False) + "\n")
+                    except ValueError:
+                        target.write(ssh_credentials.redact(line, known))
+            temporary.replace(log_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def remember_ssh_logins(session_id: str, user_message: str) -> None:
+    # Only original user input can grant a password to a destination.
+    logins = ssh_credentials.inline_logins(user_message)
+    if logins:
+        with _META_LOCK:
+            _SSH_LOGINS.setdefault(session_id, {}).update(logins)
+        remember_ssh_passwords(session_id, text=user_message, user_input=True)
+
+
+def protected_ssh_logins(session_id: str) -> dict[ssh_credentials.SSHAddress, str]:
+    with _META_LOCK:
+        parent = _load_meta(session_id).get("parent_session_id") or ""
+        return {
+            **_VERIFIED_SSH_LOGINS.get(parent, {}),
+            **_SSH_LOGINS.get(parent, {}),
+            **_VERIFIED_SSH_LOGINS.get(session_id, {}),
+            **_SSH_LOGINS.get(session_id, {}),
+        }
+
+
+def clear_verified_ssh_logins(session_id: str) -> None:
+    with _META_LOCK:
+        _VERIFIED_SSH_LOGINS.pop(session_id, None)
+
+
+def redact_for_session(session_id: str, value: Any) -> Any:
+    with _META_LOCK:
+        passwords = set(_SSH_PASSWORDS.get(session_id, ()))
+        if _SSH_PASSWORDS:
+            parent = _load_meta(session_id).get("parent_session_id")
+            if parent:
+                passwords.update(_SSH_PASSWORDS.get(parent, ()))
+    return ssh_credentials.redact(value, passwords)
+
+
 def _save_meta(meta: Dict[str, Any]) -> Dict[str, Any]:
     _ensure_dirs()
     session_id = str(meta.get("id") or uuid.uuid4().hex)
     meta["id"] = session_id
     meta_path, _ = _paths(session_id)
     pending = meta_path.with_suffix(f".{uuid.uuid4().hex}.tmp")
-    pending.write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
+    for field in ("goal", "last_user_message"):
+        remember_ssh_passwords(session_id, text=str(meta.get(field) or ""), user_input=True)
+    remember_ssh_passwords(session_id, text=str(meta.get("command") or ""), argv=meta.get("argv"))
+    safe_meta = redact_for_session(session_id, meta)
+    pending.write_text(json.dumps(safe_meta, indent=2, sort_keys=True), encoding="utf-8")
     pending.replace(meta_path)
-    return meta
+    return safe_meta
 
 
 def _clip_text(value: Any, limit: int = 24000) -> str:
@@ -697,7 +819,7 @@ def set_spudex_memory_summary(session_id: str, summary: Any) -> str:
 
 
 @_metadata_update
-def set_spudex_verification(session_id: str, *, command: Any = None, status: str = "", summary: Any = "", returncode: Any = None) -> Dict[str, Any]:
+def set_spudex_verification(session_id: str, *, command: Any = None, status: str = "", summary: Any = "", returncode: Any = None, destination: str = "") -> Dict[str, Any]:
     meta = _load_meta(session_id)
     verification = {
         "command": " ".join(str(item) for item in command) if isinstance(command, list) else str(command or ""),
@@ -705,8 +827,17 @@ def set_spudex_verification(session_id: str, *, command: Any = None, status: str
         "summary": _clip_text(summary, 4000),
         "returncode": returncode,
         "ts": _now(),
+        "revision": int(meta.get("work_revision") or 0),
     }
+    if destination:
+        verification["destination"] = destination
     meta["verification"] = verification
+    if verification["status"] == "passed":
+        destinations = set(meta.get("verification_destinations") or [])
+        destinations.discard(destination)
+        if meta.get("verification_destinations"):
+            meta["verification_destinations"] = sorted(destinations)
+        meta["needs_verification"] = bool(destinations)
     meta["updated_ts"] = _now()
     _save_meta(meta)
     return verification
@@ -754,6 +885,7 @@ def _record_file_change(
     applied: bool,
     pending_id: str = "",
     append: bool = False,
+    expected_sha256: str | None = None,
 ) -> Dict[str, Any]:
     display_path = display_agent_path(path)
     change = {
@@ -768,6 +900,7 @@ def _record_file_change(
         "diff": _file_diff(before, after, f"{display_path} (before)", f"{display_path} (after)"),
         "content": after if not applied else "",
         "ts": _now(),
+        "expected_sha256": expected_sha256,
     }
     _append_meta_list(session_id, "file_changes", change, limit=80)
     return change
@@ -833,12 +966,13 @@ def append_session_log(session_id: str, *, stream: str, text: str, level: str = 
         _ensure_dirs()
         meta = _load_meta(session_id)
         seq = int(meta.get("log_seq") or 0) + 1
+        remember_ssh_passwords(session_id, text=str(text or ""), user_input=stream == "user")
         entry = {
             "seq": seq,
             "ts": _now(),
             "stream": str(stream or "log"),
             "level": str(level or "info"),
-            "text": str(text or ""),
+            "text": redact_for_session(session_id, str(text or "")),
         }
         _, log_path = _paths(session_id)
         with log_path.open("a", encoding="utf-8") as handle:
@@ -847,6 +981,25 @@ def append_session_log(session_id: str, *, stream: str, text: str, level: str = 
         meta["updated_ts"] = entry["ts"]
         _save_meta(meta)
         return entry
+
+
+def trim_session_log(session_id: str, limit: int) -> None:
+    """Retain recent output with its original sequence numbers."""
+    _, path = _paths(session_id)
+    with _META_LOCK:
+        if not path.exists() or path.stat().st_size < limit * 2:
+            return
+        retained = deque()
+        total = 0
+        with path.open("rb") as handle:
+            for line in handle:
+                retained.append(line)
+                total += len(line)
+                while total > limit and len(retained) > 1:
+                    total -= len(retained.popleft())
+        temporary = path.with_suffix(".trim")
+        temporary.write_bytes(b"".join(retained))
+        temporary.replace(path)
 
 
 def read_spudex_logs(session_id: str, *, after_seq: int = 0, limit: int = 200, tail: bool = False, before_seq: int = 0) -> Dict[str, Any]:
@@ -902,9 +1055,9 @@ def create_spudex_session(
         "started_ts": None,
         "finished_ts": None,
         "log_seq": 0,
+        "stop_requested": False,
     }
-    _save_meta(meta)
-    return meta
+    return _save_meta(meta)
 
 
 def update_spudex_session(session_id: str, **updates: Any) -> Dict[str, Any]:
@@ -936,7 +1089,7 @@ def list_spudex_sessions(*, limit: int = 80) -> list[Dict[str, Any]]:
 
 def list_spudex_processes(*, model_only: bool = False) -> list[Dict[str, Any]]:
     rows: list[Dict[str, Any]] = []
-    model_sources = {"spudex_chat", "hydra"}
+    model_sources = {"spudex_chat", "hydra", "spudex_job"}
     for session_id, process in list(_ACTIVE_PROCESSES.items()):
         meta = _load_meta(session_id)
         source = str(meta.get("source") or "").strip().lower()
@@ -980,6 +1133,7 @@ def list_spudex_processes(*, model_only: bool = False) -> list[Dict[str, Any]]:
 
 
 @_metadata_update
+@_metadata_update
 def write_spudex_file_in_session(
     session_id: str,
     *,
@@ -988,7 +1142,9 @@ def write_spudex_file_in_session(
     cwd: Path,
     append: bool = False,
     require_approval: bool = False,
+    expected_sha256: str | None = None,
 ) -> Dict[str, Any]:
+    check_stop_requested(session_id)
     try:
         resolved = resolve_spudex_file_path(path, cwd=cwd)
     except Exception as exc:
@@ -999,6 +1155,11 @@ def write_spudex_file_in_session(
     try:
         data = str(content if content is not None else "")
         before_exists, before = _read_text_if_exists(resolved)
+        if expected_sha256 is not None:
+            import hashlib
+            actual = hashlib.sha256(resolved.read_bytes()).hexdigest() if resolved.exists() else ""
+            if actual != expected_sha256:
+                return {"ok": False, "error": {"code": "file_changed", "message": "The file changed since it was read. Read it again before editing."}}
         after = before + data if append else data
         if require_approval:
             pending_id = uuid.uuid4().hex
@@ -1011,6 +1172,7 @@ def write_spudex_file_in_session(
                 applied=False,
                 pending_id=pending_id,
                 append=append,
+                expected_sha256=expected_sha256,
             )
             append_session_log(session_id, stream="file", text=f"pending approval {display_agent_path(resolved)}", level="warning")
             return {
@@ -1025,7 +1187,8 @@ def write_spudex_file_in_session(
             with resolved.open("a", encoding="utf-8") as handle:
                 handle.write(data)
         else:
-            resolved.write_text(data, encoding="utf-8")
+            from .files import atomic_write
+            atomic_write(resolved, data.encode("utf-8"), stat_module.S_IMODE(resolved.stat().st_mode) if resolved.exists() else None)
         _record_file_change(
             session_id,
             path=resolved,
@@ -1035,6 +1198,7 @@ def write_spudex_file_in_session(
             applied=True,
             append=append,
         )
+        mark_task_change(session_id)
         display_path = display_agent_path(resolved)
         verb = "appended" if append else "wrote"
         append_session_log(session_id, stream="file", text=f"{verb} {display_path} ({len(data.encode('utf-8'))} bytes)", level="info")
@@ -1070,6 +1234,11 @@ def approve_spudex_file_change(session_id: str, change_id: str) -> Dict[str, Any
         return {"ok": True, "change": target}
     try:
         path = resolve_spudex_file_path(target.get("path") or target.get("path_display"))
+        if target.get("expected_sha256") is not None:
+            import hashlib
+            digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else ""
+            if digest != target["expected_sha256"]:
+                return {"ok": False, "error": {"code": "file_changed", "message": "The file changed while approval was pending. Prepare a fresh edit."}}
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(str(target.get("content") or ""), encoding="utf-8")
     except Exception as exc:
@@ -1083,6 +1252,7 @@ def approve_spudex_file_change(session_id: str, change_id: str) -> Dict[str, Any
     meta["file_changes"] = rows
     meta["updated_ts"] = _now()
     _save_meta(meta)
+    mark_task_change(session_id)
     append_session_log(session_id, stream="file", text=f"approved {target.get('path_display') or display_agent_path(path)}", level="info")
     return {"ok": True, "change": target}
 
@@ -1118,7 +1288,36 @@ async def run_argv_in_session(
     command_text: str = "",
     capture_output: bool = False,
     background: bool = False,
+    ssh_user_request: str = "",
+    _job_child: bool = False,
 ) -> Dict[str, Any]:
+    check_stop_requested(session_id)
+    remember_ssh_passwords(session_id, text=command_text, argv=argv)
+    session = _load_meta(session_id)
+    owner = _load_meta(session["parent_session_id"]) if session.get("parent_session_id") else session
+    model_command = owner.get("source") in {"hydra", "spudex_chat"}
+    ssh_user_request = ssh_user_request if model_command and not (background or _job_child) else ""
+    if model_command and ssh_credentials.ssh_pipes_sudo_password(argv):
+        message = (
+            "Terminal will not send an SSH password to sudo. Try the inspection without sudo, "
+            "use sudo -n where permitted, or report which paths could not be read."
+        )
+        append_session_log(session_id, stream="policy", text=message, level="warning")
+        update_spudex_session(session_id, status="blocked", returncode=None, finished_ts=_now())
+        return {"ok": False, "status": "blocked", "stderr": message,
+                "error": {"code": "ssh_sudo_password_blocked", "message": message}}
+    if background and not _job_child:
+        parent = get_spudex_session(session_id)
+        child = create_spudex_session(label=str(command_text or shlex.join(argv))[:100], cwd=str(cwd), source="spudex_job", platform=parent.get("platform") or "webui")
+        update_spudex_session(child["id"], parent_session_id=session_id, job_kind="command", project=parent.get("project"),
+                              destination=ssh_credentials.ssh_command_destination(argv, command_text))
+        append_session_log(session_id, stream="system", text=f"Started background job {child['id']}.")
+        result = await run_argv_in_session(child["id"], argv=argv, cwd=cwd, settings=settings, command_text=command_text, capture_output=capture_output, background=True, _job_child=True)
+        if parent.get("source") == "ui":
+            update_spudex_session(session_id, status="succeeded" if result.get("ok") else "failed", finished_ts=_now())
+        return {**result, "job_id": child["id"], "parent_session_id": session_id}
+    if session_id in _ACTIVE_PROCESSES:
+        return {"ok": False, "error": {"code": "process_running", "message": "This session already has a running process. Poll or stop it before starting another."}}
     full_access = _full_access_enabled(settings)
     if not full_access and bool(settings.get("policy_enabled", True)):
         validation = validate_spudex_command(argv, cwd, settings)
@@ -1188,7 +1387,7 @@ async def run_argv_in_session(
     )
     _save_meta(meta)
     append_session_log(session_id, stream="command", text=f"$ {displayed_command}", level="info")
-    _detect_previews(session_id, displayed_command)
+    _detect_previews(session_id, redact_for_session(session_id, displayed_command))
 
     captured_output: dict[str, bytearray] = {
         "stdout": bytearray(),
@@ -1197,7 +1396,35 @@ async def run_argv_in_session(
     output_bytes_seen = 0
     output_truncated = False
     truncation_logged = False
-    if full_access and str(command_text or "").strip():
+    try:
+        protected_ssh = (
+            ssh_credentials.protected_ssh_invocation(
+                argv, command_text, protected_ssh_logins(session_id), user_request=ssh_user_request,
+            )
+            if full_access and os.name == "posix" else None
+        )
+        password_ssh = ssh_credentials.password_ssh_invocation(argv, command_text) if full_access and not protected_ssh else None
+    except ValueError as exc:
+        message = str(exc)
+        update_spudex_session(session_id, status="failed", finished_ts=_now(), returncode=None)
+        append_session_log(session_id, stream="stderr", text=message, level="error")
+        return {"ok": False, "status": "failed", "stderr": message,
+                "error": {"code": "ssh_argv_required", "message": message}}
+    env = _subprocess_env(full_access=full_access)
+    if protected_ssh:
+        exec_argv, _, password = protected_ssh
+        env.update({
+            "SSH_ASKPASS": str(Path(__file__).with_name("ssh_askpass.sh")),
+            "SSH_ASKPASS_REQUIRE": "force",
+            "TATER_TERMINAL_SSH_PASSWORD": password,
+        })
+        isolation_backend = "full_access_direct"
+    elif password_ssh:
+        exec_argv, env["SSHPASS"] = password_ssh
+        if model_command:
+            exec_argv[3:3] = ["-o", "StrictHostKeyChecking=yes"]
+        isolation_backend = "full_access_direct"
+    elif full_access and str(command_text or "").strip():
         exec_argv = _host_shell_argv(command_text)
         isolation_backend = "full_access_shell"
     else:
@@ -1220,14 +1447,22 @@ async def run_argv_in_session(
     process_launcher = ""
     try:
         async with _SESSION_LOCK:
+            check_stop_requested(session_id)
+            if session_id in _ACTIVE_PROCESSES:
+                raise RuntimeError("This session already has a running process.")
             if session_id not in _ACTIVE_PROCESSES and len(_ACTIVE_PROCESSES) >= max_processes:
                 raise RuntimeError(f"Terminal process limit reached ({max_processes}).")
             process, process_launcher = await _spawn_command_process(
                 exec_argv,
                 cwd=cwd,
-                env=_subprocess_env(full_access=full_access),
+                env=env,
             )
             _ACTIVE_PROCESSES[session_id] = process
+            check_stop_requested(session_id)
+    except asyncio.CancelledError:
+        if session_id in _ACTIVE_PROCESSES:
+            await _terminate_process(_ACTIVE_PROCESSES.pop(session_id))
+        raise
     except Exception as exc:
         error = (
             {
@@ -1253,7 +1488,7 @@ async def run_argv_in_session(
         }
         if capture_output:
             result.update({"stdout": "", "stderr": message, "output_truncated": False})
-        return result
+        return redact_for_session(session_id, result)
     meta = _load_meta(session_id)
     meta.update(
         {
@@ -1266,12 +1501,13 @@ async def run_argv_in_session(
 
     async def _pump(stream: Any, name: str) -> None:
         nonlocal output_bytes_seen, output_truncated, truncation_logged
+        chunks = 0
         while True:
             chunk = await stream.read(4096)
             if not chunk:
                 break
             remaining = max(0, max_output_bytes - output_bytes_seen)
-            accepted = bytes(chunk[:remaining]) if remaining else b""
+            accepted = bytes(chunk) if background else bytes(chunk[:remaining]) if remaining else b""
             output_bytes_seen += len(accepted)
             if len(accepted) < len(chunk):
                 output_truncated = True
@@ -1286,11 +1522,14 @@ async def run_argv_in_session(
                     )
                 continue
             text = accepted.decode("utf-8", errors="replace").rstrip("\n")
-            if capture_output:
+            if capture_output and not background:
                 captured_output[name].extend(accepted)
             if text:
                 append_session_log(session_id, stream=name, text=text, level="info" if name == "stdout" else "error")
-                _detect_previews(session_id, text)
+                _detect_previews(session_id, redact_for_session(session_id, text))
+            chunks += 1
+            if background and chunks % 32 == 0:
+                trim_session_log(session_id, max_output_bytes)
             if output_truncated and not truncation_logged:
                 truncation_logged = True
                 append_session_log(
@@ -1313,6 +1552,7 @@ async def run_argv_in_session(
                 returncode = int(process.returncode or 0)
                 status = "succeeded" if returncode == 0 else "failed"
             except asyncio.CancelledError:
+                await _terminate_process(process)
                 returncode = int(
                     process.returncode
                     if process.returncode is not None
@@ -1325,15 +1565,16 @@ async def run_argv_in_session(
                 status = "failed"
                 append_session_log(session_id, stream="system", text=f"Background process failed: {exc}", level="error")
             finally:
-                _ACTIVE_PROCESSES.pop(session_id, None)
+                trim_session_log(session_id, max_output_bytes)
+                if _ACTIVE_PROCESSES.get(session_id) is process:
+                    _ACTIVE_PROCESSES.pop(session_id, None)
                 meta = _load_meta(session_id)
                 meta.update({"status": status, "returncode": returncode, "finished_ts": _now(), "updated_ts": _now()})
                 _save_meta(meta)
                 append_session_log(session_id, stream="system", text=f"Background process finished with status {status} ({returncode}).", level="info")
 
         task = asyncio.create_task(_watch_background())
-        _ACTIVE_TASKS[session_id] = task
-        task.add_done_callback(lambda _task: _ACTIVE_TASKS.pop(session_id, None))
+        register_spudex_task(session_id, task)
         append_session_log(session_id, stream="system", text="Background process started and will stay attached to this session.", level="info")
         return {
             "ok": True,
@@ -1345,15 +1586,13 @@ async def run_argv_in_session(
             "process_launcher": process_launcher,
         }
 
+    completion = asyncio.gather(
+        _pump(process.stdout, "stdout"),
+        _pump(process.stderr, "stderr"),
+        process.wait(),
+    )
     try:
-        await asyncio.wait_for(
-            asyncio.gather(
-                _pump(process.stdout, "stdout"),
-                _pump(process.stderr, "stderr"),
-                process.wait(),
-            ),
-            timeout=timeout_sec,
-        )
+        await asyncio.wait_for(completion, timeout=timeout_sec)
         returncode = int(process.returncode or 0)
         status = "succeeded" if returncode == 0 else "failed"
     except asyncio.TimeoutError:
@@ -1361,9 +1600,28 @@ async def run_argv_in_session(
         returncode = -9
         status = "timeout"
         append_session_log(session_id, stream="system", text=f"Command timed out after {timeout_sec}s.", level="error")
+    except asyncio.CancelledError:
+        await _terminate_process(process)
+        update_spudex_session(session_id, status="stopped", returncode=process.returncode, finished_ts=_now())
+        raise
     finally:
+        # Retrieve cancelled pipe/wait futures as well as normal completion.
+        await asyncio.gather(completion, return_exceptions=True)
         _ACTIVE_PROCESSES.pop(session_id, None)
 
+    # In a remote shell pipeline, the downstream command can exit zero
+    # after sudo failed before starting the command that produces the data.
+    sudo_denied = ssh_credentials.ssh_invocation(argv) and re.search(
+        rb"(?im)^sudo: (?:a password is required|a terminal is required|no tty present|"
+        rb"\d+ incorrect password attempt|.*not in the sudoers file)",
+        captured_output["stderr"],
+    )
+    if status == "succeeded" and sudo_denied:
+        status = "failed"
+    if status == "succeeded" and protected_ssh and ssh_user_request:
+        _, address, password = protected_ssh
+        with _META_LOCK:
+            _VERIFIED_SSH_LOGINS.setdefault(session_id, {})[address] = password
     meta = _load_meta(session_id)
     meta.update(
         {
@@ -1376,7 +1634,7 @@ async def run_argv_in_session(
     _save_meta(meta)
     append_session_log(session_id, stream="system", text=f"Command finished with status {status} ({returncode}).", level="info")
     result = {
-        "ok": returncode == 0,
+        "ok": status == "succeeded",
         "session_id": session_id,
         "status": status,
         "returncode": returncode,
@@ -1391,7 +1649,23 @@ async def run_argv_in_session(
                 "output_truncated": bool(output_truncated),
             }
         )
-    return result
+    if sudo_denied:
+        result["error"] = {"code": "ssh_sudo_authentication_required",
+                           "message": "Remote sudo refused the command. Use readable paths or report the access limitation."}
+    ssh_denied = (
+        returncode == 255
+        and ssh_credentials.ssh_invocation(argv)
+        and re.search(rb"(?im)^[^\r\n]+: Permission denied \([a-z0-9_,\-]+\)\.?\r?$", captured_output["stderr"])
+    )
+    if ssh_denied or (password_ssh and returncode == 5):
+        if protected_ssh:
+            with _META_LOCK:
+                _VERIFIED_SSH_LOGINS.get(session_id, {}).pop(protected_ssh[1], None)
+        result["error"] = {
+            "code": "ssh_authentication_failed",
+            "message": "The SSH server rejected authentication for this connection.",
+        }
+    return redact_for_session(session_id, result)
 
 
 async def run_spudex_command_once(
@@ -1523,39 +1797,42 @@ async def start_spudex_command(
 
 
 async def stop_spudex_session(session_id: str) -> Dict[str, Any]:
-    clean_id = str(session_id or "")
-    process = _ACTIVE_PROCESSES.get(clean_id)
-    task = _ACTIVE_TASKS.get(clean_id)
-    if process is None:
-        meta = _load_meta(session_id)
-        if not meta:
-            return {"ok": False, "error": {"code": "session_not_found", "message": "Terminal session was not found."}}
-        if task is not None and not task.done():
+    """Stop the controller and every owned job, including during a command."""
+    meta = _load_meta(session_id)
+    if not meta:
+        return {"ok": False, "error": {"code": "session_not_found", "message": "Terminal session was not found."}}
+    ids = [session_id]
+    for current in ids:
+        for row in child_sessions(current):
+            if row["id"] not in ids:
+                ids.append(row["id"])
+    active = any(sid in _ACTIVE_PROCESSES or (sid in _ACTIVE_TASKS and not _ACTIVE_TASKS[sid].done()) for sid in ids)
+    # Set every flag before awaiting anything, so a controller waking up from a
+    # completed command cannot launch the next command or job.
+    for sid in ids:
+        update_spudex_session(sid, stop_requested=True, status="stopped", finished_ts=_now())
+    current_task = asyncio.current_task()
+    tasks = []
+    for sid in ids:
+        task = _ACTIVE_TASKS.get(sid)
+        if task is not None and task is not current_task and not task.done():
             task.cancel()
-            append_session_log(session_id, stream="system", text="Stop requested from UI.", level="warning")
-            finish_spudex_plan(session_id, success=False)
-            meta = _load_meta(session_id)
-            meta.update({"status": "stopped", "finished_ts": _now(), "updated_ts": _now(), "returncode": None})
-            _save_meta(meta)
-            _ACTIVE_TASKS.pop(clean_id, None)
-            return {"ok": True, "session": meta, "stopped": True}
-        if str(meta.get("status") or "").strip().lower() in {"queued", "running"}:
-            append_session_log(session_id, stream="system", text="No active Terminal process was found; marking stale session stopped.", level="warning")
-            finish_spudex_plan(session_id, success=False)
-            meta = _load_meta(session_id)
-            meta.update({"status": "stopped", "finished_ts": _now(), "updated_ts": _now(), "returncode": None})
-            _save_meta(meta)
-            return {"ok": True, "session": meta, "stopped": True, "stale": True}
-        return {"ok": True, "session": meta, "stopped": False}
-    await _terminate_process(process)
-    append_session_log(session_id, stream="system", text="Stop requested from UI.", level="warning")
-    meta = _load_meta(session_id)
-    finish_spudex_plan(session_id, success=False)
-    meta = _load_meta(session_id)
-    meta.update({"status": "stopped", "finished_ts": _now(), "updated_ts": _now(), "returncode": process.returncode})
-    _save_meta(meta)
-    _ACTIVE_PROCESSES.pop(session_id, None)
-    return {"ok": True, "session": meta, "stopped": True}
+            tasks.append(task)
+    for sid in reversed(ids):
+        process = _ACTIVE_PROCESSES.get(sid)
+        if process is not None:
+            await _terminate_process(process)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    for sid in ids:
+        process = _ACTIVE_PROCESSES.pop(sid, None)
+        task = _ACTIVE_TASKS.get(sid)
+        if task is not current_task and (task is None or task.done()):
+            _ACTIVE_TASKS.pop(sid, None)
+        finish_spudex_plan(sid, success=False)
+        update_spudex_session(sid, status="stopped", stop_requested=True, finished_ts=_now(), returncode=getattr(process, "returncode", _load_meta(sid).get("returncode")))
+    append_session_log(session_id, stream="system", text="Task and its jobs stopped.", level="warning")
+    return {"ok": True, "session": _load_meta(session_id), "stopped": active or meta.get("status") in {"queued", "running"}, "jobs_stopped": len(ids)-1}
 
 
 async def shutdown_spudex_runtime() -> Dict[str, Any]:
@@ -1609,6 +1886,10 @@ async def shutdown_spudex_runtime() -> Dict[str, Any]:
         )
 
     _ACTIVE_PROCESSES.clear()
+    with _META_LOCK:
+        _SSH_PASSWORDS.clear()
+        _SSH_LOGINS.clear()
+        _VERIFIED_SSH_LOGINS.clear()
     for session_id, task in list(_ACTIVE_TASKS.items()):
         if task.done() or session_id in affected_ids:
             _ACTIVE_TASKS.pop(session_id, None)
@@ -1631,6 +1912,7 @@ async def close_spudex_session(session_id: str) -> Dict[str, Any]:
     if not meta and not has_session_files and clean_id not in _ACTIVE_PROCESSES and task is None:
         return {"ok": False, "error": {"code": "session_not_found", "message": "Terminal session was not found."}}
 
+    update_spudex_session(clean_id, closing=True, stop_requested=True)
     status = str(meta.get("status") or "").strip().lower()
     if clean_id in _ACTIVE_PROCESSES or (task is not None and not task.done()) or status in {"queued", "running"}:
         await stop_spudex_session(clean_id)
@@ -1640,8 +1922,19 @@ async def close_spudex_session(session_id: str) -> Dict[str, Any]:
             except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
                 pass
 
+    for child in child_sessions(clean_id):
+        await close_spudex_session(child["id"])
+
     _ACTIVE_PROCESSES.pop(clean_id, None)
     _ACTIVE_TASKS.pop(clean_id, None)
+    with _META_LOCK:
+        _SSH_PASSWORDS.pop(clean_id, None)
+        _SSH_LOGINS.pop(clean_id, None)
+        _VERIFIED_SSH_LOGINS.pop(clean_id, None)
+    from .interactions import discard_private_input
+    discard_private_input(clean_id)
+    import shutil
+    shutil.rmtree(meta_path.with_suffix(".context"), ignore_errors=True)
     for path in (meta_path, log_path):
         try:
             path.unlink(missing_ok=True)

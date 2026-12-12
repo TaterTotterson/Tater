@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import importlib
-import sys
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
 
-if not hasattr(sys.modules.get("integration_registry"), "_update_cached_device_after_action"):
-    sys.modules.pop("integration_registry", None)
-integration_registry = importlib.import_module("integration_registry")
+from tater.extensions import integrations as integration_registry
 
 
 class IntegrationRegistryClimateActionTests(unittest.TestCase):

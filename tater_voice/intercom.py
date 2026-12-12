@@ -10,8 +10,8 @@ import wave
 from io import BytesIO
 from typing import Any, Dict, List, Optional
 
-from announcement_targets import VOICE_CORE_TARGET_PREFIX, normalize_announcement_targets
-from speech_tts import play_announcement_audio_targets
+from tater.audio.announcements import VOICE_CORE_TARGET_PREFIX, normalize_announcement_targets
+from tater.audio.speech import play_announcement_audio_targets
 from tateros import integration_store as integration_store_module
 
 from . import device_runtime

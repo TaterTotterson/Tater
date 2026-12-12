@@ -14,7 +14,7 @@ import wave
 from typing import Any, Dict, Optional
 from urllib.parse import urlencode, urlparse, urlunparse
 
-from tater_runtime_profile import remote_only_enabled
+from tater.runtime.profile import remote_only_enabled
 
 
 SPUD_LINK_SETTINGS_KEY = "tater:spudlink:settings:v1"
@@ -216,7 +216,7 @@ def build_remote_runtime_model_rows(
 def _redis_client(redis_conn: Any = None) -> Any:
     if redis_conn is not None:
         return redis_conn
-    from helpers import redis_client
+    from tater.llm.runtime import redis_client
 
     return redis_client
 

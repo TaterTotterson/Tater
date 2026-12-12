@@ -1,6 +1,6 @@
 from tater._compat import expose_legacy as _expose_legacy
 _expose_legacy(__name__)
-from tater_paths import APP_ROOT
+from tater.runtime.paths import APP_ROOT
 
 import asyncio
 from tater.web.request_lifecycle import run_until_disconnected
@@ -81,24 +81,25 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from redis.exceptions import RedisError
 
-import core_registry as core_registry_module
-import face_identity
-import face_id_runtime
-import integration_runtime as integration_runtime_module
-import people as people_module
-import verba_registry as verba_registry_module
-import portal_registry as portal_registry_module
-from tater_paths import agent_lab_path
-from tater_version import current_tater_version
-from system_tasks import core_task_run_manager, system_task_manager
+from tater.extensions import cores as core_registry_module
+from tater.extensions.environment import store_environment_snapshot
+from tater.identity import faces as face_identity
+from tater.identity import runtime as face_id_runtime
+from tater.extensions import integration_runtime as integration_runtime_module
+from tater.identity import people as people_module
+from tater.extensions import verbas as verba_registry_module
+from tater.extensions import portals as portal_registry_module
+from tater.runtime.paths import agent_lab_path
+from tater.runtime.version import current_tater_version
+from tater.runtime.tasks import core_task_run_manager, system_task_manager
 from tater_voice import firmware as esphome_firmware_module
 from tater_voice import home as esphome_home_module
 from tater_voice import native_satellite as native_satellite_module
 from tater_voice import developer_api as satellite_developer_api
-from tater.web.external_access import require_portal_access
+from tater.web.external_access import require_portal_access, scope_shared_portal_chat
 from tater.web import accounts as account_web
 from tater.identity.accounts import current_identity as _current_account
-from admin_gate import (
+from tater.identity.access import (
     DEFAULT_ADMIN_ONLY_PLUGINS,
     REDIS_KEY as ADMIN_GATE_KEY,
     admin_denial_message,
@@ -132,12 +133,12 @@ from hydra import (
     DEFAULT_HYDRA_DECISION_ROUTER_MODE,
     DEFAULT_MAX_LEDGER_ITEMS,
 )
-from emoji_responder import get_emoji_settings as get_core_emoji_settings, save_emoji_settings as save_core_emoji_settings
+from tater.conversation.emoji import get_emoji_settings as get_core_emoji_settings, save_emoji_settings as save_core_emoji_settings
 from notify import notifier_destination_catalog
 from notify.media import BLOB_PREFIX as NOTIFY_BLOB_PREFIX, load_queue_attachments
 from notify.queue import is_expired as is_notify_expired, queue_key as notify_queue_key
-from verba_result import action_failure
-from helpers import (
+from tater.extensions.results import action_failure
+from tater.llm.runtime import (
     DEFAULT_HYDRA_LLM_THINKING_ENABLED,
     DEFAULT_LLAMA_CPP_FLASH_ATTN,
     DEFAULT_LLAMA_CPP_CONTEXT_TOKENS,
@@ -216,15 +217,15 @@ from helpers import (
     cleanup_stale_llama_cpp_servers,
     unload_local_llm_models,
 )
-from runtime_executors import configure_runtime_executors, run_dashboard, shutdown_runtime_executors
-from verba_settings import (
+from tater.runtime.executors import configure_runtime_executors, run_dashboard, shutdown_runtime_executors
+from tater.extensions.settings import (
     get_verba_enabled,
     get_verba_settings,
     save_verba_settings as save_verba_settings_values,
     set_verba_enabled as set_verba_enabled_flag,
 )
-from verba_kernel import normalize_platform
-from speech_settings import (
+from tater.extensions.kernel import normalize_platform
+from tater.audio.settings import (
     ANNOUNCEMENT_TTS_DIRECT_BACKEND,
     get_announcement_tts_ui_payload,
     get_speech_settings as get_shared_speech_settings,
@@ -233,7 +234,7 @@ from speech_settings import (
     save_tts_clone_text,
     save_speech_settings as save_shared_speech_settings,
 )
-from managed_tts import (
+from tater.audio.managed import (
     DEFAULT_OMNIVOICE_TTS_MODEL as MANAGED_DEFAULT_OMNIVOICE_TTS_MODEL,
     DEFAULT_QWEN_TTS_MODEL as MANAGED_DEFAULT_QWEN_TTS_MODEL,
     clone_audio_info,
@@ -249,7 +250,7 @@ from managed_tts import (
     validate_clone_audio_path,
     warm_managed_tts_model,
 )
-from speech_tts import (
+from tater.audio.speech import (
     clear_tts_model_caches as clear_announcement_tts_model_caches,
     fetch_openai_compatible_tts_model_options,
     fetch_openai_compatible_tts_voice_options,
@@ -257,14 +258,14 @@ from speech_tts import (
     get_runtime_tts_wav,
     synthesize_preview_wav,
 )
-from spud_link_models import MODEL_KINDS as SPUD_LINK_MODEL_KINDS
-from spud_link_models import (
+from tater.spudlink.models import MODEL_KINDS as SPUD_LINK_MODEL_KINDS
+from tater.spudlink.models import (
     build_remote_runtime_model_rows,
     load_model_routing_settings,
     normalize_route,
     should_use_hub as spud_link_should_use_hub,
 )
-from integration_registry import (
+from tater.extensions.integrations import (
     assign_integration_device_room,
     bump_integration_device_registry_generation,
     clear_integration_device_name,
@@ -278,6 +279,7 @@ from integration_registry import (
     get_integration_devices,
     get_integration_devices_by_capability,
     get_integration_room_overrides,
+    remove_integration_room,
     rename_integration_device,
     rename_integration_room,
     refresh_integration_device_group_cache,
@@ -286,7 +288,7 @@ from integration_registry import (
     save_integration_settings as save_registered_integration_settings,
     set_integration_room_preferred_media_player,
 )
-from little_spud_home import (
+from tater.spudlink.home import (
     build_home_snapshot,
     home_action_payload,
     home_color_temperature_for_device,
@@ -296,7 +298,7 @@ from little_spud_home import (
 from tater.spudlink.home_brief import build_cached_home_brief
 from tater.spudlink import mobile_settings as phone_settings
 from tater.llm import model_inventory
-from integration_runtime import (
+from tater.extensions.integration_runtime import (
     bind_integration_runtime_loop,
     clear_integration_runtime_provider,
     ensure_integration_runtime_started,
@@ -307,8 +309,8 @@ from integration_runtime import (
     start_integration_runtime,
     stop_integration_runtime,
 )
-from vision_settings import get_vision_settings as get_shared_vision_settings, save_vision_settings as save_shared_vision_settings
-from media_understanding_settings import get_media_understanding_settings, save_media_understanding_settings
+from tater.llm.vision_settings import get_vision_settings as get_shared_vision_settings, save_vision_settings as save_shared_vision_settings
+from tater.llm.media_settings import get_media_understanding_settings, save_media_understanding_settings
 from tateros import core_store as core_store_module
 from tateros import verba_store as verba_store_module
 from tateros import portal_store as portal_store_module
@@ -480,6 +482,7 @@ INTEGRATION_DEVICE_REGISTRY_INTERVAL_SECONDS = 60 * 5
 INTEGRATION_DEVICE_REGISTRY_DEBOUNCE_SECONDS = 2.0
 INTEGRATION_ROOM_MEDIA_PLAYER_OPTIONS_KEY = "tater:integration_runtime:room-media-player-options:v1"
 INTEGRATION_ROOM_MEDIA_PLAYER_OPTIONS_SCHEMA_VERSION = 1
+_integration_room_action_lock = threading.Lock()
 DASHBOARD_AWARENESS_EVENTS_PER_SOURCE = 1000
 DASHBOARD_AWARENESS_EVENT_DETAIL_LIMIT = 320
 DASHBOARD_AWARENESS_EVENT_HIGHLIGHT_LIMIT = 18
@@ -1729,9 +1732,11 @@ def _run_hf_llm_warmup(
                         f"The selected model does not advertise support for {', '.join(labels)} input."
                     )
             else:
+                download_options = {"include_projector": False} if "speculative draft" in roles else {}
                 loaded = download_llama_cpp_llm_model(
                     model,
                     progress_callback=_hf_llm_warmup_progress_callback(provider, model),
+                    **download_options,
                 )
             row.update(_hf_llm_warmup_item_snapshot(provider, model))
             row["status"] = "loaded" if load_models else "downloaded"
@@ -3042,6 +3047,8 @@ def _hf_browser_preferred_gguf(files: List[Dict[str, Any]]) -> str:
     ggufs = [row for row in files if bool(row.get("is_gguf")) and "mmproj" not in str(row.get("path") or "").lower()]
     if not ggufs:
         return ""
+    main_files = [row for row in ggufs if not _local_llm_speculative_profile({"filename": row.get("path")})["is_speculative_draft"]]
+    ggufs = main_files or ggufs
     preferred = ("UD-Q4_K_M", "Q4_K_M", "UD-Q5_K_M", "Q5_K_M", "UD-Q4_K_S", "Q4_K_S", "Q5_0", "Q4_0", "Q8_0")
 
     def _score(row: Dict[str, Any]) -> Tuple[int, int, str]:
@@ -3053,6 +3060,64 @@ def _hf_browser_preferred_gguf(files: List[Dict[str, Any]]) -> str:
         return (999, len(path), path)
 
     return str(sorted(ggufs, key=_score)[0].get("path") or "")
+
+
+def _hf_browser_draft_candidates(api: Any, repo: str, info: Any, files: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    sources = {repo: files}
+    # GGUF editions often link to the original weights. Follow that declared
+    # relationship for draft discovery, then still require an exact GGUF family match.
+    linked = [repo]
+    for tag in _hf_browser_object_value(info, "tags", []) or []:
+        if str(tag).startswith("base_model:quantized:"):
+            parent = str(tag).removeprefix("base_model:quantized:")
+            if re.fullmatch(r"[\w.-]+/[\w.-]+", parent) and parent not in linked:
+                linked.append(parent)
+                break
+    for base_repo in linked:
+        try:
+            for item in api.list_models(
+                filter=["gguf", f"base_model:{base_repo}"],
+                gated=False,
+                limit=24,
+                expand=["siblings", "private"],
+            ):
+                related = str(_hf_browser_object_value(item, "id", "") or "")
+                if (
+                    related not in sources
+                    and re.fullmatch(r"[\w.-]+/[\w.-]+", related)
+                    and not _hf_browser_object_value(item, "private", False)
+                ):
+                    sources[related] = _hf_browser_file_rows(item, [])
+        except Exception as exc:
+            logger.debug("[huggingface-browser] related draft lookup failed for %s: %s", base_repo, exc)
+    candidates = []
+    for source, rows in sources.items():
+        for row in rows:
+            filename = str(row.get("path") or "")
+            if not row.get("is_gguf") or row.get("is_mmproj") or re.search(r"-\d{5}-of-\d{5}\.gguf$", filename, re.I):
+                continue
+            profile = _local_llm_speculative_profile({"filename": filename})
+            if profile["speculative_method"] in model_inventory.DRAFT_METHODS:
+                candidates.append({
+                    "filename": filename, "repo_id": source, "model": f"{source}::{filename}",
+                    "size": row.get("size", 0), "is_gguf": True, "path": filename, **profile,
+                })
+    return candidates
+
+
+def _hf_browser_matching_drafts(repo: str, filename: str, candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    base = {"model": f"{repo}::{filename}", "filename": filename, **_local_llm_speculative_profile({"filename": filename})}
+    matches = model_inventory.matching_drafts(base, candidates)
+    selected = []
+    for method, (label, _) in model_inventory.DRAFT_METHODS.items():
+        options = [row for row in matches if row["speculative_method"] == method]
+        # A companion published alongside this model takes precedence over derivatives.
+        options = [row for row in options if row["repo_id"] == repo] or options
+        preferred = _hf_browser_preferred_gguf(options)
+        if preferred:
+            choice = next(row for row in options if row["filename"] == preferred)
+            selected.append({**choice, "method_label": label})
+    return selected
 
 
 def _hf_browser_preferred_mmproj(files: List[Dict[str, Any]], preferred_gguf: str = "") -> str:
@@ -5585,13 +5650,15 @@ def _attachment_response_details(mimetype: str) -> Tuple[str, Dict[str, str]]:
     return media_type, headers
 
 
-def _store_file_blob_in_redis(file_id: str, data: bytes) -> None:
+def _store_file_blob_in_redis(file_id: str, data: bytes, *, spud_owner: str = "") -> None:
     key = f"{FILE_BLOB_KEY_PREFIX}{str(file_id or '').strip()}"
     if not key or key == FILE_BLOB_KEY_PREFIX:
         raise ValueError("Missing file id")
-    redis_blob_client.set(key, data)
-    if WEBUI_ATTACH_TTL_SECONDS > 0:
-        redis_blob_client.expire(key, int(WEBUI_ATTACH_TTL_SECONDS))
+    ttl = WEBUI_ATTACH_TTL_SECONDS or None
+    redis_blob_client.set(key, data, ex=ttl)
+    if spud_owner:
+        redis_client.set(f"spudlink:file_owner:{file_id}", spud_owner, ex=ttl)
+        return
     identity = _current_account.get()
     if identity:
         redis_client.set(f"webui:file_owner:{file_id}", identity["person_id"], ex=WEBUI_ATTACH_TTL_SECONDS or None)
@@ -5599,13 +5666,17 @@ def _store_file_blob_in_redis(file_id: str, data: bytes) -> None:
     redis_client.ltrim(_webui_data_key(FILE_INDEX_KEY), -int(WEBUI_ATTACH_INDEX_MAX), -1)
 
 
-def _load_file_blob_from_redis(file_id: str) -> Optional[bytes]:
+def _load_file_blob_from_redis(file_id: str, *, spud_owner: str = "") -> Optional[bytes]:
     token = str(file_id or "").strip()
-    identity = _current_account.get()
-    if identity and redis_client.get(f"webui:file_owner:{token}") != identity["person_id"]:
-        return None
     if not token:
         return None
+    if spud_owner:
+        if redis_client.get(f"spudlink:file_owner:{token}") != spud_owner:
+            return None
+    else:
+        identity = _current_account.get()
+        if not identity or redis_client.get(f"webui:file_owner:{token}") != identity["person_id"]:
+            return None
     raw = redis_blob_client.get(f"{FILE_BLOB_KEY_PREFIX}{token}")
     if isinstance(raw, (bytes, bytearray)):
         return bytes(raw)
@@ -5638,7 +5709,7 @@ def _decode_attachment_data(raw_value: Any) -> bytes:
     return raw
 
 
-def _normalize_chat_attachment_payloads(attachments_raw: Any) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def _normalize_chat_attachment_payloads(attachments_raw: Any, *, spud_owner: str = "") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     if not isinstance(attachments_raw, list):
         return [], []
 
@@ -5676,8 +5747,8 @@ def _normalize_chat_attachment_payloads(attachments_raw: Any) -> Tuple[List[Dict
             media_type = _media_type_from_mimetype(mimetype)
 
             file_id = str(uuid.uuid4())
-            _store_file_blob_in_redis(file_id, raw)
             stored_ids.append(file_id)
+            _store_file_blob_in_redis(file_id, raw, spud_owner=spud_owner)
 
             msg = {
                 "type": media_type,
@@ -5699,10 +5770,10 @@ def _normalize_chat_attachment_payloads(attachments_raw: Any) -> Tuple[List[Dict
             )
     except Exception:
         for fid in stored_ids:
-            try:
+            with contextlib.suppress(Exception):
                 redis_blob_client.delete(f"{FILE_BLOB_KEY_PREFIX}{fid}")
-            except Exception:
-                pass
+                owner_prefix = "spudlink:file_owner" if spud_owner else "webui:file_owner"
+                redis_client.delete(f"{owner_prefix}:{fid}")
         raise
 
     return attachment_messages, input_artifacts
@@ -6408,54 +6479,6 @@ def _save_spud_link_settings_from_updates(updates: Dict[str, Any]) -> None:
         redis_client.hset(SPUD_LINK_SETTINGS_KEY, mapping=mapping)
 
 
-def _spud_link_dedupe_token(value: Any) -> str:
-    return re.sub(r"\s+", " ", str(value or "").strip()).casefold()
-
-
-def _spud_link_node_score(node: Dict[str, Any]) -> float:
-    push = node.get("push") if isinstance(node.get("push"), dict) else {}
-    score = 0.0
-    for value in (
-        push.get("updated_at"),
-        push.get("registered_at"),
-        node.get("last_seen_at"),
-        node.get("created_at"),
-    ):
-        with contextlib.suppress(Exception):
-            score = max(score, float(value or 0))
-    return score
-
-
-def _spud_link_node_fingerprint(node: Dict[str, Any]) -> str:
-    source = node if isinstance(node, dict) else {}
-    role = _normalize_spud_link_mode(source.get("role"), default=SPUD_LINK_MODE_SPUDLET)
-    if role not in {SPUD_LINK_MODE_LITTLE_SPUD, SPUD_LINK_MODE_TATER_OPEN_WEBUI}:
-        return ""
-    metadata = source.get("metadata") if isinstance(source.get("metadata"), dict) else {}
-    stable_keys = (
-        "app_instance_id",
-        "app_install_id",
-        "installation_id",
-        "install_id",
-        "client_id",
-        "client_device_id",
-        "device_uuid",
-        "device_id",
-    )
-    for key in stable_keys:
-        value = str(metadata.get(key) or source.get(key) or "").strip()
-        if value:
-            return f"{role}:stable:{key}:{_spud_link_dedupe_token(value)}"
-    if role == SPUD_LINK_MODE_TATER_OPEN_WEBUI:
-        return ""
-    identity = _spud_link_identity_from_node(source)
-    user_name = _spud_link_dedupe_token(identity.get("user_name"))
-    device_name = _spud_link_dedupe_token(identity.get("device_name"))
-    if user_name or device_name:
-        return f"little_spud:user_device:{user_name or 'user'}:{device_name or 'little_spud'}"
-    return ""
-
-
 def _spud_link_parse_node_row(node_id: Any, raw_value: Any) -> Dict[str, Any]:
     with contextlib.suppress(Exception):
         row = json.loads(str(raw_value or "{}"))
@@ -6466,81 +6489,8 @@ def _spud_link_parse_node_row(node_id: Any, raw_value: Any) -> Dict[str, Any]:
     return {}
 
 
-def _spud_link_duplicate_node_ids(raw_nodes: Dict[Any, Any]) -> List[str]:
-    groups: Dict[str, List[Dict[str, Any]]] = {}
-    for node_id, raw_value in (raw_nodes or {}).items():
-        row = _spud_link_parse_node_row(node_id, raw_value)
-        if not row:
-            continue
-        fingerprint = _spud_link_node_fingerprint(row)
-        if not fingerprint:
-            continue
-        groups.setdefault(fingerprint, []).append(row)
-
-    remove_ids: List[str] = []
-    for rows in groups.values():
-        if len(rows) <= 1:
-            continue
-        rows.sort(
-            key=lambda item: (
-                _spud_link_node_score(item),
-                str(item.get("id") or ""),
-            ),
-            reverse=True,
-        )
-        remove_ids.extend(str(item.get("id") or "").strip() for item in rows[1:] if str(item.get("id") or "").strip())
-    return sorted(set(remove_ids))
-
-
-def _spud_link_prune_duplicate_nodes(raw_nodes: Optional[Dict[Any, Any]] = None) -> Dict[Any, Any]:
-    raw = raw_nodes if isinstance(raw_nodes, dict) else redis_client.hgetall(SPUD_LINK_NODES_KEY) or {}
-    remove_ids = _spud_link_duplicate_node_ids(raw)
-    if remove_ids:
-        with contextlib.suppress(Exception):
-            redis_client.hdel(SPUD_LINK_NODES_KEY, *remove_ids)
-        raw = {node_id: raw_value for node_id, raw_value in raw.items() if str(node_id or "").strip() not in remove_ids}
-    return raw
-
-
-def _spud_link_reuse_duplicate_node_slot(node: Dict[str, Any]) -> Dict[str, Any]:
-    fingerprint = _spud_link_node_fingerprint(node)
-    if not fingerprint:
-        return node
-    raw_nodes = redis_client.hgetall(SPUD_LINK_NODES_KEY) or {}
-    candidates: List[Dict[str, Any]] = []
-    for node_id, raw_value in raw_nodes.items():
-        row = _spud_link_parse_node_row(node_id, raw_value)
-        if row and _spud_link_node_fingerprint(row) == fingerprint:
-            candidates.append(row)
-    if not candidates:
-        return node
-    candidates.sort(
-        key=lambda item: (
-            _spud_link_node_score(item),
-            str(item.get("id") or ""),
-        ),
-        reverse=True,
-    )
-    keep = candidates[0]
-    keep_id = str(keep.get("id") or "").strip()
-    if keep_id:
-        node["id"] = keep_id
-    if keep.get("created_at") not in (None, ""):
-        node["created_at"] = keep.get("created_at")
-    for key in ("first_remote_addr",):
-        if keep.get(key) and not node.get(key):
-            node[key] = keep.get(key)
-    if isinstance(keep.get("push"), dict) and not isinstance(node.get("push"), dict):
-        node["push"] = dict(keep.get("push") or {})
-    remove_ids = [str(item.get("id") or "").strip() for item in candidates[1:] if str(item.get("id") or "").strip()]
-    if remove_ids:
-        with contextlib.suppress(Exception):
-            redis_client.hdel(SPUD_LINK_NODES_KEY, *remove_ids)
-    return node
-
-
 def _spud_link_load_nodes() -> List[Dict[str, Any]]:
-    raw = _spud_link_prune_duplicate_nodes(redis_client.hgetall(SPUD_LINK_NODES_KEY) or {})
+    raw = redis_client.hgetall(SPUD_LINK_NODES_KEY) or {}
     nodes: List[Dict[str, Any]] = []
     for node_id, raw_value in raw.items():
         row = _spud_link_parse_node_row(node_id, raw_value)
@@ -6662,19 +6612,23 @@ def _spud_link_identity_text(value: Any, *, default: str, limit: int = 80) -> st
     return text[: max(1, int(limit or 80))].strip() or default
 
 
-def _spud_link_history_key(identity: Dict[str, str]) -> str:
-    raw = f"{identity.get('user_name') or 'User'}:{identity.get('device_name') or 'Little Spud'}"
-    token = re.sub(r"[^a-zA-Z0-9_.-]+", "_", raw).strip("_")[:120]
-    if not token:
-        token = hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:16]
-    return f"tater:little_spud:{token}:history"
+def _spud_link_data_owner(node: Dict[str, Any]) -> str:
+    node_id = str(node.get("id") or "").strip()
+    credential_hash = str(node.get("token_hash") or "").strip()
+    if not node_id or not credential_hash:
+        raise HTTPException(status_code=401, detail="A paired device credential is required.")
+    return _spud_link_token_digest(f"{node_id}:{credential_hash}")
+
+
+def _spud_link_history_key(node: Dict[str, Any]) -> str:
+    return f"tater:little_spud:paired:{_spud_link_data_owner(node)}:history"
 
 
 def _spud_link_active_run_key(identity: Dict[str, str]) -> str:
     history_key = str(identity.get("history_key") or "").strip()
     if history_key:
         return f"{history_key}:active_runs"
-    return f"{_spud_link_history_key(identity)}:active_runs"
+    return ""
 
 
 def _spud_link_identity_from_request(
@@ -6708,8 +6662,8 @@ def _spud_link_identity_from_request(
         "device_name": device_name,
         "alias_id": alias_id,
         "display_name": display_name,
-        "scope": f"user:{alias_id}",
-        "history_key": _spud_link_history_key({"user_name": user_name, "device_name": device_name}),
+        "scope": f"paired:{_spud_link_data_owner(node)}",
+        "history_key": _spud_link_history_key(node),
     }
 
 
@@ -6745,8 +6699,8 @@ def _spud_link_identity_from_node(node: Dict[str, Any]) -> Dict[str, str]:
         "device_name": device_name,
         "alias_id": alias_id,
         "display_name": f"{user_name} on {device_name}",
-        "scope": f"user:{alias_id}",
-        "history_key": _spud_link_history_key({"user_name": user_name, "device_name": device_name}),
+        "scope": f"paired:{_spud_link_data_owner(source)}",
+        "history_key": _spud_link_history_key(source),
     }
 
 
@@ -7009,7 +6963,11 @@ def _spud_link_media_bytes_response(
     )
 
 
-def _little_spud_notification_attachments(item_id: Any) -> List[Dict[str, Any]]:
+def _little_spud_notification_media_grant(blob_key: str, spud_owner: str) -> str:
+    return "spudlink:notification_media:" + _spud_link_token_digest(f"{spud_owner}:{blob_key}")
+
+
+def _little_spud_notification_attachments(item_id: Any, *, spud_owner: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     try:
         refs_ttl = int(redis_client.ttl(media_refs_key(str(item_id or "").strip())))
@@ -7034,7 +6992,9 @@ def _little_spud_notification_attachments(item_id: Any) -> List[Dict[str, Any]]:
         except Exception:
             blob_ttl = -1
         positive_ttls = [ttl for ttl in (refs_ttl, blob_ttl) if ttl >= 0]
-        expires_at = int(time.time()) + min(positive_ttls) if positive_ttls else None
+        ttl = max(1, min(positive_ttls)) if positive_ttls else None
+        redis_client.set(_little_spud_notification_media_grant(blob_key, spud_owner), "1", ex=ttl)
+        expires_at = int(time.time()) + ttl if ttl else None
         out.append(
             {
                 "id": str(item.get("id") or blob_key.rsplit(":", 1)[-1] or "").strip(),
@@ -7050,7 +7010,7 @@ def _little_spud_notification_attachments(item_id: Any) -> List[Dict[str, Any]]:
     return out
 
 
-def _little_spud_notification_payload(item: Dict[str, Any]) -> Dict[str, Any]:
+def _little_spud_notification_payload(item: Dict[str, Any], *, spud_owner: str) -> Dict[str, Any]:
     meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
     origin = item.get("origin") if isinstance(item.get("origin"), dict) else {}
     title = str(item.get("title") or "").strip()
@@ -7067,7 +7027,7 @@ def _little_spud_notification_payload(item: Dict[str, Any]) -> Dict[str, Any]:
         "tags": list(meta.get("tags") or []) if isinstance(meta.get("tags"), list) else [],
         "origin": origin,
         "meta": meta,
-        "attachments": _little_spud_notification_attachments(item.get("id")),
+        "attachments": _little_spud_notification_attachments(item.get("id"), spud_owner=spud_owner),
     }
 
 
@@ -7348,7 +7308,7 @@ def _spud_link_forget_little_spud_node(node: Dict[str, Any]) -> Dict[str, int]:
     return cleanup
 
 
-def _spud_link_public_settings_payload() -> Dict[str, Any]:
+def _spud_link_settings_payload() -> Dict[str, Any]:
     settings = _load_spud_link_settings(include_secret=False)
     server_mode = _normalize_spud_link_tater_mode(settings.get("mode"))
     is_server = server_mode in SPUD_LINK_SERVER_MODE_CHOICES
@@ -7460,6 +7420,7 @@ def _require_tater_api_request(request: Request) -> Dict[str, Any]:
                 "auth_mode": "spud_link",
                 "linked_node_id": str(node.get("id") or ""),
                 "linked_node_name": str(node.get("name") or node.get("node_name") or "Tater Open WebUI"),
+                "linked_file_owner": _spud_link_data_owner(node),
             }
 
     if not bool(settings.get("enabled")):
@@ -7729,6 +7690,7 @@ async def _run_tater_api_hydra_completion(
     platform_preamble: str = "External OpenAI-compatible API request.",
     context_extra: Optional[Dict[str, Any]] = None,
     wait_callback: Optional[Callable[..., Any]] = None,
+    spud_owner: str = "",
 ) -> Dict[str, Any]:
     user_text, history_messages = _openai_user_text_and_history(messages)
     session_id = str(request.headers.get("x-tater-session") or payload.user or "default").strip() or "default"
@@ -7811,7 +7773,7 @@ async def _run_tater_api_hydra_completion(
         artifacts = result.get("artifacts") if isinstance(result.get("artifacts"), list) else []
         response_artifacts: List[Dict[str, Any]] = []
         for item in artifacts:
-            normalized_item = _normalize_plugin_response_item(item)
+            normalized_item = _normalize_plugin_response_item(item, spud_owner=spud_owner)
             if not isinstance(normalized_item, dict):
                 continue
             media_type = str(normalized_item.get("type") or "").strip().lower()
@@ -7925,7 +7887,9 @@ async def _run_spud_link_native_llm_completion(
     }
 
 
-def _spud_link_hydra_native_payload_from_result(result: Any, perf: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def _spud_link_hydra_native_payload_from_result(
+    result: Any, perf: Optional[Dict[str, Any]] = None, *, spud_owner: str = "",
+) -> Dict[str, Any]:
     content = ""
     artifacts = result.get("artifacts") if isinstance(result, dict) and isinstance(result.get("artifacts"), list) else []
     if isinstance(result, dict):
@@ -7947,7 +7911,7 @@ def _spud_link_hydra_native_payload_from_result(result: Any, perf: Optional[Dict
 
     response_artifacts: List[Dict[str, Any]] = []
     for item in artifacts:
-        normalized_item = _normalize_plugin_response_item(item)
+        normalized_item = _normalize_plugin_response_item(item, spud_owner=spud_owner)
         if not isinstance(normalized_item, dict):
             continue
         media_type = str(normalized_item.get("type") or "").strip().lower()
@@ -7989,6 +7953,7 @@ async def _run_spud_link_native_hydra_completion(
     context_extra: Optional[Dict[str, Any]] = None,
     wait_callback: Optional[Callable[..., Any]] = None,
     response_callback: Optional[Callable[[str], Any]] = None,
+    spud_owner: str = "",
 ) -> Dict[str, Any]:
     user_text, history_messages = _openai_user_text_and_history(messages)
     session_id = str(request.headers.get("x-tater-session") or getattr(payload, "user", None) or "default").strip() or "default"
@@ -8045,7 +8010,7 @@ async def _run_spud_link_native_hydra_completion(
         except Exception:
             logger.exception("[spudlink] failed saving native Hydra LLM speed stats")
 
-    native_payload = _spud_link_hydra_native_payload_from_result(result, perf)
+    native_payload = _spud_link_hydra_native_payload_from_result(result, perf, spud_owner=spud_owner)
     if not str(native_payload.get("content") or "").strip() and not native_payload.get("artifacts"):
         logger.warning(
             "[spudlink] native Hydra returned empty payload status=%s keys=%s",
@@ -8114,6 +8079,7 @@ async def _run_tater_api_chat_completion(
                     "has been resolved through Settings > People when linked."
                 ),
                 context_extra={"tater_open_webui": True, "webui_user_id": user_id},
+                spud_owner=str(settings.get("linked_file_owner") or ""),
             )
         return await _run_tater_api_hydra_completion(
             payload,
@@ -8323,7 +8289,7 @@ def _save_chat_message(
         redis_client.ltrim(_webui_data_key(CHAT_HISTORY_KEY), -max_store, -1)
 
 
-def _normalize_plugin_response_item(item: Any) -> Any:
+def _normalize_plugin_response_item(item: Any, *, spud_owner: str = "") -> Any:
     if not isinstance(item, dict):
         return item
 
@@ -8395,7 +8361,7 @@ def _normalize_plugin_response_item(item: Any) -> Any:
     safe["mimetype"] = mimetype_value
     if raw is not None:
         file_id = str(uuid.uuid4())
-        _store_file_blob_in_redis(file_id, raw)
+        _store_file_blob_in_redis(file_id, raw, spud_owner=spud_owner)
         safe["id"] = file_id
         safe["size"] = len(raw)
         safe.pop("blob_key", None)
@@ -8656,6 +8622,23 @@ class ChatJobManager:
                     return
                 if str(job_local.get("status") or "") not in {"queued", "running"}:
                     return
+                progress_payload = dict(wait_payload) if isinstance(wait_payload, dict) else {}
+                wait_line = str(wait_text or progress_payload.get("text") or "").strip()
+                if func_name == "run_terminal_task":
+                    self._set_status_locked(job_local, status="running", current_tool="Terminal")
+                    previous = job_local.get("terminal_progress") or {}
+                    phase = str(progress_payload.get("phase") or "")
+                    if not phase.startswith("spudex_"):
+                        if previous:
+                            return
+                        wait_line = "Starting Terminal."
+                    if not wait_line or previous.get("text") == wait_line:
+                        return
+                    progress = {"text": wait_line, "revision": int(previous.get("revision") or 0) + 1}
+                    job_local["terminal_progress"] = progress
+                    job_local["last_wait_text"] = wait_line
+                    self._emit(job_local, {"type": "terminal_progress", "job_id": job_id, "progress": progress})
+                    return
                 self._set_status_locked(job_local, status="running", current_tool=str(display_name or "").strip())
                 self._emit(
                     job_local,
@@ -8667,8 +8650,6 @@ class ChatJobManager:
                         "task_name": str(job_local.get("task_name") or "").strip(),
                     },
                 )
-                progress_payload = dict(wait_payload) if isinstance(wait_payload, dict) else {}
-                wait_line = str(wait_text or progress_payload.get("text") or "").strip()
                 if not wait_line:
                     wait_line = "I'm working on that now."
                 job_local["last_wait_text"] = wait_line
@@ -8899,6 +8880,7 @@ class ChatJobManager:
                 "status": str(job.get("status") or ""),
                 "task_name": str(job.get("task_name") or "").strip(),
                 "current_tool": str(job.get("current_tool") or ""),
+                "terminal_progress": dict(job.get("terminal_progress") or {}),
                 "responses": list(job.get("responses") or []),
                 "reasoning_content": str(job.get("reasoning_content") or ""),
                 "reasoning_summary": str(job.get("reasoning_summary") or ""),
@@ -9575,6 +9557,10 @@ def _restore_enabled_surfaces() -> Dict[str, Any]:
     }
 
     # 1) Enabled integrations
+    try:
+        integration_store_module.migrate_legacy_ecowitt_integration()
+    except Exception:
+        logger.exception("[startup-restore] could not migrate the legacy Ecowitt integration")
     try:
         enabled_integrations = list(integration_store_module.get_enabled_integration_ids() or [])
     except Exception:
@@ -10268,11 +10254,11 @@ def external_audio_live_stream(
     each live session uses an unguessable, short-lived query token instead.
     """
     try:
-        from external_audio import stream_external_audio_wav
+        from tater.audio.external import stream_external_audio_wav
 
         body = stream_external_audio_wav(session_id, token, cursor)
     except Exception as exc:
-        from external_audio import ExternalAudioStreamError
+        from tater.audio.external import ExternalAudioStreamError
 
         if isinstance(exc, ExternalAudioStreamError):
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -10296,11 +10282,11 @@ def external_audio_live_mp3_stream(
 ) -> StreamingResponse:
     """Serve one live MP3 encoder from a tokenized shared PCM cursor."""
     try:
-        from external_audio import stream_external_audio_mp3
+        from tater.audio.external import stream_external_audio_mp3
 
         body = stream_external_audio_mp3(session_id, token, cursor)
     except Exception as exc:
-        from external_audio import ExternalAudioStreamError
+        from tater.audio.external import ExternalAudioStreamError
 
         if isinstance(exc, ExternalAudioStreamError):
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -10485,14 +10471,14 @@ async def _shutdown_event() -> None:
         await _run_shutdown_step(
             "AirPlay bridge runtime",
             lambda: asyncio.to_thread(
-                __import__("airplay_bridge").shutdown_airplay_bridge_runtime
+                importlib.import_module("tater.audio.airplay").shutdown_airplay_bridge_runtime
             ),
             timeout=6.0,
         )
         await _run_shutdown_step(
             "external audio input runtime",
             lambda: asyncio.to_thread(
-                __import__("external_audio").shutdown_external_audio_runtime
+                importlib.import_module("tater.audio.external").shutdown_external_audio_runtime
             ),
             timeout=6.0,
         )
@@ -10632,12 +10618,11 @@ async def _webui_auth_middleware(request: Request, call_next):
         return JSONResponse(status_code=404, content={"detail": "Not found"})
     if path == "/api/native/mascot/status":
         return await call_next(request)
+    if request.method.upper() in {"GET", "POST"} and path.rstrip("/") == "/api/integrations/ecowitt/webhook":
+        # The station cannot attach a WebUI cookie. The integration verifies its configured PASSKEY.
+        return await call_next(request)
     path_parts = [part for part in path.strip("/").split("/") if part]
     if len(path_parts) == 5 and path_parts[0] == "api" and path_parts[1] == "cores" and path_parts[3] == "webhook":
-        # Ecowitt stations cannot send browser cookies. Environment Core checks
-        # its configured PASSKEY; retain compatibility with keyless stations.
-        if path_parts[2:] == ["environment_core", "webhook", "ecowitt"] and request.method.upper() in {"GET", "POST"}:
-            return await call_next(request)
         # Little Spud artwork can use its existing paired Music credential.
         if path_parts[2:] == ["music_core", "webhook", "artwork"] and request.method.upper() == "GET" and _extract_spud_link_token(request):
             try:
@@ -11272,7 +11257,7 @@ def _runtime_voice_pipeline_model_rows() -> List[Dict[str, Any]]:
 
 def _runtime_announcement_tts_model_rows() -> List[Dict[str, Any]]:
     try:
-        import speech_tts as speech_tts_module
+        from tater.audio import speech as speech_tts_module
     except Exception:
         return []
     return _runtime_tts_cache_rows(speech_tts_module, scope_label="Announcement TTS", provider_prefix="announcement_tts")
@@ -11467,7 +11452,7 @@ def _runtime_spud_link_model_rows() -> List[Dict[str, Any]]:
     response: Dict[str, Any] = {}
     warning = ""
     try:
-        from spud_link_models import request_json as spud_link_request_json
+        from tater.spudlink.models import request_json as spud_link_request_json
 
         response = spud_link_request_json("models/capabilities", redis_conn=redis_client, timeout=8.0)
         capabilities = response.get("models") if isinstance(response.get("models"), dict) else {}
@@ -15135,13 +15120,38 @@ async def run_spudex_chat(payload: SpudexChatRequest) -> Dict[str, Any]:
     from spudex.settings import spudex_llm_overrides, get_spudex_settings
 
     from spudex.workspace import prepare_task
+    from spudex.interactions import queue_input
+    from spudex import runner as task_runner
     settings = get_spudex_settings(redis_client)
+    existing = get_spudex_session(payload.session_id or "")
+    active = task_runner._ACTIVE_TASKS.get(payload.session_id or "")
+    if active and not active.done() and existing.get("status") not in {"running", "queued"}:
+        try:
+            await asyncio.shield(active)
+        except asyncio.CancelledError:
+            raise HTTPException(status_code=409, detail="The task was stopped while waiting for your answer.")
+        active = task_runner._ACTIVE_TASKS.get(payload.session_id or "")
+        existing = get_spudex_session(payload.session_id or "")
+    if active and not active.done():
+        try:
+            queue_input(existing["id"], payload.message, question_id=payload.question_id)
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return {"ok": True, "queued": True, "session": get_spudex_session(existing["id"])}
+    if payload.question_id and (existing.get("pending_question") or {}).get("id") != payload.question_id:
+        raise HTTPException(status_code=409, detail="This question is no longer waiting for an answer. Refresh the task.")
     try:
         session, message = prepare_task(message=str(payload.message or "").strip(), session_id=payload.session_id or "", project_id=payload.project_id or "", mode=payload.mode, resume=payload.resume, default_cwd=settings.get("default_cwd") or "agent_lab")
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+    if existing.get("pending_question"):
+        try:
+            queue_input(session["id"], message, question_id=payload.question_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
 
     async def _run() -> None:
         try:
@@ -15742,6 +15752,7 @@ async def _stream_spud_link_tater_completion(
     platform_preamble: str,
     context_extra: Optional[Dict[str, Any]],
     little_spud_identity: Dict[str, str],
+    spud_owner: str,
 ):
     event_queue: asyncio.Queue[Dict[str, Any]] = asyncio.Queue()
     event_loop = asyncio.get_running_loop()
@@ -15880,6 +15891,7 @@ async def _stream_spud_link_tater_completion(
                 context_extra=context_extra,
                 wait_callback=_on_tool,
                 response_callback=_on_response_chunk,
+                spud_owner=spud_owner,
             )
             _flush_response_chunks()
             assistant_content = str(completion.get("content") or "").strip() if isinstance(completion, dict) else ""
@@ -16005,8 +16017,10 @@ async def _stream_spud_link_tater_completion(
 
 
 @app.get("/api/spudlink/status")
-def spud_link_status() -> Dict[str, Any]:
-    return {"ok": True, "spud_link": _spud_link_public_settings_payload()}
+def spud_link_status(response: Response) -> Dict[str, Any]:
+    mode = _normalize_spud_link_tater_mode(redis_client.hget(SPUD_LINK_SETTINGS_KEY, "mode"))
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "spud_link": {"enabled": mode != SPUD_LINK_MODE_DISABLED, "mode": mode}}
 
 
 @app.post("/api/spudlink/pairing-code")
@@ -16156,7 +16170,6 @@ def pair_spud_link_node(payload: SpudLinkPairRequest, request: Request) -> Dict[
         "stats": {},
         "activity": {},
     }
-    node = _spud_link_reuse_duplicate_node_slot(node)
     if person is not None:
         _little_spud_attach_person(node, person)
     _spud_link_touch_node_from_request(node, request)
@@ -16402,28 +16415,16 @@ def _little_spud_people_options() -> List[Dict[str, str]]:
 
 
 def _little_spud_linked_person(node: Dict[str, Any]) -> Dict[str, str]:
-    options = _little_spud_people_options()
-    people_by_id = {str(row.get("id") or ""): row for row in options}
-    linked_id = str(node.get("linked_person_id") or "").strip()
-    if linked_id in people_by_id:
-        return dict(people_by_id[linked_id])
-
-    identity = _spud_link_identity_from_node(node)
     resolved = people_module.resolve_person(
         platform="little_spud",
         origin={
             "platform": "little_spud",
             "node_id": str(node.get("id") or "").strip(),
-            "node_name": str(node.get("name") or "").strip(),
-            "user": identity.get("user_name"),
-            "user_name": identity.get("user_name"),
-            "device_name": identity.get("device_name"),
-            "user_id": identity.get("alias_id"),
         },
         redis_client=redis_client,
     )
-    resolved_id = str(resolved.get("person_id") or resolved.get("master_user_id") or "").strip()
-    return dict(people_by_id.get(resolved_id) or {})
+    person_id = str(resolved.get("person_id") or "").strip()
+    return {"id": person_id, "name": str(resolved.get("display_name") or "")} if person_id else {}
 
 
 def _little_spud_person_payload(node: Dict[str, Any]) -> Dict[str, Any]:
@@ -16431,7 +16432,7 @@ def _little_spud_person_payload(node: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "linked_person_id": str(linked.get("id") or ""),
         "linked_person_name": str(linked.get("name") or ""),
-        "people": _little_spud_people_options(),
+        "people": [linked] if linked else [],
     }
 
 
@@ -16444,10 +16445,10 @@ def spud_link_person(request: Request) -> Dict[str, Any]:
 @app.post("/api/spudlink/v1/person")
 def spud_link_person_save(payload: SpudLinkPersonRequest, request: Request) -> Dict[str, Any]:
     node = _require_little_spud_node(request)
-    _little_spud_attach_person(node, _little_spud_person_option(str(payload.person_id or "").strip()))
-    _spud_link_touch_node_from_request(node, request)
-    _spud_link_store_node(node)
-    return {"ok": True, **_little_spud_person_payload(node)}
+    linked = _little_spud_person_payload(node)
+    if not linked["linked_person_id"] or payload.person_id != linked["linked_person_id"]:
+        raise HTTPException(status_code=403, detail="Ask a Tater administrator to link this device in People & accounts.")
+    return {"ok": True, **linked}
 
 
 def _little_spud_person_option(person_id: str) -> Dict[str, str]:
@@ -17105,17 +17106,9 @@ def spud_link_push_registration(payload: SpudLinkPushRegistrationRequest, reques
 @app.get("/api/spudlink/v1/history")
 def spud_link_history(request: Request, limit: int = 80) -> Dict[str, Any]:
     settings, node = _require_spud_link_node_request(request)
-    identity_payload = type(
-        "SpudLinkHistoryIdentityPayload",
-        (),
-        {
-            "metadata": {},
-            "user_name": request.headers.get("x-spudlink-user"),
-            "device_name": request.headers.get("x-spudlink-device"),
-            "user": request.headers.get("x-spudlink-user"),
-        },
-    )()
-    identity = _spud_link_identity_from_request(identity_payload, request, node)
+    if node.get("role") != SPUD_LINK_MODE_LITTLE_SPUD:
+        raise HTTPException(status_code=403, detail="Chat history requires a paired Little Spud client.")
+    identity = _spud_link_identity_from_node(node)
     rows = _load_little_spud_history(identity, limit=limit)
     active_runs = _load_little_spud_active_runs(identity)
     active_run = active_runs[0] if active_runs else None
@@ -17157,17 +17150,7 @@ def spud_link_notification_next(
     role = _normalize_spud_link_mode(node.get("role"), default=SPUD_LINK_MODE_SPUDLET)
     if role != SPUD_LINK_MODE_LITTLE_SPUD:
         raise HTTPException(status_code=403, detail="Little Spud notifications require a paired Little Spud client.")
-    identity_payload = type(
-        "SpudLinkNotificationIdentityPayload",
-        (),
-        {
-            "metadata": {},
-            "user_name": request.headers.get("x-spudlink-user"),
-            "device_name": request.headers.get("x-spudlink-device"),
-            "user": request.headers.get("x-spudlink-user"),
-        },
-    )()
-    identity = _spud_link_identity_from_request(identity_payload, request, node)
+    identity = _spud_link_identity_from_node(node)
     wait_value = max(0, min(25, int(wait_seconds or 0)))
     clean_event_id = str(event_id or "").strip()
     notification = None
@@ -17190,7 +17173,8 @@ def spud_link_notification_next(
     _spud_link_store_node(node)
     return {
         "ok": True,
-        "notification": _little_spud_notification_payload(notification) if isinstance(notification, dict) else None,
+        "notification": _little_spud_notification_payload(notification, spud_owner=_spud_link_data_owner(node))
+        if isinstance(notification, dict) else None,
         "identity": {
             "user_name": identity.get("user_name"),
             "device_name": identity.get("device_name"),
@@ -17227,17 +17211,7 @@ def spud_link_notification_ack(event_id: str, request: Request) -> Dict[str, Any
     role = _normalize_spud_link_mode(node.get("role"), default=SPUD_LINK_MODE_SPUDLET)
     if role != SPUD_LINK_MODE_LITTLE_SPUD:
         raise HTTPException(status_code=403, detail="Little Spud notifications require a paired Little Spud client.")
-    identity_payload = type(
-        "SpudLinkNotificationIdentityPayload",
-        (),
-        {
-            "metadata": {},
-            "user_name": request.headers.get("x-spudlink-user"),
-            "device_name": request.headers.get("x-spudlink-device"),
-            "user": request.headers.get("x-spudlink-user"),
-        },
-    )()
-    identity = _spud_link_identity_from_request(identity_payload, request, node)
+    identity = _spud_link_identity_from_node(node)
     notification = _pop_little_spud_notification_by_id(
         event_id=str(event_id or "").strip(),
         identity=identity,
@@ -17267,6 +17241,8 @@ def spud_link_notification_media(media_ref: str, request: Request, mimetype: str
         raise HTTPException(status_code=404, detail="Notification media not found.") from exc
     if not blob_key or not blob_key.startswith(NOTIFY_BLOB_PREFIX):
         raise HTTPException(status_code=404, detail="Notification media not found.")
+    if not redis_client.get(_little_spud_notification_media_grant(blob_key, _spud_link_data_owner(node))):
+        raise HTTPException(status_code=404, detail="Notification media not found.")
     raw = redis_blob_client.get(blob_key)
     if not isinstance(raw, (bytes, bytearray)):
         raw = redis_blob_client.get(blob_key.encode("utf-8", errors="ignore"))
@@ -17274,16 +17250,16 @@ def spud_link_notification_media(media_ref: str, request: Request, mimetype: str
         raise HTTPException(status_code=404, detail="Notification media not found.")
     _spud_link_touch_node_from_request(node, request)
     _spud_link_store_node(node)
-    media_type = str(mimetype or "application/octet-stream").strip() or "application/octet-stream"
-    return _spud_link_media_bytes_response(bytes(raw), media_type, request)
+    media_type, headers = _attachment_response_details(mimetype)
+    response = _spud_link_media_bytes_response(bytes(raw), media_type, request)
+    response.headers.update(headers)
+    return response
 
 
 @app.get("/api/spudlink/v1/files/{file_id}")
 def spud_link_file(file_id: str, request: Request, mimetype: str = "application/octet-stream") -> Response:
     _settings, node = _require_spud_link_node_request(request)
-    _spud_link_touch_node_from_request(node, request)
-    _spud_link_store_node(node)
-    blob = _load_file_blob_from_redis(file_id)
+    blob = _load_file_blob_from_redis(file_id, spud_owner=_spud_link_data_owner(node))
     if blob is None:
         raise HTTPException(status_code=404, detail="Attachment not found or expired.")
     media_type, headers = _attachment_response_details(mimetype)
@@ -17303,9 +17279,10 @@ async def spud_link_tater_chat(
     if server_mode not in SPUD_LINK_SERVER_MODE_CHOICES or role != SPUD_LINK_MODE_LITTLE_SPUD:
         raise HTTPException(status_code=403, detail="Native Spud Link chat requires a paired Little Spud client.")
 
+    spud_owner = _spud_link_data_owner(node)
     raw_attachments = _spud_link_attachment_payloads_from_request(payload.message, payload.attachments)
     try:
-        attachment_messages, input_artifacts = _normalize_chat_attachment_payloads(raw_attachments)
+        attachment_messages, input_artifacts = _normalize_chat_attachment_payloads(raw_attachments, spud_owner=spud_owner)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     for item in input_artifacts:
@@ -17320,8 +17297,6 @@ async def spud_link_tater_chat(
         little_spud_identity["user_name"] = str(linked_person.get("name") or little_spud_identity.get("user_name") or "User")
         little_spud_identity["display_name"] = little_spud_identity["user_name"]
         little_spud_identity["alias_id"] = f"person:{linked_person.get('id')}"
-        little_spud_identity["scope"] = f"person:{linked_person.get('id')}"
-        little_spud_identity["history_key"] = _spud_link_history_key(little_spud_identity)
     tools_enabled = bool(settings.get("little_spud_tools_enabled"))
 
     _spud_link_touch_node_from_request(node, request)
@@ -17353,7 +17328,7 @@ async def spud_link_tater_chat(
         "user": little_spud_identity.get("user_name"),
         "username": little_spud_identity.get("user_name"),
         "display_name": little_spud_identity.get("display_name"),
-        "user_id": little_spud_identity.get("alias_id"),
+        "user_id": f"spud_link:{node['id']}",
         "device_name": little_spud_identity.get("device_name"),
         "device_id": little_spud_identity.get("device_name"),
         "node_id": node.get("id"),
@@ -17396,6 +17371,7 @@ async def spud_link_tater_chat(
             platform_preamble="Little Spud native Tater client request.",
             context_extra=context_extra,
             little_spud_identity=little_spud_identity,
+            spud_owner=spud_owner,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -17727,8 +17703,8 @@ def _spud_link_effective_modality_capability(
 
 
 def _spud_link_model_capability_payload() -> Dict[str, Any]:
-    from media_understanding_settings import get_media_understanding_settings
-    from vision_settings import DEFAULT_VISION_API_BASE, DEFAULT_VISION_MODEL, get_vision_settings
+    from tater.llm.media_settings import get_media_understanding_settings
+    from tater.llm.vision_settings import DEFAULT_VISION_API_BASE, DEFAULT_VISION_MODEL, get_vision_settings
     from tater_voice import emotion_id as emotion_id_module
     from tater_voice import speaker_id as speaker_id_module
 
@@ -17782,7 +17758,7 @@ def spud_link_model_capabilities(request: Request) -> Dict[str, Any]:
 
 @app.post("/api/spudlink/v1/models/vision")
 def spud_link_model_vision(payload: SpudLinkModelRequest, request: Request) -> Dict[str, Any]:
-    import kernel_tools
+    from tater.extensions import tools as kernel_tools
 
     settings, node = _require_spud_link_model_request(request)
     image_bytes = _spud_link_model_bytes(payload, maximum=32 * 1024 * 1024)
@@ -17799,7 +17775,7 @@ def spud_link_model_vision(payload: SpudLinkModelRequest, request: Request) -> D
 
 
 def _spud_link_model_media(kind: str, payload: SpudLinkModelRequest, request: Request) -> Dict[str, Any]:
-    import kernel_tools
+    from tater.extensions import tools as kernel_tools
 
     settings, node = _require_spud_link_model_request(request)
     maximum = 96 * 1024 * 1024 if kind == "audio" else 256 * 1024 * 1024
@@ -18061,7 +18037,7 @@ async def _transcribe_pcm_audio_with_selected_stt(
     from tater_voice import voice_pipeline
 
     if spud_link_should_use_hub("stt", redis_conn=redis_client):
-        from spud_link_models import request_stt_async as spud_link_request_stt_async
+        from tater.spudlink.models import request_stt_async as spud_link_request_stt_async
 
         remote = await spud_link_request_stt_async(
             audio_bytes=audio_bytes,
@@ -19008,6 +18984,14 @@ async def _call_portal_asgi_app(module: Any, request: Request, api_path: str) ->
     scope["raw_path"] = forwarded_path.encode("utf-8")
     scope["root_path"] = ""
     scope["headers"] = list(request.scope.get("headers") or [])
+    if getattr(request.state, "shared_portal_chat", ""):
+        try:
+            payload = json.loads(body)
+        except (ValueError, UnicodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid Portal chat request.") from exc
+        body = json.dumps(scope_shared_portal_chat(request, payload)).encode("utf-8")
+        scope["headers"] = [(name, value) for name, value in scope["headers"] if name.lower() != b"content-length"]
+        scope["headers"].append((b"content-length", str(len(body)).encode("ascii")))
     scope.pop("route", None)
     scope.pop("endpoint", None)
     scope["path_params"] = {}
@@ -19052,6 +19036,35 @@ async def _call_portal_asgi_app(module: Any, request: Request, api_path: str) ->
             continue
         headers[key] = value
     return Response(content=b"".join(chunks), status_code=status_code, headers=headers, media_type=media_type)
+
+
+@app.api_route("/api/integrations/ecowitt/webhook", methods=["GET", "POST"])
+async def run_ecowitt_webhook(request: Request) -> Dict[str, Any]:
+    module = await _call_surface_handler(
+        integration_store_module.integration_module, integration_id="ecowitt", auto_restore=False,
+    )
+    receiver = getattr(module, "receive_upload", None)
+    if not callable(receiver):
+        raise HTTPException(status_code=503, detail="Enable and install Ecowitt in Tater Integrations.")
+
+    payload, body = await _surface_request_payload(request)
+    try:
+        snapshot = await _call_surface_handler(
+            receiver, payload=payload, body=body, query=dict(request.query_params), client=redis_client,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    await _call_surface_handler(store_environment_snapshot, client=redis_client, snapshot=snapshot)
+    return {
+        "ok": True,
+        "message": "OK",
+        "provider": snapshot["provider"],
+        "reading_count": len(snapshot["readings"]),
+        "source_id": snapshot["source_id"],
+    }
 
 
 @app.api_route("/api/cores/{core_key}/webhook/{webhook_name}", methods=["GET", "POST"])
@@ -19162,6 +19175,9 @@ async def run_portal_api(portal_key: str, request: Request, api_path: str = "") 
     handler = getattr(module, "handle_portal_api", None)
     if callable(handler):
         payload, body_text = await _surface_request_payload(request)
+        if getattr(request.state, "shared_portal_chat", ""):
+            payload = scope_shared_portal_chat(request, payload)
+            body_text = json.dumps(payload)
         query = dict(request.query_params)
         try:
             result = handler(
@@ -20646,16 +20662,9 @@ def _misc_settings_payload() -> Dict[str, Any]:
 
 
 def _advanced_settings_payload() -> Dict[str, Any]:
-    verba_registry_module.ensure_verbas_loaded()
-    registry_snapshot = verba_registry_module.get_verba_registry_snapshot()
-    admin_plugin_options = sorted(
-        str(plugin_id or "").strip()
-        for plugin_id in registry_snapshot.keys()
-        if str(plugin_id or "").strip()
-    )
     tater_api_settings = _load_tater_api_settings(include_secret=False)
     return {
-        "admin_plugin_options": admin_plugin_options,
+        "admin_plugin_options": verba_registry_module.get_installed_verba_ids(),
         "admin_only_plugins": sorted(get_admin_only_plugins(redis_client)),
         "admin_only_plugins_defaults": sorted(DEFAULT_ADMIN_ONLY_PLUGINS),
         "tater_api_enabled": bool(tater_api_settings.get("enabled")),
@@ -20713,7 +20722,12 @@ def get_hydra_settings() -> Dict[str, Any]:
 
 @app.get("/api/settings/spud-link")
 def get_spud_link_settings() -> Dict[str, Any]:
-    return _spud_link_public_settings_payload()
+    return _spud_link_settings_payload()
+
+
+@app.get("/api/settings/spud-link/status")
+def get_spud_link_admin_status() -> Dict[str, Any]:
+    return {"ok": True, "spud_link": _spud_link_settings_payload()}
 
 
 @app.get("/api/settings")
@@ -20911,7 +20925,7 @@ def get_settings() -> Dict[str, Any]:
         "catalog": integration_shop_snapshot.get("catalog") or [],
         "updates_available": integration_shop_snapshot.get("updates_available") or 0,
     }
-    spud_link_settings = _spud_link_public_settings_payload()
+    spud_link_settings = _spud_link_settings_payload()
 
     return {
         **_general_settings_payload(),
@@ -21505,7 +21519,7 @@ async def get_runtime_tts_named_asset(asset_id: str, filename: str) -> Response:
 def _runtime_media_proxy_response(asset_id: str, filename: str, request: Request) -> Response:
     import requests as http_requests
 
-    from media_playback import get_runtime_media_proxy_source
+    from tater.audio.playback import get_runtime_media_proxy_source
 
     row = get_runtime_media_proxy_source(asset_id)
     source_url = str(row.get("source_url") or "").strip() if isinstance(row, dict) else ""
@@ -22125,6 +22139,12 @@ def get_huggingface_model_detail(
     preferred_gguf = _hf_browser_preferred_gguf(files)
     preferred_mmproj = _hf_browser_preferred_mmproj(files, preferred_gguf)
     effective_model_id = _hf_browser_effective_model_id(provider_token, repo, preferred_gguf)
+    base_files = [str(row["path"]) for row in files if row["is_gguf"] and not row["is_mmproj"]]
+    drafts = _hf_browser_draft_candidates(api, repo, info, files) if base_files and not decision_type else []
+    companions = {
+        filename: matches for filename in base_files
+        if (matches := _hf_browser_matching_drafts(repo, filename, drafts))
+    }
     return {
         "provider": provider_token,
         "provider_label": _hydra_llm_provider_label(provider_token),
@@ -22136,8 +22156,48 @@ def get_huggingface_model_detail(
         "supports_decisions": bool(decision_type),
         "decision_type": decision_type,
         "effective_model_id": effective_model_id,
+        "speculative_companions": companions,
         "integration": integration_status,
     }
+
+
+def _hf_browser_download_drafts(requested: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    from huggingface_hub import HfApi
+
+    api = HfApi(token=_hf_browser_token())
+    repo_files = {}
+    installed = {}
+    companions = {}
+    root = _local_llm_model_root(HYDRA_LLM_PROVIDER_LLAMA_CPP)
+    for request in requested:
+        model_id = request["model_id"]
+        repo, _, filename = model_id.partition("::")
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or model_inventory.is_decision_only({"model": model_id}):
+            continue
+        if filename and _local_llm_speculative_profile({"filename": filename})["is_speculative_draft"]:
+            continue
+        if repo not in repo_files:
+            try:
+                info = api.model_info(repo_id=repo, timeout=10)
+                files = _hf_browser_file_rows(info, [])
+                repo_files[repo] = (files, _hf_browser_draft_candidates(api, repo, info, files))
+            except Exception as exc:
+                logger.warning("[huggingface-browser] companion lookup skipped for %s: %s", repo, exc)
+                repo_files[repo] = ([], [])
+        files, candidates = repo_files[repo]
+        filename = filename or _hf_browser_preferred_gguf(files)
+        if not filename or not any(row.get("path") == filename for row in files):
+            continue
+        for draft in _hf_browser_matching_drafts(repo, filename, candidates):
+            source = draft["repo_id"]
+            if source not in installed:
+                cache_dir = root / ("models--" + source.replace("/", "--"))
+                installed[source] = {
+                    name for name, _, _ in model_inventory.cached_gguf_files(cache_dir)
+                }
+            if draft["filename"] not in installed[source]:
+                companions.setdefault(draft["model"], draft)
+    return list(companions.values())
 
 
 @app.post("/api/settings/huggingface/download")
@@ -22148,6 +22208,7 @@ def start_huggingface_model_download(request: HfModelDownloadRequest) -> Dict[st
 
     targets: List[Dict[str, Any]] = []
     requested: List[Dict[str, Any]] = []
+    companion_sources: List[Dict[str, Any]] = []
     decision_repo_types: Dict[str, str] = {}
     for item in requested_items:
         provider_token = _hf_browser_download_provider(
@@ -22210,6 +22271,19 @@ def start_huggingface_model_download(request: HfModelDownloadRequest) -> Dict[st
                 "task": task_token,
             }
         )
+        if item.include_speculative_drafts and task_token != "decision":
+            companion_sources.append(requested[-1])
+
+    companions = []
+    if companion_sources:
+        try:
+            companions = _hf_browser_download_drafts(companion_sources)
+        except Exception as exc:
+            logger.warning("[huggingface-browser] speculative drafts could not be checked: %s", exc)
+    targets.extend(
+        {"provider": HYDRA_LLM_PROVIDER_LLAMA_CPP, "model": row["model"], "roles": ["Speculative draft"]}
+        for row in companions
+    )
 
     targets = _dedupe_hf_llm_warmup_targets(targets)
     result = _start_hf_llm_warmup(
@@ -22218,6 +22292,7 @@ def start_huggingface_model_download(request: HfModelDownloadRequest) -> Dict[st
         load_models=False,
     )
     result["queued_count"] = len(targets)
+    result["speculative_companions"] = companions
     result["requested"] = requested
     if len(requested) == 1:
         result.update(requested[0])
@@ -22863,7 +22938,7 @@ def _room_media_player_current_values(registry: Dict[str, Any]) -> List[str]:
 
 def _room_media_player_options(registry: Dict[str, Any]) -> List[Dict[str, str]]:
     try:
-        from announcement_targets import build_announcement_target_options
+        from tater.audio.announcements import build_announcement_target_options
 
         homeassistant_module = _integration_module("homeassistant", auto_restore=False)
         homeassistant_config = (
@@ -22925,47 +23000,50 @@ def update_settings_integrations_rooms(payload: IntegrationRoomActionRequest) ->
     action = str(payload.action or "").strip().lower()
     data = payload.payload if isinstance(payload.payload, dict) else {}
     try:
-        if action == "create_room":
-            return _settings_integration_room_result(create_integration_room(data.get("name"), redis_client))
-        if action in {"rename_room", "merge_room"}:
-            return _settings_integration_room_result(rename_integration_room(data.get("room_id"), data.get("name"), redis_client))
-        if action in {"set_room_preferred_media_player", "set_preferred_media_player"}:
-            return _settings_integration_room_result(
-                set_integration_room_preferred_media_player(
-                    data.get("room_id"),
-                    data.get("target") or data.get("preferred_media_player"),
-                    redis_client,
-                    room_name=data.get("room_name") or data.get("name") or "",
+        with _integration_room_action_lock:
+            if action == "create_room":
+                return _settings_integration_room_result(create_integration_room(data.get("name"), redis_client))
+            if action == "remove_room":
+                return _settings_integration_room_result(remove_integration_room(data.get("room_id"), redis_client))
+            if action in {"rename_room", "merge_room"}:
+                return _settings_integration_room_result(rename_integration_room(data.get("room_id"), data.get("name"), redis_client))
+            if action in {"set_room_preferred_media_player", "set_preferred_media_player"}:
+                return _settings_integration_room_result(
+                    set_integration_room_preferred_media_player(
+                        data.get("room_id"),
+                        data.get("target") or data.get("preferred_media_player"),
+                        redis_client,
+                        room_name=data.get("room_name") or data.get("name") or "",
+                    )
                 )
-            )
-        if action in {"clear_room_preferred_media_player", "clear_preferred_media_player"}:
-            return _settings_integration_room_result(
-                clear_integration_room_preferred_media_player(data.get("room_id"), redis_client)
-            )
-        if action in {"assign_device_room", "move_device"}:
-            return _settings_integration_room_result(
-                assign_integration_device_room(
-                    data.get("integration_id"),
-                    data.get("device_id"),
-                    room_id=data.get("room_id") or "",
-                    room_name=data.get("room_name") or data.get("name") or "",
-                    client=redis_client,
+            if action in {"clear_room_preferred_media_player", "clear_preferred_media_player"}:
+                return _settings_integration_room_result(
+                    clear_integration_room_preferred_media_player(data.get("room_id"), redis_client)
                 )
-            )
-        if action in {"clear_device_room", "use_integration_room"}:
-            return _settings_integration_room_result(clear_integration_device_room(data.get("integration_id"), data.get("device_id"), redis_client))
-        if action in {"rename_device", "rename_integration_device"}:
-            return _settings_integration_room_result(
-                rename_integration_device(
-                    data.get("integration_id"),
-                    data.get("device_id"),
-                    data.get("name"),
-                    redis_client,
+            if action in {"assign_device_room", "move_device"}:
+                return _settings_integration_room_result(
+                    assign_integration_device_room(
+                        data.get("integration_id"),
+                        data.get("device_id"),
+                        room_id=data.get("room_id") or "",
+                        room_name=data.get("room_name") or data.get("name") or "",
+                        client=redis_client,
+                    )
                 )
-            )
-        if action in {"clear_device_name", "use_integration_device_name"}:
-            return _settings_integration_room_result(clear_integration_device_name(data.get("integration_id"), data.get("device_id"), redis_client))
-        raise ValueError("Unknown room action.")
+            if action in {"clear_device_room", "use_integration_room"}:
+                return _settings_integration_room_result(clear_integration_device_room(data.get("integration_id"), data.get("device_id"), redis_client))
+            if action in {"rename_device", "rename_integration_device"}:
+                return _settings_integration_room_result(
+                    rename_integration_device(
+                        data.get("integration_id"),
+                        data.get("device_id"),
+                        data.get("name"),
+                        redis_client,
+                    )
+                )
+            if action in {"clear_device_name", "use_integration_device_name"}:
+                return _settings_integration_room_result(clear_integration_device_name(data.get("integration_id"), data.get("device_id"), redis_client))
+            raise ValueError("Unknown room action.")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -24583,4 +24661,4 @@ def update_hydra_settings(payload: HydraSettingsRequest, response: Response) -> 
 def update_spud_link_settings(payload: SpudLinkSettingsRequest, response: Response) -> Dict[str, Any]:
     updates = payload.model_dump(exclude_none=True)
     update_settings(AppSettingsRequest(**updates), response)
-    return _spud_link_public_settings_payload()
+    return _spud_link_settings_payload()

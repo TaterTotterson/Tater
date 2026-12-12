@@ -27,26 +27,24 @@ into arbitrary numbered parts.
 
 ## Compatibility
 
-Root files such as `helpers.py`, `verba_base.py`, `speech_tts.py`, and
-`tateros_app.py` are compatibility entry points. Installed Cores, Portals, and
-Verbas can keep importing their original names. Both import paths resolve to the
-same module object, sharing caches, locks, Redis clients, classes, and mutable
-state. Implementation modules publish their legacy alias before importing
-dependencies to preserve existing circular-import behavior.
+The root Python files are standalone entry points for older launchers, workers,
+and extension author scripts. The list is maintained as
+`STANDALONE_ENTRY_POINTS` in `tater/_compat.py`.
 
-Edit implementations under `tater/`; do not add application logic to the root
-forwarding files. `tater/_compat.py` records the legacy-to-package mapping.
-Existing internal imports through the legacy API remain supported during this
-transition. Package initializers must not eagerly import services.
+Installed Cores, Portals, Integrations, and Verbas can keep importing their
+original names. Tater installs those aliases when its package loads, and they
+resolve on demand to the same module objects as the package imports. They share
+the same caches, locks, Redis clients, classes, and mutable state. Use the
+package paths for new application code and standalone tools.
 
-`tater_paths.py`, `tater_version.py`, and `tater_runtime_profile.py` remain small
-root-level foundations. `APP_ROOT` remains anchored beside the launch scripts,
-static assets, extension directories, and source release plist. Moving code must
-not change saved-data or model locations.
+App paths, version lookup, and deployment profiles live under `tater/runtime/`.
+`APP_ROOT` points to the directory containing the launch scripts, static assets
+and extension folders in both the source and packaged app layouts.
 
-The web launcher uses `tater.web.application:app`; `tateros_app:app` continues to
-work. Face, speech, and model worker processes retain their root script entry
-points, including when launched from a different working directory.
+The web launcher uses `tater.web.application:app`. Tater starts its workers as
+`tater.identity.worker`, `tater.audio.worker`, and `tater.llm.worker` from the
+application directory. The earlier web import name and worker scripts still
+work for older launchers.
 
 ## Checks
 

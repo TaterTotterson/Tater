@@ -161,6 +161,8 @@ async function togglePause() {
   paused.value = !paused.value;
   if (paused.value) {
     clearPoll();
+    requestId += 1;
+    loading.value = false;
     status.value = `Paused · ${visibleEntries.value.length} visible lines`;
   } else {
     await refresh(false);
@@ -176,7 +178,7 @@ function toggleAutoScroll() {
 
 function clearView() {
   entries.value = [];
-  status.value = "Visible log view cleared. Live tail will continue.";
+  status.value = paused.value ? "Visible log view cleared. Live tail is paused." : "Visible log view cleared. Live tail will continue.";
 }
 
 async function copyVisible() {
@@ -212,62 +214,58 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="tset-resource tlogs">
-    <section class="tv-panel tlogs-console">
-      <header class="tlogs-head">
-        <div>
-          <span class="tv-eyebrow">Live application stream</span>
-          <h2>Runtime console</h2>
-          <p>Backend messages, warnings, errors, and Core or Portal activity update automatically.</p>
-        </div>
-        <span class="tv-live-pill" :class="{ warning: paused || Boolean(error) }"><i />{{ error ? "Connection issue" : paused ? "Paused" : "Live" }}</span>
-      </header>
+  <section class="tpa-section tsys-settings tlogs">
+    <header class="tpa-heading">
+      <h2>Application logs</h2>
+      <span class="tpa-status" :class="paused || error ? 'pending' : 'good'">{{ error ? "Connection issue" : paused ? "Paused" : "Live" }}</span>
+    </header>
+    <div class="tpa-grid">
+      <label class="tpa-field">Level
+        <select v-model="level" @change="resetTail">
+          <option value="">All levels</option>
+          <option value="info">Info+</option>
+          <option value="warning">Warning+</option>
+          <option value="error">Error+</option>
+          <option value="critical">Critical</option>
+        </select>
+      </label>
+      <label class="tpa-field">Logger
+        <input v-model="loggerName" type="text" list="tlogs-logger-options" placeholder="Filter logger name" @change="resetTail" @keydown.enter.prevent="resetTail" />
+        <datalist id="tlogs-logger-options"><option v-for="name in loggerOptions" :key="name" :value="name" /></datalist>
+      </label>
+    </div>
 
-      <div class="tv-metrics tlogs-summary">
-        <div><span>Visible</span><strong>{{ visibleEntries.length }}</strong></div>
-        <div><span>Warnings</span><strong>{{ warningCount }}</strong></div>
-        <div><span>Errors</span><strong>{{ errorCount }}</strong></div>
-        <div><span>Cursor</span><strong>{{ nextSeq }}</strong></div>
-      </div>
-
-      <div class="tlogs-actions">
+    <div class="tpa-heading">
+      <div class="tpa-actions" role="group" aria-label="Live log controls">
         <button class="tv-button" type="button" :disabled="loading" @click="resetTail">{{ loading ? "Refreshing…" : "Refresh" }}</button>
-        <button class="tv-button" :class="{ active: paused }" type="button" @click="togglePause">{{ paused ? "Resume" : "Pause" }}</button>
-        <button class="tv-button" :class="{ active: autoScroll }" type="button" @click="toggleAutoScroll">Auto-scroll {{ autoScroll ? "on" : "off" }}</button>
+        <button class="tv-button" type="button" :aria-pressed="paused" @click="togglePause">{{ paused ? "Resume" : "Pause" }}</button>
+        <button class="tv-button" type="button" :aria-pressed="autoScroll" @click="toggleAutoScroll">Auto-scroll {{ autoScroll ? "on" : "off" }}</button>
+      </div>
+      <div class="tpa-actions" role="group" aria-label="Visible log controls">
         <button class="tv-button" type="button" @click="copyVisible">Copy visible</button>
-        <button class="tv-button danger" type="button" @click="clearView">Clear view</button>
+        <button class="tv-button" type="button" @click="clearView">Clear view</button>
       </div>
+    </div>
 
-      <div class="tlogs-filters">
-        <label>Level
-          <select v-model="level" @change="resetTail">
-            <option value="">All levels</option>
-            <option value="info">Info+</option>
-            <option value="warning">Warning+</option>
-            <option value="error">Error+</option>
-            <option value="critical">Critical</option>
-          </select>
-        </label>
-        <label>Logger
-          <input v-model="loggerName" type="text" list="tlogs-logger-options" placeholder="Filter logger name" @change="resetTail" @keydown.enter.prevent="resetTail" />
-          <datalist id="tlogs-logger-options"><option v-for="name in loggerOptions" :key="name" :value="name" /></datalist>
-        </label>
-        <span class="tlogs-status" :class="{ error: Boolean(error) }" aria-live="polite">{{ status }}</span>
-      </div>
-
-      <div ref="logElement" class="app-log-events tlogs-events" role="log" aria-live="polite">
-        <article v-for="entry in visibleEntries" :key="entry.seq" class="app-log-line" :class="entry.level">
-          <span class="app-log-time">{{ timeLabel(entry.ts) }}</span>
-          <span class="app-log-level">{{ entry.level.toUpperCase() }}</span>
-          <div class="app-log-body">
-            <strong>{{ entry.logger }}</strong>
-            <small v-if="location(entry)">{{ location(entry) }}</small>
-            <pre>{{ entry.display || entry.message }}</pre>
-            <pre v-if="entry.exception" class="app-log-exception">{{ entry.exception }}</pre>
-          </div>
-        </article>
-        <div v-if="!visibleEntries.length" class="app-log-empty">{{ loading ? "Loading application logs…" : "No logs match these filters yet." }}</div>
-      </div>
-    </section>
+    <div ref="logElement" class="tpa-list tlogs-events" role="log" aria-label="Application log entries">
+      <article v-for="entry in visibleEntries" :key="entry.seq" class="tsys-log-row">
+        <time class="tpa-muted">{{ timeLabel(entry.ts) }}</time>
+        <span class="tpa-status" :class="{ pending: ['warning', 'warn'].includes(entry.level), 'tsys-log-error': ['error', 'critical'].includes(entry.level) }">{{ entry.level.toUpperCase() }}</span>
+        <div class="tsys-log-body">
+          <strong>{{ entry.logger }}</strong>
+          <small v-if="location(entry)" class="tpa-muted">{{ location(entry) }}</small>
+          <pre>{{ entry.message || entry.display }}</pre>
+          <details v-if="entry.exception" class="tsys-disclosure">
+            <summary>Error details</summary>
+            <pre>{{ entry.exception }}</pre>
+          </details>
+        </div>
+      </article>
+      <p v-if="!visibleEntries.length" class="tv-empty">{{ loading ? "Loading application logs…" : "No logs match these filters yet." }}</p>
+    </div>
+    <div class="tpa-heading tpa-muted">
+      <p :class="{ 'tsys-log-error': Boolean(error) }" aria-live="polite">{{ status }}</p>
+      <p>Cursor {{ nextSeq }}</p>
+    </div>
   </section>
 </template>

@@ -71,16 +71,17 @@ class TaterBuildVersionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             app_contents = pathlib.Path(tmp) / "Tater.app" / "Contents"
-            module_file = app_contents / "Resources" / "TaterSource" / "tater_version.py"
-            module_file.parent.mkdir(parents=True)
-            module_file.touch()
+            source = app_contents / "Resources" / "TaterSource"
+            source.mkdir(parents=True)
             with (app_contents / "Info.plist").open("wb") as handle:
                 plistlib.dump({"CFBundleShortVersionString": "123.4"}, handle)
 
-            self.assertEqual(
-                resolve_tater_version(module_file=module_file, environment={}),
-                "123.4",
-            )
+            for entry in ("tater_version.py", "tater/runtime/version.py"):
+                with self.subTest(entry=entry):
+                    self.assertEqual(
+                        resolve_tater_version(module_file=source / entry, environment={}),
+                        "123.4",
+                    )
 
     def test_environment_override_accepts_a_tag_style_version(self) -> None:
         from tater_version import resolve_tater_version

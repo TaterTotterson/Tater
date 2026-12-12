@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from verba_supersession import replacement_for_verba
+from tater.extensions.supersession import replacement_for_verba
 
 
 def _load_integration_registry():

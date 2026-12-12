@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from helpers import redis_client
-from integration_registry import (
+from tater.llm.runtime import redis_client
+from tater.extensions.integrations import (
     get_integration_device_registry,
     run_integration_device_action,
 )
-from little_spud_home import (
+from tater.spudlink.home import (
     CONTROL_ACTIONS,
     build_satellite_climate_snapshot,
     home_action_payload,

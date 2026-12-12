@@ -2,7 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { getJson, postJson } from "../../../shared/api";
 import type { JsonRow } from "../../types";
-import { useVoiceRuntimeUpdates } from "../voice/runtime";
+import FocusedWorkspace from "../FocusedWorkspace.vue";
+import ModelFields from "./ModelFields.vue";
+import { filterFormSections, itemForms, sectionsToValues, useVoiceRuntimeUpdates, wakeSoundKeys } from "../voice/runtime";
 
 const props = defineProps<{
   runtimeEndpoint: string;
@@ -12,12 +14,14 @@ const props = defineProps<{
 const emit = defineEmits<{
   notify: [message: string, tone?: string];
   dirty: [];
+  save: [];
 }>();
 
 const loading = ref(false);
 const busy = ref("");
 const error = ref("");
 const payload = ref<JsonRow>({});
+const area = ref<"trainer" | "overrides" | "">("");
 const wakeForm = ref<JsonRow | null>(null);
 const trainerSettingsForm = ref<JsonRow | null>(null);
 const trainer = ref<JsonRow | null>(null);
@@ -39,6 +43,10 @@ let pairingTimer: number | null = null;
 const headerStats = computed<JsonRow[]>(() => Array.isArray(payload.value.header_stats) ? payload.value.header_stats : []);
 const wakeFields = computed(() => fieldMap(wakeForm.value));
 const trainerSettingsFields = computed(() => fieldMap(trainerSettingsForm.value));
+const soundSections = computed(() => filterFormSections(itemForms(payload.value, "global_satellite_settings")[0], field => wakeSoundKeys.includes(field.key))
+  .map(section => ({ ...section, label: "Wake sound" })));
+const soundDraft = ref<JsonRow | null>(null);
+const soundValues = computed(() => soundDraft.value ?? sectionsToValues(soundSections.value));
 const wakeEngine = computed(() => String(wakeValues.wake_engine || "micro_wake_word"));
 const detectorMode = computed(() => String(wakeValues.wake_detector_mode || "mww_oww"));
 const mwwEnabled = computed(() => ["mww", "mww_oww", "mww_nww"].includes(detectorMode.value));
@@ -171,6 +179,7 @@ function applyPayload(result: JsonRow, preserveValues = false) {
   trainerSettingsForm.value = forms.find((form) => String(form.group || "") === "global_wake_trainer_settings") || null;
   trainer.value = forms.find((form) => String(form.group || "") === "wake_trainer_link") || null;
   if (!preserveValues) {
+    soundDraft.value = null;
     hydrate(wakeForm.value, wakeValues);
     hydrate(trainerSettingsForm.value, trainerSettingsValues);
     const prefix = detectorMode.value === "mww" ? "" : "oww_";
@@ -279,7 +288,7 @@ async function apply(): Promise<JsonRow> {
     const wakeAction = String(wakeForm.value.save_action || "voice_global_satellite_settings_save");
     const trainerSettingsAction = String(trainerSettingsForm.value.save_action || "voice_global_satellite_settings_save");
     const first = await action(wakeAction, { id: wakeForm.value.id, profile: wakeForm.value.profile || "shared", defer_push: true, values });
-    const second = await action(trainerSettingsAction, { id: trainerSettingsForm.value.id, values: { ...trainerSettingsValues } });
+    const second = await action(trainerSettingsAction, { id: trainerSettingsForm.value.id, values: { ...trainerSettingsValues, ...soundDraft.value } });
     localDirty.value = false;
     await refresh(true);
     const message = String(second.message || first.message || "Wake Word settings applied to all connected satellites.");
@@ -292,6 +301,11 @@ async function apply(): Promise<JsonRow> {
   } finally {
     busy.value = "";
   }
+}
+
+function changeSound(key: string, value: unknown) {
+  soundDraft.value = { ...soundValues.value, [key]: value };
+  markDirty();
 }
 
 async function startPairing() {
@@ -385,13 +399,15 @@ defineExpose({ apply, refresh });
     <div v-if="loading" class="tv-notice">Loading live Wake Word settings…</div>
     <div v-if="error" class="tv-notice error">{{ error }}</div>
 
-    <article class="tm-form-card tm-model-area-hero tm-wake-hero">
-      <div class="tm-model-area-hero-copy"><span class="tv-eyebrow">Wake pipeline</span><h3>One phrase. Every room.</h3><p>Manage the wake model and trainer used by your satellites.</p></div>
-      <div class="tm-model-area-status"><span><i class="ready" />{{ connected }} connected</span><span>{{ activeWakeLabel }}</span></div>
-    </article>
-
     <article v-if="wakeForm" class="tm-form-card tm-wake-engine-card">
-      <header><div><h3>microWakeWord model</h3><p>Choose the wake phrase shared by your satellites.</p></div></header>
+      <header class="tvoice-bar"><div><h2>Wake word</h2><p>Choose the wake phrase shared by your satellites.</p></div><small>{{ activeWakeLabel }} · {{ connected }} connected</small></header>
+      <label class="tm-field tm-wake-picker-activation">
+        <span class="tm-field-label">Wake engine</span>
+        <select :value="wakeEngine" :disabled="Boolean(busy)" @change="chooseWakeEngine(($event.target as HTMLSelectElement).value)">
+          <option v-for="option in optionsFor(wakeFields.wake_engine)" :key="optionValue(option)" :value="optionValue(option)">{{ optionLabel(option) }}</option>
+        </select>
+        <small v-if="wakeEngine !== 'micro_wake_word'">{{ wakeEngineDetails[wakeEngine]?.short }}</small>
+      </label>
       <section v-if="wakeEngine === 'micro_wake_word'" class="tm-wake-picker">
         <label class="tm-field">
           <span class="tm-field-label">Model source</span>
@@ -441,16 +457,24 @@ defineExpose({ apply, refresh });
           </div>
         </template>
       </section>
-      <label class="tm-field tm-wake-picker-activation">
-        <span class="tm-field-label">Wake engine</span>
-        <select :value="wakeEngine" :disabled="Boolean(busy)" @change="chooseWakeEngine(($event.target as HTMLSelectElement).value)">
-          <option v-for="option in optionsFor(wakeFields.wake_engine)" :key="optionValue(option)" :value="optionValue(option)">{{ optionLabel(option) }}</option>
-        </select>
-        <small v-if="wakeEngine !== 'micro_wake_word'">{{ wakeEngineDetails[wakeEngine]?.short }}</small>
-      </label>
     </article>
 
-    <article v-if="trainerSettingsForm" class="tm-form-card tm-wake-training-card">
+    <ModelFields v-if="soundSections.length" :sections="soundSections" :values="soundValues" :disabled="Boolean(busy)" @change="changeSound" />
+    <div v-if="trainerSettingsForm || trainer || (wakeForm && wakeEngine === 'micro_wake_word')" class="tvoice-list">
+      <section v-if="trainerSettingsForm || trainer" class="tvoice-bar tvoice-row">
+        <div><h3>Wake trainer</h3><p>{{ trainerSettingsValues.capture_wake_audio || trainerSettingsValues.capture_close_misses ? 'Audio capture on' : 'Audio capture off' }}<template v-if="trainer?.linked"> · Automatic model updates on</template></p></div>
+        <button class="tv-button" type="button" @click="area = 'trainer'">Configure wake trainer</button>
+      </section>
+      <section v-if="wakeForm && wakeEngine === 'micro_wake_word'" class="tvoice-bar tvoice-row">
+        <div><h3>Wake model overrides</h3><p>Adjust detector sensitivity and response time.</p></div>
+        <button class="tv-button" type="button" @click="area = 'overrides'">Configure overrides</button>
+      </section>
+    </div>
+
+    <FocusedWorkspace :open="Boolean(area)" :title="area === 'trainer' ? 'Wake trainer' : 'Wake model overrides'" back-label="Wake word" @close="area = ''">
+    <div v-if="error" class="tv-notice error" role="alert">{{ error }}</div>
+    <div class="tm-stack">
+    <article v-if="area === 'trainer' && trainerSettingsForm" class="tm-form-card tm-wake-training-card">
       <header><div><h3>Send audio to trainer</h3><p>Satellites upload directly to the trainer URL. No link required.</p></div></header>
       <div class="tm-wake-feedback-grid">
         <label class="tm-wake-toggle-card"><span><strong>Good wakes</strong><small>Send confirmed wakes to improve recognition.</small></span><input v-model="trainerSettingsValues.capture_wake_audio" type="checkbox" :disabled="Boolean(busy)" @change="update(trainerSettingsValues, 'capture_wake_audio', trainerSettingsValues.capture_wake_audio)" /></label>
@@ -459,14 +483,14 @@ defineExpose({ apply, refresh });
       <label class="tm-field tm-field-wide"><span class="tm-field-label">Trainer URL for audio</span><input v-model="trainerSettingsValues.trainer_app_url" type="url" :placeholder="String(trainerSettingsFields.trainer_app_url?.placeholder || 'http://trainer.local:8789')" :disabled="Boolean(busy)" @input="update(trainerSettingsValues, 'trainer_app_url', trainerSettingsValues.trainer_app_url)" /><small>The destination for the wake clips selected above.</small></label>
     </article>
 
-    <article v-if="trainer" class="tm-form-card tm-wake-auto-training-card">
+    <article v-if="area === 'trainer' && trainer" class="tm-form-card tm-wake-auto-training-card">
       <header><div><span class="tv-eyebrow">Optional · Auto-training</span><h3>Auto-training link</h3><p>Automatically apply newly trained wake models. Audio uploads do not need this link.</p></div><span class="tm-speech-status-chip">{{ trainer.status_label }}</span></header>
       <div v-if="trainer?.linked" class="tm-wake-trainer-linked"><div><i>✓</i><span><strong>{{ trainer.trainer_name }}</strong><small>Last model: {{ trainer.last_wake_word || "No model published yet" }} · {{ trainer.last_publish_at || "Waiting for first publish" }}</small></span></div><button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="unlinkTrainer">Unlink</button></div>
       <div v-else class="tm-wake-trainer-link"><div><i>↗</i><span><strong>Allow model updates from your trainer</strong><small>Use the trainer’s Auto tab and a short pairing code.</small></span></div><div class="tm-inline-actions"><button class="tv-button" type="button" :disabled="Boolean(busy)" @click="startPairing">{{ pairing ? "Restart pairing" : "Link for auto-training" }}</button><button v-if="pairing && pairingState === 'waiting'" class="tv-button" type="button" :disabled="Boolean(busy)" @click="checkPairing">Check link</button></div></div>
       <div v-if="pairing && !trainer?.linked" class="tm-pairing-box" :class="{ expired: pairingState === 'expired' }"><span>Pairing code</span><strong>{{ pairingState === "expired" ? "Expired" : pairingCode || "Creating…" }}</strong><small v-if="pairingState === 'waiting'">Expires in {{ formatPairingTime(pairingRemaining) }}</small><small v-else-if="pairingState === 'expired'">Restart pairing to create a new code.</small><a v-if="pairing.pairing_url || pairing.url" :href="String(pairing.pairing_url || pairing.url)" target="_blank" rel="noreferrer">Open trainer pairing</a></div>
     </article>
 
-    <article v-if="wakeForm && wakeEngine === 'micro_wake_word'" class="tm-form-card tm-wake-tuning-card">
+    <article v-if="area === 'overrides' && wakeForm && wakeEngine === 'micro_wake_word'" class="tm-form-card tm-wake-tuning-card">
       <header><div><h3>Wake model overrides</h3><p>Each active engine starts with the values validated by its selected bundle. Enable an override only when you want to trade sensitivity, false wakes, or response time.</p></div><span class="tm-speech-status-chip">{{ activeWakeLabel }}</span></header>
       <div class="tm-wake-tuning-grid">
         <section v-if="mwwEnabled" class="tm-wake-tuning-model" :class="{ active: Boolean(wakeValues.mww_tuning_override_enabled) }">
@@ -498,6 +522,8 @@ defineExpose({ apply, refresh });
       </div>
       <div class="tm-wake-model-note">Overrides follow the selected model source, so they work with the built-in word, Wake Bundle Catalog, and custom bundle URLs. Turning an override off immediately restores the bundle’s validated values.</div>
     </article>
-
+    </div>
+    <template #footer><span>{{ localDirty ? "Unsaved changes" : "All changes applied" }}</span><button class="tv-button primary" type="button" :disabled="Boolean(busy) || !localDirty" @click="emit('save')">Apply to satellites</button></template>
+    </FocusedWorkspace>
   </section>
 </template>

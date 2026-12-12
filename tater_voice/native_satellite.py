@@ -1343,7 +1343,7 @@ def _capabilities(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 def _satellite_ducking_payload() -> Dict[str, int]:
     try:
-        from speech_settings import get_speech_settings
+        from tater.audio.settings import get_speech_settings
 
         settings = get_speech_settings()
     except Exception:

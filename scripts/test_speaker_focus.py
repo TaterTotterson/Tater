@@ -73,22 +73,61 @@ class SpeakerFocusTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_fresh_confirmed_target_silence_ends_a_turn(self):
         turn = self.turn(lambda _: (True, .78), extract=False)
+        silence = bytes(focus.FRAME_BYTES)
+        turn.is_speech = lambda frame: frame != silence
         turn.output[:] = self.active
         turn._schedule_confirmation()
         await turn.confirmation_task
-        turn.output.extend(b"\x00\x00" * 18000)
+        turn.output.extend(silence * 57)
         size = len(turn.output)
-        self.assertEqual(turn.endpoint_silence(size, .72), 1.12)
+        self.assertAlmostEqual(turn.endpoint_silence(size, .72), 1.14)
         self.assertEqual(turn.endpoint_silence(size + 9000, .72), 0.0)
         self.assertEqual(turn.endpoint_silence(size, 1.2), 0.0)
-        turn.output[-focus.FRAME_BYTES:] = self.active[-focus.FRAME_BYTES:]
-        self.assertEqual(turn.endpoint_silence(size, .72), 0.0)
+        turn.output.extend(self.active[:focus.FRAME_BYTES])
+        self.assertAlmostEqual(turn.endpoint_silence(len(turn.output), .72), 1.16)
+        turn.output.extend(self.active[:3 * focus.FRAME_BYTES])
+        self.assertEqual(turn.endpoint_silence(len(turn.output), .72), 0.0)
         self.assertEqual(await turn.extracted_audio(bytes(turn.output)), b"")
+
+    async def test_live_audio_replays_the_start_and_excludes_the_background_tail(self):
+        turn = self.turn(lambda _: (True, .78))
+        silence = bytes(focus.FRAME_BYTES)
+        turn.is_speech = lambda frame: frame != silence
+        turn.output[:] = silence * 3 + self.active
+        turn.scheduled = len(turn.output)
+        turn._schedule_confirmation()
+        self.assertEqual(turn.live_audio(0), b"")
+        await turn.confirmation_task
+        prefix = turn.live_audio(0)
+        self.assertEqual(prefix, silence * 3 + self.active)
+
+        turn.output.extend(silence * 60)
+        turn.scheduled = len(turn.output)
+        self.assertEqual(turn.live_audio(len(prefix)), silence * 9)
+        self.assertAlmostEqual(turn.endpoint_silence(len(turn.output), .72), 1.2)
+        raw = b"\xd0\x07" * (len(turn.output) // 2)
+        self.assertEqual(await turn.extracted_audio(raw), prefix + silence * 9)
+
+    async def test_preselected_speaker_can_confirm_from_the_marked_wake_phrase(self):
+        turn = self.automatic_turn(lambda _: ("second", .72))
+        target = turn.voices["second"]
+        turn.voiceprint, turn.confirm_voice, turn.speaker_name = target.voiceprint, target.confirm, target.name
+        turn.stream = FakeStream()
+        turn.add_wake_audio(self.active)
+        turn.finish_wake_audio()
+        await turn.selection_task
+        command = self.active[:focus.MIN_CONFIRMATION_BYTES]
+        turn.output[:] = command
+        turn.scheduled = len(command)
+        turn.observe(bytearray(command))
+        self.assertEqual(turn.wake_score, .72)
+        await turn.confirmation_task
+        self.assertEqual(turn.live_audio(0), command)
 
     def automatic_turn(self, wake_match=None, *, first=.77, second=.61):
         voices = {
-            "first": focus.FocusVoice("First", voiceprint(), lambda _: (True, first)),
-            "second": focus.FocusVoice("Second", voiceprint(), lambda _: (True, second)),
+            "first": focus.FocusVoice("First", voiceprint(), lambda _: (True, first), speaker_id="first"),
+            "second": focus.FocusVoice("Second", voiceprint(), lambda _: (True, second), speaker_id="second"),
         }
         return focus.SpeakerFocusTurn(
             Path("/unused"), None, None, endpoint=True, extract=True,
@@ -123,14 +162,29 @@ class SpeakerFocusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(turn.speaker_name, "Second")
         match_wake.assert_called_once()
 
-    async def test_short_wake_leaves_selection_to_the_command(self):
+    async def test_short_wake_is_combined_with_early_command_but_never_reaches_stt(self):
         match_wake = mock.Mock(return_value=("second", .83))
         turn = self.automatic_turn(match_wake)
-        turn.add_wake_audio(self.active[:focus.MIN_WAKE_REFERENCE_BYTES - focus.FRAME_BYTES])
+        wake = b"\xd0\x07" * (12 * focus.FRAME_BYTES // 2)
+        turn.add_wake_audio(wake)
         turn.finish_wake_audio()
         self.assertIsNone(turn.selection_task)
         self.assertFalse(turn.wake_pending)
         match_wake.assert_not_called()
+
+        command = self.active[:48 * focus.FRAME_BYTES]
+        with mock.patch.object(focus, "_open_stream", return_value=(FakeStream(), command)) as start:
+            turn.observe(bytearray(command))
+            await turn.selection_task
+            turn.observe(bytearray(command))
+            await turn.task
+            turn.observe(bytearray(command))
+            self.assertEqual(turn.live_audio(0), command)
+            self.assertEqual(await turn.extracted_audio(command), command)
+        match_wake.assert_called_once_with(wake + command)
+        start.assert_called_once_with(Path("/unused"), turn.voices["second"].voiceprint, command)
+        self.assertEqual(turn.selection_source, "wake_command")
+        self.assertEqual(turn.speaker_id, "second")
 
     async def test_weak_or_missing_wake_can_select_from_filtered_command(self):
         for complete in (True, False):
@@ -149,10 +203,28 @@ class SpeakerFocusTests(unittest.IsolatedAsyncioTestCase):
                     turn.observe(bytearray(command))
                     await turn.selection_task
                     turn._collect_selection()
+                    if complete:
+                        self.assertFalse(turn.confirmed)
+                        turn.observe(bytearray(command))
+                        await turn.selection_task
+                        turn._collect_selection()
                 self.assertTrue(turn.confirmed)
                 self.assertEqual(turn.speaker_name, "First")
                 self.assertEqual(turn.selection_source, "command")
                 self.assertEqual(await turn.extracted_audio(command), command)
+
+    async def test_followup_confirms_short_speech_for_its_existing_target(self):
+        confirm = mock.Mock(return_value=(True, .80))
+        turn = focus.SpeakerFocusTurn(
+            Path("/unused"), voiceprint(), confirm, endpoint=False, extract=True,
+            speaker_id="original", followup=True,
+        )
+        turn.stream = FakeStream()
+        answer = self.active[:14 * focus.FRAME_BYTES] + bytes(25 * focus.FRAME_BYTES)
+        self.assertEqual(await turn.extracted_audio(answer), answer)
+        confirm.assert_called_once_with(answer)
+        self.assertEqual(turn.speaker_id, "original")
+        self.assertEqual(turn.selection_source, "continued_chat")
 
     async def test_two_close_command_matches_leave_audio_and_endpointing_on_normal_path(self):
         turn = self.automatic_turn(first=.77, second=.74)

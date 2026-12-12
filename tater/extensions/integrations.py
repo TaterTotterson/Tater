@@ -433,7 +433,7 @@ def _cache_client(client: Any = None) -> Any:
     if client is not None:
         return client
     try:
-        from helpers import redis_client as shared_redis_client
+        from tater.llm.runtime import redis_client as shared_redis_client
 
         return shared_redis_client
     except Exception:
@@ -492,7 +492,7 @@ def _default_room_store() -> Dict[str, Any]:
 
 def _normalize_room_media_player_target(value: Any) -> str:
     try:
-        from announcement_targets import normalize_announcement_targets
+        from tater.audio.announcements import normalize_announcement_targets
 
         targets = normalize_announcement_targets(value)
         target = _text(targets[0]) if targets else ""
@@ -613,6 +613,9 @@ def _ensure_room(store: Dict[str, Any], *, room_id: Any = "", name: Any = "") ->
     clean_id = _room_slug(room_id or clean_name)
     if not clean_id or clean_id == "unassigned":
         return "unassigned"
+    aliases = store.get("room_aliases") or {}
+    if aliases.get(clean_id) == "unassigned":
+        aliases.pop(clean_id)
     now = time.time()
     existing = rooms.get(clean_id) if isinstance(rooms.get(clean_id), dict) else {}
     rooms[clean_id] = {
@@ -626,6 +629,8 @@ def _ensure_room(store: Dict[str, Any], *, room_id: Any = "", name: Any = "") ->
 
 def _room_display_name(room_id: Any, store: Dict[str, Any], fallback: Any = "") -> str:
     clean_id = _room_slug(room_id)
+    if clean_id == "unassigned":
+        return "Unassigned"
     room = store.get("rooms", {}).get(clean_id) if isinstance(store.get("rooms"), dict) else None
     if isinstance(room, dict) and _text(room.get("name")):
         return _room_name(room.get("name"))
@@ -1909,6 +1914,7 @@ def get_integration_device_registry(
 
 
 def _rebuild_integration_device_registry_cache(client: Any = None, *, source: str = "rooms") -> Dict[str, Any]:
+    generation = bump_integration_device_registry_generation(client)
     cached = get_cached_integration_device_registry(client)
     groups = cached.get("groups") if isinstance(cached.get("groups"), list) else []
     if groups:
@@ -1923,8 +1929,9 @@ def _rebuild_integration_device_registry_cache(client: Any = None, *, source: st
             generated_at=time.time(),
             duration_ms=(time.time() - started) * 1000.0,
             source=source,
+            generation=generation,
         )
-        return save_integration_device_registry_cache(registry, client)
+        return save_integration_device_registry_cache(registry, client, expected_generation=generation)
     return refresh_integration_device_registry_cache(client, source=source)
 
 
@@ -1964,6 +1971,8 @@ def rename_integration_room(room_id: Any, name: Any, client: Any = None) -> Dict
     if not new_name:
         raise ValueError("Room name is required.")
     store = _load_room_store(client)
+    if store["room_aliases"].get(old_id) == "unassigned":
+        raise ValueError("Room not found.")
     old_room = store.get("rooms", {}).get(old_id) if isinstance(store.get("rooms"), dict) else {}
     new_id = _ensure_room(store, name=new_name)
     if new_id == "unassigned":
@@ -1985,6 +1994,47 @@ def rename_integration_room(room_id: Any, name: Any, client: Any = None) -> Dict
     store = _save_room_store(store, client)
     registry = _rebuild_integration_device_registry_cache(client, source="room_rename")
     return {"ok": True, "room_id": new_id, "room_overrides": get_integration_room_overrides(client), "registry": registry}
+
+
+def remove_integration_room(room_id: Any, client: Any = None) -> Dict[str, Any]:
+    clean_id = _room_slug(room_id)
+    if clean_id == "unassigned":
+        raise ValueError("Choose a named room to remove.")
+
+    store = _load_room_store(client)
+    rooms = store["rooms"]
+    aliases = store["room_aliases"]
+    if clean_id in rooms or aliases.get(clean_id) != "unassigned":
+        registry = get_cached_integration_device_registry(client, overlay_runtime_state=False)
+        if not registry and clean_id not in rooms:
+            registry = get_integration_device_registry(client, overlay_runtime_state=False)
+        if clean_id not in rooms and not any(_room_slug(room.get("id")) == clean_id for room in registry.get("rooms") or []):
+            raise ValueError("Room not found.")
+
+        removed_ids = {clean_id}
+        removed_ids.update(alias for alias in aliases if _resolve_room_alias(alias, store) == clean_id)
+        device_rooms = store["device_rooms"]
+
+        # Preserve the move even if this name is later used to create a new room.
+        for device in registry.get("devices") or []:
+            reported = device.get("reported_room_id") or device.get("room_id") or device.get("room")
+            current_room = _device_assigned_room_id(device, store) or _resolve_room_alias(reported, store)
+            keys = _device_room_keys(device)
+            if current_room == clean_id and keys:
+                device_rooms[keys[0]] = "unassigned"
+        for key, assigned_room in device_rooms.items():
+            if assigned_room in removed_ids:
+                device_rooms[key] = "unassigned"
+
+        rooms.pop(clean_id, None)
+        # Some integrations keep reporting the old room for offline or newly discovered devices.
+        for removed_id in removed_ids:
+            aliases[removed_id] = "unassigned"
+            store["room_media_players"].pop(removed_id, None)
+        _save_room_store(store, client)
+
+    registry = _rebuild_integration_device_registry_cache(client, source="room_remove")
+    return {"ok": True, "room_id": clean_id, "room_overrides": get_integration_room_overrides(client), "registry": registry}
 
 
 def get_integration_room_preferred_media_player(room: Any, client: Any = None) -> Dict[str, Any]:
@@ -2012,6 +2062,8 @@ def set_integration_room_preferred_media_player(
 
     store = _load_room_store(client)
     resolved_room_id = _resolve_room_alias(clean_id, store)
+    if resolved_room_id == "unassigned":
+        raise ValueError("Room not found.")
     _ensure_room(store, room_id=resolved_room_id, name=room_name or resolved_room_id.replace("_", " "))
     store.setdefault("room_media_players", {})[resolved_room_id] = {
         "target": normalized_target,
@@ -2060,6 +2112,8 @@ def assign_integration_device_room(
     store = _load_room_store(client)
     selected_room_id = _room_slug(room_id)
     if selected_room_id and selected_room_id != "unassigned":
+        if store["room_aliases"].get(selected_room_id) == "unassigned":
+            raise ValueError("Room not found.")
         if selected_room_id not in (store.get("rooms") or {}):
             _ensure_room(store, room_id=selected_room_id, name=room_name or selected_room_id.replace("_", " "))
     else:

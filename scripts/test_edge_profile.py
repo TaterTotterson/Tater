@@ -62,7 +62,7 @@ class EdgeProfileTests(unittest.TestCase):
         )
 
     def test_edge_defaults_are_remote_and_lightweight(self) -> None:
-        script = "import speech_settings; import tater_voice.voice_pipeline as v; print(speech_settings.DEFAULT_STT_BACKEND, v.DEFAULT_STT_BACKEND, v.DEFAULT_VAD_BACKEND)"
+        script = "from tater.audio import settings; import tater_voice.voice_pipeline as v; print(settings.DEFAULT_STT_BACKEND, v.DEFAULT_STT_BACKEND, v.DEFAULT_VAD_BACKEND)"
         env = os.environ.copy()
         env["TATER_SETUP_PROFILE"] = "edge"
         env["TATER_REMOTE_ONLY"] = "1"

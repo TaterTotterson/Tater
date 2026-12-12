@@ -139,12 +139,15 @@ def refresh_native_satellite_item(
         title = section["title"]
         if title in live_sections:
             merged.append(live_sections.pop(title))
-        elif title == "Transport":
-            continue  # Do not retain counters from an earlier connection.
+        elif title in {"Transport", "Saved Crash Report", "STT Wake Verification"}:
+            continue  # These sections may disappear when the device reports a new status.
         elif title == "Connection":
             merged.append({**section, "rows": [
                 {**row, "value": format_ts_label(runtime.get("last_seen_ts"))}
-                if row.get("label") == "Last Seen" else row for row in section["rows"]
+                if row.get("label") == "Last Seen"
+                else {**row, "value": (runtime.get("metadata") or {}).get("area_name") or "-"}
+                if row.get("label") == "Room / Area" else row
+                for row in section["rows"]
             ]})
         else:
             merged.append(section)
@@ -620,12 +623,12 @@ def satellite_item_forms(status: Dict[str, Any]) -> List[Dict[str, Any]]:
         source = esphome_runtime.text(row.get("source")) or "unknown"
         native_device = source in {"tater_native", "native_satellite"} or selector.startswith("native:")
         connection_transport = esphome_runtime.lower(client_row.get("connection_transport"))
-        if connection_transport not in {"ethernet", "wifi"}:
-            connection_transport = "wifi" if connected else "offline"
+        if connection_transport not in {"ethernet", "wifi", "unknown"}:
+            connection_transport = ("unknown" if native_device else "wifi") if connected else "offline"
         connection_degraded = bool(client_row.get("connection_degraded"))
         connection_note = esphome_runtime.text(client_row.get("connection_note"))
         if not connection_note:
-            connection_note = "Connected by Wi-Fi." if connected else "Satellite is offline."
+            connection_note = "Connected; network status unavailable." if connected else "Satellite is offline."
         host = esphome_runtime.lower(row.get("host")) or ("" if native_device else esphome_runtime.satellite_host_from_selector(selector))
         name = esphome_runtime.text(row.get("name")) or host or selector
         area_name = _satellite_area_name(row)
@@ -696,7 +699,7 @@ def satellite_item_forms(status: Dict[str, Any]) -> List[Dict[str, Any]]:
         info_label = ""
         if native_device:
             connection_rows = [
-                {"label": "Transport", "value": "Native WebSocket"},
+                {"label": "Protocol", "value": "Native WebSocket"},
                 {"label": "Room / Area", "value": area_name or "-"},
                 {"label": "Reply Playback", "value": reply_playback_label or "-"},
                 {"label": "Source", "value": "Tater Native"},

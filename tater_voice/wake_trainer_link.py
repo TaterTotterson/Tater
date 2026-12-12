@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict
 from urllib.parse import urlparse
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 
 LINK_HASH_KEY = "voice_wake_trainer_link"

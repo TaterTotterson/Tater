@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelPresentation } from "./modelPresentation";
 import ModelSelect from "./ModelSelect.vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { getJson, postJson } from "../../../shared/api";
@@ -15,6 +16,33 @@ const props = defineProps<{
 
 const emit = defineEmits<{ dirty: [] }>();
 const area = ref("base");
+const baseIndex = ref<number | null>(null);
+const configuring = ref(false);
+const editingRole = ref("");
+const areas = [
+  { id: "base", label: "Base" },
+  { id: "decision", label: "Decision Router" },
+  { id: "tater-open-webui", label: "Tater Open WebUI" },
+  { id: "spudex", label: "Terminal" },
+  { id: "beast", label: "Beast roles" },
+];
+const detailOpen = computed(() => baseIndex.value !== null || configuring.value || Boolean(editingRole.value));
+
+function selectArea(id: string) {
+  area.value = id;
+  closeDetails();
+}
+function closeDetails() {
+  baseIndex.value = null;
+  configuring.value = false;
+  editingRole.value = "";
+}
+function modelLabel(value: unknown, fallback = "Choose a model") {
+  const id = String(value || "").trim();
+  const installedRow = installed.value.find(row => row.model === id);
+  return id ? modelPresentation(String(installedRow?.label || installedRow?.filename || id), id).name : fallback;
+}
+
 const runtimeProvider = ref("");
 const remoteModels = reactive<Record<string, string[]>>({});
 const remoteBusy = ref("");
@@ -133,11 +161,17 @@ const selectedLlamaBaseRow = computed<JsonRow | null>(() => {
   if (runtimeProvider.value !== "llama_cpp" || !selectedRuntimeModel.value) return null;
   return rawModelsFor("llama_cpp").find((model) => String(model.model || "") === selectedRuntimeModel.value) || { model: selectedRuntimeModel.value };
 });
-const llamaDraftModels = computed(() => {
+const compatibleDraftModels = computed(() => {
   const base = selectedLlamaBaseRow.value;
+  return base ? rawModelsFor("llama_cpp").filter((model) => draftMatchesBase(model, base)) : [];
+});
+const draftCounts = computed(() => Object.entries(speculativeMethods).map(([method, info]) => ({
+  label: info.label,
+  count: compatibleDraftModels.value.filter(model => speculativeMethodForModel(model) === method).length,
+})).filter(({count}) => count > 0));
+const llamaDraftModels = computed(() => {
   const method = normalizedSpeculativeMethod(props.draft.hydra_llama_cpp_speculative_method || "draft-mtp");
-  if (!base || !method) return [];
-  return rawModelsFor("llama_cpp").filter((model) => speculativeMethodForModel(model) === method && draftMatchesBase(model, base));
+  return method ? compatibleDraftModels.value.filter((model) => speculativeMethodForModel(model) === method) : [];
 });
 const selectedDraftCompatible = computed(() => {
   const selected = String(props.draft.hydra_llama_cpp_mtp_draft_model || "");
@@ -270,11 +304,14 @@ function setDraftProvider(key: string, value: string) {
 }
 function addServer() {
   (props.draft.hydra_base_servers as JsonRow[]).push({ provider: "openai_compatible", host: "", port: "", model: "", api_key: "", llama_cpp_slot: "" });
+  baseIndex.value = servers.value.length - 1;
   changed();
 }
 function removeServer(index: number) {
   if (servers.value.length <= 1) return;
   (props.draft.hydra_base_servers as JsonRow[]).splice(index, 1);
+  closeDetails();
+  clearIncompatibleDraft();
   changed();
 }
 function setSpudexMode(mode: string) {
@@ -410,31 +447,46 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="tm-stack tm-llm-workspace">
-    <nav class="tv-tabs tm-inner-tabs tm-llm-tabs" aria-label="LLM model areas">
-      <button type="button" :class="{ active: area === 'base' }" @click="area = 'base'">Base</button>
-      <button type="button" :class="{ active: area === 'decision' }" @click="area = 'decision'">Decision Router</button>
-      <button type="button" :class="{ active: area === 'tater-open-webui' }" @click="area = 'tater-open-webui'">WebUI</button>
-      <button type="button" :class="{ active: area === 'spudex' }" @click="area = 'spudex'">Terminal</button>
-      <button type="button" :class="{ active: area === 'beast' }" @click="area = 'beast'">Beast roles</button>
+    <nav v-if="!detailOpen" class="tv-tabs tm-inner-tabs tm-llm-tabs" aria-label="Chat model settings">
+      <button v-for="tab in areas" :key="tab.id" type="button" :class="{ active: area === tab.id }" :aria-pressed="area === tab.id" @click="selectArea(tab.id)">{{ tab.label }}</button>
     </nav>
+    <button v-else class="tv-button tm-detail-back" type="button" @click="closeDetails">← Back to {{ areas.find(tab => tab.id === area)?.label }}</button>
     <div v-if="remoteError" class="tv-notice error">{{ remoteError }}</div>
 
     <template v-if="area === 'base'">
-      <article v-for="(row, index) in servers" :key="index" class="tm-form-card tm-llm-route-card">
+      <template v-if="baseIndex === null">
+        <header class="tm-workspace-intro">
+          <h2>{{ servers.length > 1 ? "Base model pool" : "Base model" }}</h2>
+          <p>{{ servers.length > 1 ? "Tater rotates requests among these models." : "Used wherever model settings are set to Use Base." }}</p>
+        </header>
+        <div class="tm-workspace-list">
+          <div v-for="(row, index) in servers" :key="index" class="tm-workspace-row">
+            <div><strong>{{ provider(row) === "spud_link" ? "Paired Spud Hub" : modelLabel(row.model) }}</strong><small>{{ providerOption(provider(row)).label }}</small></div>
+            <button type="button" class="tv-button" :class="{ primary: servers.length === 1 }" @click="baseIndex = index">Manage</button>
+          </div>
+        </div>
+        <div class="tm-workspace-actions">
+          <button class="tv-button tm-add-row tm-llm-add-route" type="button" @click="addServer">＋ Add round-robin route</button>
+          <small v-if="servers.length === 1">Add a route to share requests across models.</small>
+        </div>
+      </template>
+      <template v-else>
+      <template v-for="(row, index) in servers" :key="index">
+      <article v-if="baseIndex === index" class="tm-form-card tm-llm-route-card" :class="{ 'tm-base-local-editor': local(provider(row)) }">
         <header>
-          <div><span class="tv-eyebrow">Base route {{ index + 1 }}</span><h3>{{ index === 0 ? "Choose a Base model" : "Additional Base model" }}</h3><p>{{ servers.length > 1 ? "This route shares normal Base requests with every other pool member." : "All normal Base requests use this route until another pool member is added." }}</p></div>
-          <div class="tm-inline-actions"><span class="tm-llm-route-state"><i />Pool member {{ index + 1 }}</span><button v-if="index > 0" class="tv-button danger" type="button" @click="removeServer(index)">Remove</button></div>
+          <div><h2>{{ servers.length > 1 ? "Manage Base route" : "Manage Base model" }}</h2><p>Chat models / Base</p></div>
+          <button v-if="index > 0" class="tv-button danger" type="button" @click="removeServer(index)">Remove route</button>
         </header>
 
         <section class="tm-llm-provider-section">
-          <div class="tm-llm-section-title"><div><strong>Where the model runs</strong><span>Choose this Mac, a connected service, or your paired Spud Hub.</span></div><b>{{ providerOption(provider(row)).label }}</b></div>
-          <div class="tm-llm-provider-picker" role="group" :aria-label="`Base route ${index + 1} provider`">
-            <button v-for="option in providerOptions" :key="option.value" type="button" :class="{ active: provider(row) === option.value }" :aria-pressed="provider(row) === option.value" @click="setProvider(row, option.value)"><i>{{ option.mark }}</i><span><strong>{{ option.label }}</strong><small>{{ option.short }}</small></span><b aria-hidden="true">✓</b></button>
-          </div>
+          <label class="tm-field"><span class="tm-field-label">Provider</span>
+            <select :value="provider(row)" @change="setProvider(row, ($event.target as HTMLSelectElement).value)">
+              <option v-for="option in providerOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+          </label>
         </section>
 
         <section class="tm-llm-connection-card">
-          <header><div><span class="tv-eyebrow">Route settings</span><h4>{{ providerOption(provider(row)).label }}</h4></div><span :class="{ local: local(provider(row)) }">{{ local(provider(row)) ? "On this Tater" : provider(row) === 'spud_link' ? "Paired route" : "Network connection" }}</span></header>
           <div v-if="provider(row) === 'spud_link'" class="tm-llm-route-note"><i>SP</i><div><strong>No model address needed</strong><span>The paired Spud Hub chooses and runs the model for this request.</span></div></div>
           <div v-else class="tm-field-grid tm-llm-route-fields">
             <label v-if="apiProvider(provider(row))" class="tm-field tm-field-wide"><span class="tm-field-label">Host or base URL</span><input v-model="row.host" type="text" placeholder="http://127.0.0.1" @input="changed" /><small>Enter the server address; add the port separately below if needed.</small></label>
@@ -446,23 +498,21 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <details v-if="index === 0" class="tm-llm-thinking-card tset-advanced-section">
-          <summary>Advanced model behavior · Thinking</summary>
-          <header><div><span class="tv-eyebrow">Optional model behavior</span><strong>Model thinking</strong></div><b>Leave off</b></header>
-          <label class="tm-llm-switch tm-llm-thinking-switch">
-            <input v-model="draft.hydra_llm_thinking_enabled" type="checkbox" @change="changed" />
-            <span><strong>Enable model thinking</strong><small>Allow thinking-capable models to generate hidden reasoning before answering or calling tools. This shared setting applies to every Base route, Terminal, Tater Open WebUI, and Hydra role.</small></span>
-            <b>{{ draft.hydra_llm_thinking_enabled ? "On" : "Off" }}</b>
-          </label>
-          <aside class="tm-llm-thinking-advice"><i>!</i><span><strong>Not recommended for Tater</strong><small>Tater already separates planning, response, and verification across its Hydra roles. Model thinking usually duplicates that work, increases response time, and consumes more context. Enable it only when a specific model requires thinking mode.</small></span></aside>
-        </details>
       </article>
-      <button class="tv-button tm-add-row tm-llm-add-route" type="button" @click="addServer">＋ Add round-robin route</button>
+      </template>
 
-      <section v-if="usesLlamaCpp" class="tm-form-card tm-context-shortcut"><label><span><strong>Conversation capacity</strong><small>The shared context available to your model and conversation slots.</small></span><input aria-label="Conversation capacity in tokens" type="number" :min="activeContextConfig.min" :max="activeContextMax" step="256" :value="activeContextTokens" @input="setContextTokens" /></label></section>
-      <details v-if="usesLlamaCpp" class="tm-form-card tm-llm-runtime-card tset-advanced-section">
-        <summary>Advanced model tuning<small>Context, slots, memory estimates, batching, GPU settings, and speculative decoding</small></summary>
-        <header><div><span class="tv-eyebrow">Shared llama.cpp runtime</span><h3>Context and slots</h3><p>Configure the shared context pool and its logical conversation slots together.</p></div><div v-if="selectedRuntimeProviders.length > 1" class="tm-llm-runtime-picker"><button v-for="option in selectedRuntimeProviders" :key="option.value" type="button" :class="{ active: runtimeProvider === option.value }" @click="runtimeProvider = option.value"><i>{{ option.mark }}</i>{{ option.label }}</button></div></header>
+          <section v-if="usesLlamaCpp" class="tm-form-card tm-llm-speculative" :class="{ enabled: draft.hydra_llama_cpp_mtp_enabled }">
+            <header><div><h3>Speculative decoding</h3><p v-if="selectedLlamaBaseRow">Compatibility for {{ selectedLlamaBaseLabel }}.</p></div><label class="tm-llm-feature-toggle"><input v-model="draft.hydra_llama_cpp_mtp_enabled" type="checkbox" aria-label="Enable speculative decoding" @change="changed" /><span><i /></span><b>{{ draft.hydra_llama_cpp_mtp_enabled ? "Enabled" : "Disabled" }}</b></label></header>
+            <p v-if="draftCounts.length" class="tm-draft-availability">Installed for this model: {{ draftCounts.map(({ label, count }) => label + " (" + count + ")").join(", ") }}</p>
+            <div class="tm-llm-speculative-settings">
+              <label class="tm-field"><span class="tm-field-label">Draft method</span><select v-model="draft.hydra_llama_cpp_speculative_method" @change="setSpeculativeMethod"><option value="draft-mtp">Multi-Token Prediction (MTP)</option><option value="draft-dflash">DFlash</option><option value="draft-dspark">DSpark</option></select><small>{{ activeSpeculative.help }}</small></label>
+              <div class="tm-field tm-llm-draft-model"><span class="tm-field-label">Draft model (GGUF)</span><select aria-label="Draft model (GGUF)" v-model="draft.hydra_llama_cpp_mtp_draft_model" :disabled="activeSpeculative.requiresDraft && !llamaDraftModels.length" @change="changed"><option value="">{{ activeSpeculative.requiresDraft ? (llamaDraftModels.length ? "Choose a compatible draft model" : "No compatible drafts available") : "Embedded heads (if supported)" }}</option><option v-for="model in llamaDraftModels" :key="String(model.model)" :value="model.model">{{ model.filename || model.model }}</option></select><small v-if="!selectedLlamaBaseRow">Choose a llama.cpp base model above first.</small><small v-else-if="llamaDraftModels.length" class="tm-llm-draft-match good">{{ llamaDraftModels.length }} compatible {{ activeSpeculative.label }} {{ llamaDraftModels.length === 1 ? "model" : "models" }} for {{ selectedLlamaBaseLabel }}.</small><small v-else class="tm-llm-draft-match warn">No compatible {{ activeSpeculative.label }} sidecar is installed for {{ selectedLlamaBaseLabel }}.</small><small v-if="!selectedDraftCompatible" class="tm-llm-draft-match warn">The previous draft did not match this method or base model and will not be used.</small></div>
+              <label v-if="draft.hydra_llama_cpp_mtp_enabled" class="tm-field tm-llm-draft-tokens"><span class="tm-field-label">Maximum draft tokens</span><div><input v-model="draft.hydra_llama_cpp_mtp_draft_tokens" type="range" min="1" max="16" step="1" @input="changed" /><input v-model="draft.hydra_llama_cpp_mtp_draft_tokens" type="number" min="1" max="16" step="1" @input="changed" /></div><small>{{ activeSpeculative.label }} recommends {{ activeSpeculative.tokens }}.</small></label>
+            </div>
+          </section>
+
+      <section v-if="usesLlamaCpp" class="tm-form-card tm-llm-runtime-card">
+        <header><div><h3>Advanced model settings</h3><p>Shared context and performance for local llama.cpp models.</p></div><div v-if="selectedRuntimeProviders.length > 1" class="tm-llm-runtime-picker"><button v-for="option in selectedRuntimeProviders" :key="option.value" type="button" :class="{ active: runtimeProvider === option.value }" @click="runtimeProvider = option.value"><i>{{ option.mark }}</i>{{ option.label }}</button></div></header>
 
         <section class="tm-llm-context-card" :class="selectedRuntimeProviders.length ? contextTone : ''">
           <section class="tm-llm-context-slot-settings">
@@ -490,23 +540,29 @@ onBeforeUnmount(() => {
             <label class="tm-llm-switch"><input v-model="draft.hydra_llama_cpp_offload_kqv" type="checkbox" @change="changed" /><span><strong>GPU KV offload</strong><small>Keep attention and KV-cache work on the GPU when supported.</small></span><b>{{ draft.hydra_llama_cpp_offload_kqv ? "On" : "Off" }}</b></label>
           </div></section>
 
-          <section class="tm-llm-speculative" :class="{ enabled: draft.hydra_llama_cpp_mtp_enabled }">
-            <header><div><span class="tv-eyebrow">Speed boost</span><h4>Speculative decoding</h4><p>A fast draft predicts tokens and the main model verifies them. It can improve generation speed with a compatible model pair.</p></div><label class="tm-llm-feature-toggle"><input v-model="draft.hydra_llama_cpp_mtp_enabled" type="checkbox" @change="changed" /><span><i /></span><b>{{ draft.hydra_llama_cpp_mtp_enabled ? "Enabled" : "Disabled" }}</b></label></header>
-            <div v-if="draft.hydra_llama_cpp_mtp_enabled" class="tm-llm-speculative-settings">
-              <label class="tm-field"><span class="tm-field-label">Draft method</span><select v-model="draft.hydra_llama_cpp_speculative_method" @change="setSpeculativeMethod"><option value="draft-mtp">Multi-Token Prediction (MTP)</option><option value="draft-dflash">DFlash</option><option value="draft-dspark">DSpark</option></select><small>{{ activeSpeculative.help }}</small></label>
-              <div class="tm-field tm-llm-draft-model"><span class="tm-field-label">Draft model (GGUF)</span><ModelSelect label="Draft model (GGUF)"><select aria-label="Draft model (GGUF)" v-model="draft.hydra_llama_cpp_mtp_draft_model" @change="changed"><option value="">{{ activeSpeculative.requiresDraft ? "Choose a compatible draft model" : "Embedded heads / no sidecar" }}</option><option v-for="model in llamaDraftModels" :key="String(model.model)" :value="model.model">{{ model.filename || model.model }}</option></select></ModelSelect><small v-if="!selectedLlamaBaseRow">Choose a llama.cpp base model above first.</small><small v-else-if="llamaDraftModels.length" class="tm-llm-draft-match good">{{ llamaDraftModels.length }} compatible {{ activeSpeculative.label }} {{ llamaDraftModels.length === 1 ? "model" : "models" }} for {{ selectedLlamaBaseLabel }}.</small><small v-else class="tm-llm-draft-match warn">No compatible {{ activeSpeculative.label }} sidecar is installed for {{ selectedLlamaBaseLabel }}.</small><small v-if="!selectedDraftCompatible" class="tm-llm-draft-match warn">The previous draft did not match this method or base model and will not be used.</small></div>
-              <label class="tm-field tm-llm-draft-tokens"><span class="tm-field-label">Maximum draft tokens</span><div><input v-model="draft.hydra_llama_cpp_mtp_draft_tokens" type="range" min="1" max="16" step="1" @input="changed" /><input v-model="draft.hydra_llama_cpp_mtp_draft_tokens" type="number" min="1" max="16" step="1" @input="changed" /></div><small>{{ activeSpeculative.label }} recommends {{ activeSpeculative.tokens }}.</small></label>
-            </div>
-            <div v-else class="tm-llm-feature-off"><i>↗</i><span><strong>Optional advanced feature</strong><small>Leave this off for the simplest, most compatible llama.cpp setup.</small></span></div>
-          </section>
         </template>
 
-      </details>
-
-      <article v-else class="tm-form-card tm-llm-no-runtime"><i>✓</i><div><h3>No local runtime to tune</h3><p>The selected routes run on an API, remote server, or paired Spud Hub. Their connection settings are already shown above.</p></div></article>
+      </section>
+        <section class="tm-form-card tm-llm-thinking-card">
+          <header><div><h3>Model thinking</h3></div></header>
+          <label class="tm-llm-switch tm-llm-thinking-switch">
+            <input v-model="draft.hydra_llm_thinking_enabled" type="checkbox" @change="changed" />
+            <span><strong>Enable model thinking</strong><small>Allow thinking-capable models to generate hidden reasoning before answering or calling tools. This shared setting applies to every Base route, Terminal, Tater Open WebUI, and Hydra role.</small></span>
+            <b>{{ draft.hydra_llm_thinking_enabled ? "On" : "Off" }}</b>
+          </label>
+          <aside class="tm-llm-thinking-advice"><i>!</i><span><strong>Not recommended for Tater</strong><small>Tater already separates planning, response, and verification across its Hydra roles. Model thinking usually duplicates that work, increases response time, and consumes more context. Enable it only when a specific model requires thinking mode.</small></span></aside>
+        </section>
+      </template>
     </template>
 
     <template v-else-if="area === 'tater-open-webui'">
+      <div v-if="!configuring" class="tm-workspace-list">
+        <div class="tm-workspace-row">
+          <div><strong>Tater Open WebUI model</strong><small>Model for tater/base requests from Tater Open WebUI clients paired through Spud Link.</small><small>{{ draft.tater_open_webui_llm_provider ? modelLabel(draft.tater_open_webui_llm_model, providerOption(String(draft.tater_open_webui_llm_provider)).label) : "Use Base model" }}</small></div>
+          <button class="tv-button" type="button" @click="configuring = true">Configure</button>
+        </div>
+      </div>
+      <template v-else>
       <article class="tm-form-card tm-llm-special-card"><header><div><span class="tv-eyebrow">Tater Open WebUI model</span><h3>Choose the model for coding chat</h3><p>Keep using Tater's Base model pool, or give linked Tater Open WebUI clients a dedicated coding model. This route applies only to <code>tater/base</code>; Hydra calls keep their existing model routing.</p></div></header><div class="tm-llm-mode-picker"><button type="button" :class="{ active: !draft.tater_open_webui_llm_provider }" @click="setTaterOpenWebuiMode('base')"><i>1</i><span><strong>Use Base model</strong><small>Same behavior as today</small></span></button><button type="button" :class="{ active: Boolean(draft.tater_open_webui_llm_provider) }" @click="setTaterOpenWebuiMode('dedicated')"><i>2</i><span><strong>Dedicated coding model</strong><small>Only for Tater Open WebUI Base calls</small></span></button></div></article>
       <article v-if="draft.tater_open_webui_llm_provider" class="tm-form-card tm-llm-special-card"><header><div><h3>Dedicated Tater Open WebUI route</h3><p>Only linked Tater Open WebUI <code>tater/base</code> requests use this route.</p></div></header><div class="tm-llm-provider-picker compact" role="group" aria-label="Tater Open WebUI provider"><button v-for="option in taterOpenWebuiProviderOptions" :key="option.value" type="button" :class="{ active: draft.tater_open_webui_llm_provider === option.value }" @click="setDraftProvider('tater_open_webui_llm_provider', option.value)"><i>{{ option.mark }}</i><span><strong>{{ option.label }}</strong><small>{{ option.short }}</small></span><b aria-hidden="true">✓</b></button></div><div class="tm-field-grid">
         <label v-if="apiProvider(draft.tater_open_webui_llm_provider)" class="tm-field tm-field-wide"><span class="tm-field-label">Host or base URL</span><input v-model="draft.tater_open_webui_llm_host" type="text" placeholder="http://127.0.0.1" @input="changed" /></label>
@@ -515,18 +571,34 @@ onBeforeUnmount(() => {
         <div v-if="local(draft.tater_open_webui_llm_provider)" class="tm-field tm-field-wide"><span class="tm-field-label">Local model</span><ModelSelect label="Local model"><select aria-label="Local model" v-model="draft.tater_open_webui_llm_model" @change="changed"><option value="">Select a local model</option><option v-if="draft.tater_open_webui_llm_model && !modelInstalled(draft.tater_open_webui_llm_provider, draft.tater_open_webui_llm_model)" :value="draft.tater_open_webui_llm_model">Current: {{ draft.tater_open_webui_llm_model }}</option><option v-for="model in modelsFor(draft.tater_open_webui_llm_provider)" :key="String(model.model)" :value="model.model">{{ model.label || model.model }}</option></select></ModelSelect></div>
         <label v-else class="tm-field tm-field-wide"><span class="tm-field-label">Model id or alias</span><input v-model="draft.tater_open_webui_llm_model" type="text" placeholder="Coding model id or server alias" @input="changed" /></label>
       </div></article>
+      </template>
     </template>
 
     <template v-else-if="area === 'spudex'">
+      <div v-if="!configuring" class="tm-workspace-list">
+        <div class="tm-workspace-row">
+          <div><strong>Terminal model</strong><small>Choose the model for Terminal tasks.</small><small>{{ draft.spudex_llm_provider ? modelLabel(draft.spudex_llm_model, providerOption(String(draft.spudex_llm_provider)).label) : "Use Base model" }}</small></div>
+          <button class="tv-button" type="button" @click="configuring = true">Configure</button>
+        </div>
+      </div>
+      <template v-else>
       <article class="tm-form-card tm-llm-special-card"><header><div><span class="tv-eyebrow">Terminal model</span><h3>Choose how Terminal thinks</h3><p>Share Tater's Base route for a simple setup, or give terminal and coding work a dedicated model.</p></div></header><div class="tm-llm-mode-picker"><button type="button" :class="{ active: !draft.spudex_llm_provider }" @click="setSpudexMode('base')"><i>1</i><span><strong>Use Base model</strong><small>Recommended for most setups</small></span></button><button type="button" :class="{ active: Boolean(draft.spudex_llm_provider) }" @click="setSpudexMode('dedicated')"><i>2</i><span><strong>Dedicated model</strong><small>Separate model just for Terminal</small></span></button></div></article>
       <article v-if="draft.spudex_llm_provider" class="tm-form-card tm-llm-special-card"><header><div><h3>Dedicated Terminal route</h3><p>Only settings for the selected provider are shown.</p></div></header><div class="tm-llm-provider-picker compact" role="group" aria-label="Terminal provider"><button v-for="option in providerOptions" :key="option.value" type="button" :class="{ active: draft.spudex_llm_provider === option.value }" @click="setDraftProvider('spudex_llm_provider', option.value)"><i>{{ option.mark }}</i><span><strong>{{ option.label }}</strong><small>{{ option.short }}</small></span><b aria-hidden="true">✓</b></button></div><div class="tm-field-grid">
         <label v-if="apiProvider(draft.spudex_llm_provider)" class="tm-field tm-field-wide"><span class="tm-field-label">Host or base URL</span><input v-model="draft.spudex_llm_host" type="text" placeholder="http://127.0.0.1:1234" @input="changed" /></label>
         <div v-if="local(draft.spudex_llm_provider)" class="tm-field tm-field-wide"><span class="tm-field-label">Local model</span><ModelSelect label="Local model"><select aria-label="Local model" v-model="draft.spudex_llm_model" @change="changed"><option value="">Select a local model</option><option v-if="draft.spudex_llm_model && !modelInstalled(draft.spudex_llm_provider, draft.spudex_llm_model)" :value="draft.spudex_llm_model">Current: {{ draft.spudex_llm_model }}</option><option v-for="model in modelsFor(draft.spudex_llm_provider)" :key="String(model.model)" :value="model.model">{{ model.label || model.model }}</option></select></ModelSelect></div>
         <label v-else-if="draft.spudex_llm_provider !== 'spud_link'" class="tm-field tm-field-wide"><span class="tm-field-label">Model id or alias</span><input v-model="draft.spudex_llm_model" type="text" @input="changed" /></label>
       </div></article>
+      </template>
     </template>
 
     <template v-else-if="area === 'decision'">
+      <div v-if="!configuring" class="tm-workspace-list">
+        <div class="tm-workspace-row">
+          <div><strong>Decision Router</strong><small>{{ String(draft.hydra_decision_router_mode || "off") === "off" ? "Off" : modelLabel(draft.hydra_decision_router_model) }}</small></div>
+          <button class="tv-button" type="button" @click="configuring = true">Configure</button>
+        </div>
+      </div>
+      <template v-else>
       <article class="tm-form-card tm-llm-special-card">
         <header><div><span class="tv-eyebrow">Optional fast routing check</span><h3>Decision Router</h3><p>A small native decision model scores whether the current request matches one of Tater's available tools. It never chooses or runs the tool, and uncertain results use the normal route.</p></div><span class="tm-llm-section-chip">llama.cpp · System One</span></header>
         <div class="tm-llm-mode-picker tm-llm-mode-picker-three" role="group" aria-label="Decision Router mode">
@@ -546,6 +618,7 @@ onBeforeUnmount(() => {
         </section>
         <aside class="tm-llm-thinking-advice"><i>i</i><span><strong>{{ draft.hydra_decision_router_mode === 'observe' ? "Observe is risk-free" : "Active keeps the normal-route safety net" }}</strong><small>{{ draft.hydra_decision_router_mode === 'observe' ? "Every turn still follows the normal route while the score and timing are recorded in the Hydra ledger." : "High-confidence chat or unsupported requests go directly to the response model. High-confidence tool matches go to tool planning, and uncertain or failed decisions use the normal route." }}</small></span></aside>
       </article>
+      </template>
       <article v-if="String(draft.hydra_decision_router_mode || 'off') !== 'off'" class="tm-form-card tm-decision-benchmark-card">
         <header><div><span class="tv-eyebrow">Model check</span><h3>Test this router before it routes</h3><p>Run everyday chat, single-tool, multi-tool, follow-up, and unsupported-action prompts against a fixed 31-tool catalog. No tools are executed and no conversations are changed.</p></div><button class="tv-button primary" type="button" :disabled="decisionBenchmarkBusy || !String(draft.hydra_decision_router_model || '').trim()" @click="runDecisionBenchmark">{{ decisionBenchmarkBusy ? "Testing prompts…" : "Run router test" }}</button></header>
         <div v-if="decisionBenchmarkBusy" class="tm-decision-benchmark-running"><span class="tm-decision-spinner" aria-hidden="true" /><div><strong>Scoring the standard benchmark</strong><small>The first run may also load the model. Larger routers can take a little while.</small></div></div>
@@ -587,7 +660,13 @@ onBeforeUnmount(() => {
 
     <template v-else>
       <article class="tm-form-card tm-llm-beast-hero"><header><div><span class="tv-eyebrow">Advanced routing</span><h3>Beast Mode</h3><p>Give planning, critique, and final responses their own models. Keep this disabled unless you intentionally run a multi-model setup.</p></div><label class="tm-llm-feature-toggle"><input v-model="draft.hydra_beast_mode_enabled" type="checkbox" @change="changed" /><span><i /></span><b>{{ draft.hydra_beast_mode_enabled ? "Enabled" : "Disabled" }}</b></label></header></article>
-      <article v-for="role in roles" :key="role.id" class="tm-form-card tm-llm-role-card" :class="{ muted: !draft.hydra_beast_mode_enabled }"><header><div><span class="tv-eyebrow">Beast role</span><h3>{{ role.label }}</h3><p>{{ role.description }}</p></div><span class="tm-llm-section-chip">{{ roleProviderLabel(role.id) }}</span></header><div class="tm-llm-mode-picker"><button type="button" :disabled="!draft.hydra_beast_mode_enabled" :class="{ active: roleUsesBase(role.id) }" @click="setRoleMode(role.id, 'base')"><i>1</i><span><strong>Use Base model</strong><small>{{ llama(roleEffectiveProvider(role.id)) && llamaSlotMode === "per_head" ? "Share the model with a stable role slot" : "Share the Base model and context slot" }}</small></span></button><button type="button" :disabled="!draft.hydra_beast_mode_enabled" :class="{ active: !roleUsesBase(role.id) }" @click="setRoleMode(role.id, 'dedicated')"><i>2</i><span><strong>Dedicated model</strong><small>Choose a separate model for this role</small></span></button></div><div v-if="!roleUsesBase(role.id)" class="tm-llm-provider-picker compact" role="group" :aria-label="`${role.label} provider`"><button v-for="option in providerOptions" :key="option.value" type="button" :disabled="!draft.hydra_beast_mode_enabled" :class="{ active: draft[roleKey(role.id, 'provider')] === option.value }" @click="setDraftProvider(roleKey(role.id, 'provider'), option.value)"><i>{{ option.mark }}</i><span><strong>{{ option.label }}</strong><small>{{ option.short }}</small></span><b aria-hidden="true">✓</b></button></div><div class="tm-field-grid">
+      <div v-if="!editingRole" class="tm-workspace-list">
+        <div v-for="role in roles" :key="role.id" class="tm-workspace-row">
+          <div><strong>{{ role.label }}</strong><small>{{ role.description }} · {{ roleUsesBase(role.id) ? "Use Base model" : modelLabel(draft[roleKey(role.id, "model")], roleProviderLabel(role.id)) }}</small></div>
+          <button class="tv-button" type="button" :disabled="!draft.hydra_beast_mode_enabled" @click="editingRole = role.id">Configure</button>
+        </div>
+      </div>
+      <article v-for="role in roles.filter(item => item.id === editingRole)" :key="role.id" class="tm-form-card tm-llm-role-card" :class="{ muted: !draft.hydra_beast_mode_enabled }"><header><div><span class="tv-eyebrow">Beast role</span><h3>{{ role.label }}</h3><p>{{ role.description }}</p></div><span class="tm-llm-section-chip">{{ roleProviderLabel(role.id) }}</span></header><div class="tm-llm-mode-picker"><button type="button" :disabled="!draft.hydra_beast_mode_enabled" :class="{ active: roleUsesBase(role.id) }" @click="setRoleMode(role.id, 'base')"><i>1</i><span><strong>Use Base model</strong><small>{{ llama(roleEffectiveProvider(role.id)) && llamaSlotMode === "per_head" ? "Share the model with a stable role slot" : "Share the Base model and context slot" }}</small></span></button><button type="button" :disabled="!draft.hydra_beast_mode_enabled" :class="{ active: !roleUsesBase(role.id) }" @click="setRoleMode(role.id, 'dedicated')"><i>2</i><span><strong>Dedicated model</strong><small>Choose a separate model for this role</small></span></button></div><div v-if="!roleUsesBase(role.id)" class="tm-llm-provider-picker compact" role="group" :aria-label="`${role.label} provider`"><button v-for="option in providerOptions" :key="option.value" type="button" :disabled="!draft.hydra_beast_mode_enabled" :class="{ active: draft[roleKey(role.id, 'provider')] === option.value }" @click="setDraftProvider(roleKey(role.id, 'provider'), option.value)"><i>{{ option.mark }}</i><span><strong>{{ option.label }}</strong><small>{{ option.short }}</small></span><b aria-hidden="true">✓</b></button></div><div class="tm-field-grid">
         <label v-if="apiProvider(draft[roleKey(role.id, 'provider')])" class="tm-field tm-field-wide"><span class="tm-field-label">Host or base URL</span><input v-model="draft[roleKey(role.id, 'host')]" type="text" @input="changed" /></label>
         <label v-if="apiProvider(draft[roleKey(role.id, 'provider')])" class="tm-field"><span class="tm-field-label">Port</span><input v-model="draft[roleKey(role.id, 'port')]" type="number" min="1" max="65535" @input="changed" /></label>
         <label v-if="apiProvider(draft[roleKey(role.id, 'provider')])" class="tm-field"><span class="tm-field-label">API key</span><input v-model="draft[roleKey(role.id, 'api_key')]" type="password" @input="changed" /></label>

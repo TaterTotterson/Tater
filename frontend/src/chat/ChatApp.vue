@@ -39,6 +39,7 @@ const taterName = computed(() => {
 });
 const activeJobRows = computed(() => Object.entries(activeJobs.value).filter(([, row]) => Boolean(row)));
 const activeCount = computed(() => activeJobRows.value.length);
+const showTyping = computed(() => activeJobRows.value.some(([, job]) => !job.terminal_progress));
 const streamRows = computed(() => Object.entries(streams.value).filter(([, content]) => Boolean(content)));
 const typingMessage = computed<ChatMessage>(() => ({ role: "assistant", content: { marker: "typing" } }));
 const liveStatus = computed(() => {
@@ -162,11 +163,15 @@ function flushStreamReveal(jobId: string) {
 
 function updateJob(jobId: string, patch: ChatJobState) {
   const previous = activeJobs.value[jobId] || {};
+  const terminalProgress = (patch.terminal_progress?.revision ?? 0) > (previous.terminal_progress?.revision ?? 0)
+    ? patch.terminal_progress
+    : previous.terminal_progress;
   activeJobs.value = {
     ...activeJobs.value,
     [jobId]: {
       ...previous,
       ...patch,
+      terminal_progress: terminalProgress,
       status: String(patch.status || previous.status || "running").toLowerCase(),
       updated_at: Date.now(),
     },
@@ -272,6 +277,7 @@ function handleSnapshot(jobId: string, snapshot: Record<string, any>) {
     status: state || "running",
     current_tool: String(snapshot.current_tool || "").trim(),
     task_name: String(snapshot.task_name || activeJobs.value[jobId]?.task_name || "").trim(),
+    terminal_progress: snapshot.terminal_progress,
   });
 }
 
@@ -317,6 +323,10 @@ function attachJob(jobId: string, initial: ChatJobState = {}) {
     if (!text) return;
     ephemeralMessages.value = [...ephemeralMessages.value, { role: "assistant", content: { marker: "plugin_wait", content: text } }];
     scrollIfFollowing();
+  });
+  source.addEventListener("terminal_progress", (event) => {
+    if (!activeJobs.value[jobId]) return;
+    updateJob(jobId, { status: "running", current_tool: "Terminal", terminal_progress: parseEvent(event).progress });
   });
   source.addEventListener("response_chunk", (event) => {
     const chunk = String(parseEvent(event).chunk || "");
@@ -487,7 +497,7 @@ onBeforeUnmount(() => {
         <div v-for="([jobId, content]) in streamRows" :key="jobId" :data-chat-stream-job="jobId" aria-live="polite" aria-busy="true">
           <ChatMessageView :message="{ role: 'assistant', content }" :profile="profile" :files-endpoint="options.endpoints.files" />
         </div>
-        <ChatMessageView v-if="activeCount && !streamRows.length" :message="typingMessage" :profile="profile" :files-endpoint="options.endpoints.files" />
+        <ChatMessageView v-if="showTyping && !streamRows.length" :message="typingMessage" :profile="profile" :files-endpoint="options.endpoints.files" />
       </div>
 
       <div v-if="pendingFiles.length" class="tc-attachment-tray">
@@ -501,7 +511,9 @@ onBeforeUnmount(() => {
 
       <div v-if="activeJobRows.length" class="tc-job-strip" aria-label="Active chat jobs">
         <span v-for="([jobId, job]) in activeJobRows" :key="jobId">
-          <i />{{ job.task_name || 'Tater is working' }}<small v-if="job.current_tool">{{ job.current_tool }}</small>
+          <i />{{ job.terminal_progress ? 'Terminal' : job.task_name || 'Tater is working' }}
+          <small v-if="job.terminal_progress" class="tc-terminal-progress" role="status" :title="job.terminal_progress.text">{{ job.terminal_progress.text }}</small>
+          <small v-else-if="job.current_tool">{{ job.current_tool }}</small>
         </span>
       </div>
 

@@ -2,7 +2,7 @@ import shlex
 from pathlib import Path
 from typing import Any, Dict, List
 
-from kernel_tools import AGENT_LAB_DIR, AGENT_WORKSPACE_DIR
+from tater.extensions.tools import AGENT_LAB_DIR, AGENT_WORKSPACE_DIR
 
 
 SHELL_COMMANDS = {

@@ -183,6 +183,9 @@ class VoiceSessionRuntime:
     speaker_focus: Any = None
     speaker_focus_reason: str = ""
     speaker_focus_ended: bool = False
+    speaker_focus_stt_bytes: int = 0
+    speaker_focus_unclear: bool = False
+    speaker_focus_audio: bytes = b""
     spud_link_stt_stream: Any = None
     spud_link_endpointing_requested: bool = False
     spud_link_endpointing_active: bool = False
@@ -480,7 +483,7 @@ async def _run_hydra_turn_for_voice(*, transcript: str, conv_id: str, session: V
     if speaker_name:
         origin["speaker_name"] = speaker_name
     with contextlib.suppress(Exception):
-        import people as people_identity
+        from tater.identity import people as people_identity
 
         people_identity.apply_resolution_to_origin(
             platform="voice_core",

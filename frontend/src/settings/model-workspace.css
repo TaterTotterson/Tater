@@ -102,10 +102,47 @@
 .tm-engine-chooser[open] > summary, .tm-library-downloads[open] > summary { margin-bottom: 15px; }
 
 /* Library discovery, installed files, and all download controls stay together. */
+.tm-workspace-intro h2 { margin: 0; font-size: 18px; font-weight: 630; letter-spacing: -.025em; }
+.tm-workspace-intro p { margin: 4px 0 0; }
+.tm-workspace-intro p, .tm-workspace-actions small, .tm-workspace-row small { color: var(--tv-muted); font-size: 12px; overflow-wrap: anywhere; }
+.tm-workspace-actions, .tm-workspace-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.tm-workspace-list { min-width: 0; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+.tm-workspace-list > .tm-workspace-row { padding: 11px 14px; }
+.tm-workspace-list > .tm-workspace-row + .tm-workspace-row { border-top: 1px solid var(--line); }
+.tm-workspace-row > div:first-child { display: grid; flex: 1 1 200px; min-width: 0; gap: 3px; }
+.tm-workspace-row strong { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.tset-main .tm-detail-back { justify-self: start; padding-inline: 0; background: transparent; border-color: transparent; color: var(--accent-soft); }
+.tm-workspace-identifier { overflow-wrap: anywhere; }
+.tm-media-overviews { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); align-items: start; gap: 14px; }
+.tm-workspace-facts { margin: 0; }
+.tm-workspace-facts > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.tm-workspace-facts dd { margin: 0; color: var(--tv-muted); overflow-wrap: anywhere; }
+.tset-main .tm-media-overview > header { margin-bottom: 2px; }
+.tm-workspace-companions { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); }
+.tm-workspace-companions ul { margin: 0; padding-inline-start: 22px; color: var(--tv-muted); font-size: 12px; overflow-wrap: anywhere; }
+.tm-workspace-companions li + li { margin-top: 5px; }
+.thydra-ledger-detail > dl, .thydra-ledger-detail > .thydra-reasoning { margin-inline: 0; }
+.thydra-ledger-detail > details > summary { display: block; }
+.thydra-ledger-detail pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tset-main .tm-library-results > .tm-model-card { display: flex; position: static; padding: 11px 14px; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.tset-main .tm-library-results > .tm-model-card + .tm-model-card { border-top: 1px solid var(--line); }
+.tset-main .tm-library-results .tm-model-card-preview { min-height: 0; margin-block: 0 4px; }
+.tset-main .tm-library-results .tm-model-meta { margin: 2px 0 0; }
+.tm-library-results .tm-library-row-actions { flex-wrap: wrap; }
+.tm-hf-detail-page { min-width: 0; }
+.tset-main .tm-hf-detail-page > .tm-hf-detail-footer { position: static; margin: 0; padding: 12px 0 0; background: transparent; }
+.tm-draft-availability { margin: 0; color: var(--tv-muted); font-size: 12px; }
+.tset-main .tm-llm-workspace .tm-llm-speculative { border-style: solid; }
+.tset-main .tm-library-results .tm-model-card::before { display: none; }
+.tset-main .tm-library-results .tm-model-card:hover { transform: none; }
+@media (min-width: 950px) {
+  .tset-main .tm-base-local-editor { grid-template-columns: minmax(155px, .7fr) minmax(0, 1.3fr); align-items: start; }
+  .tm-base-local-editor > header { grid-column: 1 / -1; }
+}
 .tset-main .tm-hf-guide { padding: 0; border: 0; background: transparent; }
 .tset-main .tm-hf-guide > header .tv-eyebrow, .tset-main .tm-hf-steps { display: none; }
 .tset-main .tm-hf-guide > header h3 { font-size: 17px; }
-.tset-main .tm-hf-filters { display: grid; grid-template-columns: minmax(160px, .5fr) minmax(0, 1fr); align-items: end; gap: 15px; }
+.tset-main .tm-hf-filters { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(140px, .8fr) minmax(130px, .7fr); align-items: end; gap: 12px; }
 .tset-main .tm-hf-view-switch { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin-top: 16px; border: 0; background: transparent; }
 .tset-main .tm-hf-view-switch button { padding: 7px 10px; border: 1px solid transparent; border-radius: 7px; color: var(--tv-muted); background: transparent; font-size: 12px; font-weight: 400; }
 .tset-main .tm-hf-view-switch button.active { border-color: var(--line); background: var(--panel); color: var(--tv-text); box-shadow: none; }

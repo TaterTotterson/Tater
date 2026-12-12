@@ -32,6 +32,7 @@ export interface ChatJobState {
   status?: string;
   current_tool?: string;
   task_name?: string;
+    terminal_progress?: { text: string; revision: number };
   updated_at?: number;
 }
 

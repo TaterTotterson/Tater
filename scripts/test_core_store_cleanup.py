@@ -47,14 +47,14 @@ class _FakeRedis:
 
 
 def _load_core_store(fake_redis: _FakeRedis):
-    helpers = types.ModuleType("helpers")
-    helpers.redis_client = fake_redis
+    llm_runtime = types.ModuleType("tater.llm.runtime")
+    llm_runtime.redis_client = fake_redis
     module_name = f"test_core_store_{id(fake_redis)}"
     spec = importlib.util.spec_from_file_location(module_name, CORE_STORE_PATH)
     if spec is None or spec.loader is None:
         raise RuntimeError("Unable to load core_store.py")
     module = importlib.util.module_from_spec(spec)
-    with mock.patch.dict(sys.modules, {"helpers": helpers}):
+    with mock.patch.dict(sys.modules, {"tater.llm.runtime": llm_runtime}):
         spec.loader.exec_module(module)
     return module
 

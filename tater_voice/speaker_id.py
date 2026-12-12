@@ -15,12 +15,12 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from helpers import redis_client
-from tater_paths import agent_lab_path
+from tater.llm.runtime import redis_client
+from tater.runtime.paths import agent_lab_path
 from tateros import integration_store as integration_store_module
-from spud_link_models import allow_local_fallback as spud_link_allow_local_fallback
-from spud_link_models import request_json as spud_link_request_json
-from spud_link_models import should_use_hub as spud_link_should_use_hub
+from tater.spudlink.models import allow_local_fallback as spud_link_allow_local_fallback
+from tater.spudlink.models import request_json as spud_link_request_json
+from tater.spudlink.models import should_use_hub as spud_link_should_use_hub
 
 from . import runtime as esphome_runtime
 from . import identity_backends as identity_models
@@ -255,6 +255,7 @@ def _focus_voiceprint(profile: Dict[str, Any]) -> Dict[str, Any]:
 
 def new_speaker_focus_turn(
     selector: str, audio_format: Dict[str, int], *, wake_preroll_boundary: bool = False,
+    followup_speaker_id: str = "",
 ) -> Tuple[speaker_focus.SpeakerFocusTurn | None, str]:
     values = _settings()
     as_bool = _vp()._as_bool
@@ -289,7 +290,10 @@ def new_speaker_focus_turn(
     selected = _vp()._text(values.get(speaker_focus.TARGET_SETTING))
     if selected and selected not in ready:
         return None, "choose_speaker"
-    if not selected and len(ready) == 1:
+    followup = bool(extract and followup_speaker_id in ready and selected in {"", followup_speaker_id})
+    if followup:
+        selected = followup_speaker_id
+    elif not selected and len(ready) == 1:
         selected = next(iter(ready))
 
     best_match = as_bool(values.get("VOICE_SPEAKER_ID_BEST_MATCH"), DEFAULT_SPEAKER_ID_BEST_MATCH)
@@ -302,6 +306,19 @@ def new_speaker_focus_turn(
     selection_margin = max(0.05, margin)
     embeddings = {profile: vector for profile, vector in embeddings.items() if len(vector) == 256}
     names = {profile["id"]: _vp()._text(profile.get("name")) for profile in profiles}
+    is_speech = None
+    if endpoint:
+        from .voice_pipeline import WebRtcVadBackend
+
+        detector = WebRtcVadBackend({"webrtc_frame_ms": 20})
+        if detector._available:
+            def detect_speech(frame: bytes) -> bool:
+                result = detector.process(frame, audio_format)
+                if result.get("error"):
+                    raise RuntimeError(result["error"])
+                return bool(result.get("is_speech"))
+
+            is_speech = detect_speech
 
     def scores_for(audio: bytes) -> Dict[str, float]:
         waveform = _pcm_to_waveform(audio, audio_format)
@@ -333,15 +350,10 @@ def new_speaker_focus_turn(
             return matched, score
         return confirm_voice
 
-    if selected:
-        return speaker_focus.SpeakerFocusTurn(
-            directory, ready[selected], confirmation(selected), endpoint=endpoint,
-            extract=extract, speaker_name=names[selected],
-        ), ""
-
+    candidates = {selected: ready[selected]} if selected else ready
     voices = {
-        profile: speaker_focus.FocusVoice(names[profile], voiceprint, confirmation(profile))
-        for profile, voiceprint in ready.items()
+        profile: speaker_focus.FocusVoice(names[profile], voiceprint, confirmation(profile), speaker_id=profile)
+        for profile, voiceprint in candidates.items()
     }
 
     def match_wake(audio: bytes) -> Tuple[str, float | None]:
@@ -355,9 +367,12 @@ def new_speaker_focus_turn(
             return winner, score
         return "", score
 
+    target = voices.get(selected)
     return speaker_focus.SpeakerFocusTurn(
-        directory, None, None, endpoint=endpoint, extract=extract, voices=voices,
+        directory, target.voiceprint if target else None, target.confirm if target else None,
+        endpoint=endpoint, extract=extract, speaker_name=target.name if target else "", voices=voices,
         wake_match=match_wake if wake_preroll_boundary else None, selection_margin=selection_margin,
+        is_speech=is_speech, speaker_id=selected, followup=followup,
     ), ""
 
 

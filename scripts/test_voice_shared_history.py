@@ -159,9 +159,7 @@ class VoiceHistoryConfigurationTests(unittest.TestCase):
             voice_pipeline.HYDRA_HISTORY_MAX_LLM_KEY: "18",
         }
         with mock.patch.object(
-            voice_pipeline.redis_client,
-            "get",
-            side_effect=lambda key: values.get(key),
+            voice_pipeline, "redis_client", mock.Mock(get=values.get),
         ):
             limits = voice_pipeline._conversation_history_limits()
 
@@ -173,9 +171,7 @@ class VoiceHistoryConfigurationTests(unittest.TestCase):
             voice_pipeline.HYDRA_HISTORY_MAX_LLM_KEY: "1",
         }
         with mock.patch.object(
-            voice_pipeline.redis_client,
-            "get",
-            side_effect=lambda key: values.get(key),
+            voice_pipeline, "redis_client", mock.Mock(get=values.get),
         ):
             limits = voice_pipeline._conversation_history_limits()
 

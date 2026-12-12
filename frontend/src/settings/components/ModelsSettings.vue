@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { getJson, postJson } from "../../shared/api";
 import PopupTransition from "../../shared/PopupTransition.vue";
-import type { JsonRow, ModelsSettingsPayload, SettingsMountOptions } from "../types";
+import type { JsonRow, ModelsSettingsPayload, PeopleSettingsPayload, SettingsMountOptions } from "../types";
 import HuggingFaceModels from "./models/HuggingFaceModels.vue";
 import FaceModels from "./models/FaceModels.vue";
 import IdentityModels from "./models/IdentityModels.vue";
@@ -20,16 +20,19 @@ const props = defineProps<{
   initialTab?: string;
   onTabChange?: (tab: string) => void;
   embedded?: boolean;
+  people?: PeopleSettingsPayload;
 }>();
 
 const emit = defineEmits<{
   changed: [settings: ModelsSettingsPayload];
   notify: [message: string, tone?: string];
+  peopleChanged: [people: PeopleSettingsPayload];
+  openFaceGallery: [];
 }>();
 
 const tabs = [
-  { id: "huggingface", label: "Models", short: "Download and remove llama.cpp GGUF models." },
-  { id: "routing", label: "LLM", short: "Base servers, Tater Open WebUI, Terminal, Beast roles, and local runtime tuning." },
+  { id: "huggingface", label: "Model library", short: "Download and remove llama.cpp GGUF models." },
+  { id: "routing", label: "Chat models", short: "Base servers, Tater Open WebUI, Terminal, Beast roles, and local runtime tuning." },
   { id: "wake", label: "Wake Word", short: "Choose the wake model and manage the trainer." },
   { id: "wake-verifier", label: "Wake Verifier", short: "Manage on-device and STT verification for each satellite." },
   { id: "listening", label: "Listening", short: "Speech recognition, processing hardware, VAD, and listening runtime controls." },
@@ -43,12 +46,14 @@ const tabs = [
 
 const tabIds = new Set(tabs.map((tab) => tab.id));
 const activeTab = ref(normalizeTab(props.initialTab));
+const mediaEditor = ref<"vision" | "audio" | "video" | null>(null);
 const draft = reactive<JsonRow>({});
 const dirty = reactive<Record<string, boolean>>({});
 const saving = ref(false);
 const error = ref("");
 const notice = ref("");
 const wakePanel = ref<InstanceType<typeof WakeWordModels> | null>(null);
+const verifierPanel = ref<InstanceType<typeof WakeVerifierSettings> | null>(null);
 const speakerPanel = ref<InstanceType<typeof IdentityModels> | null>(null);
 const emotionPanel = ref<InstanceType<typeof IdentityModels> | null>(null);
 const speakerSubtab = ref<"people" | "settings">("people");
@@ -77,10 +82,10 @@ const actionSpec = computed(() => {
     case "routing": return { label: "Save & Apply LLM Settings", note: "Saves Base, Decision Router, Tater Open WebUI, Terminal, and Beast routes, then loads selected local models." };
     case "listening": return { label: "Save Listening Settings", note: "Saves speech recognition, processing hardware, VAD, and listening runtime settings." };
     case "speech": return { label: "Save Speech Settings", note: "Saves reply voice, announcement, and playback settings." };
-    case "wake": return { label: "Apply To All Satellites", note: "Applies the shared wake model and trainer settings to your satellites." };
+    case "wake": return { label: "Apply to satellites", note: "Applies the shared wake model, sound, and trainer settings." };
     case "vision": return { label: "Save & Apply Vision Settings", note: "Saves image understanding and loads the selected local model when needed." };
     case "audio-understanding": return { label: "Save & Apply Audio and Video", note: "Saves both media configurations and loads selected local models." };
-    case "speakerid": return speakerSubtab.value === "settings" ? { label: "Save Speaker ID Settings", note: "Applies the runtime settings above; individual speaker actions remain on their cards." } : null;
+    case "speakerid": return speakerSubtab.value === "settings" ? { label: "Save voice settings", note: "Applies speaker matching and enrollment settings." } : null;
     case "emotionid": return { label: "Save Emotion ID Settings", note: "Applies the voice-tone runtime settings above." };
     case "faceid": return { label: "Apply Face ID Settings", note: "Updates face recognition and live runtime state." };
     default: return null;
@@ -149,6 +154,7 @@ function setSpeakerSubtab(tab: string) {
 
 function select(tab: string) {
   activeTab.value = normalizeTab(tab);
+  mediaEditor.value = null;
   if (activeTab.value === "speakerid") speakerSubtab.value = "people";
   error.value = "";
   notice.value = "";
@@ -238,7 +244,7 @@ function llmPayload(): JsonRow {
 function validateLlm(): string {
   const servers = Array.isArray(draft.hydra_base_servers) ? draft.hydra_base_servers as JsonRow[] : [];
   const missingServer = servers.findIndex((row) => isLocalProvider(row.provider) && !String(row.model || "").trim());
-  if (missingServer >= 0) return `Choose a downloaded model for ${missingServer === 0 ? "the primary Base server" : `fallback server ${missingServer}`}.`;
+  if (missingServer >= 0) return servers.length === 1 ? "Choose a downloaded Base model." : `Choose a downloaded model for Base route ${missingServer + 1}.`;
   if (draft.tater_open_webui_llm_provider && !String(draft.tater_open_webui_llm_model || "").trim()) return "Choose a model for Tater Open WebUI.";
   if (draft.spudex_llm_provider && isLocalProvider(draft.spudex_llm_provider) && !String(draft.spudex_llm_model || "").trim()) return "Choose a downloaded model for Terminal.";
   if (["observe", "active"].includes(String(draft.hydra_decision_router_mode || "off")) && !String(draft.hydra_decision_router_model || "").trim()) return "Choose a downloaded model for the Decision Router.";
@@ -506,7 +512,7 @@ onBeforeUnmount(() => {
   if (faceTimer !== null) window.clearInterval(faceTimer);
   clearModelWarmupTimer();
 });
-defineExpose({ hasUnsavedChanges: () => Object.values(dirty).some(Boolean) });
+defineExpose({ hasUnsavedChanges: () => Object.values(dirty).some(Boolean) || Boolean(speakerPanel.value?.hasSpeakerDrafts() || verifierPanel.value?.hasUnsavedChanges()) });
 </script>
 
 <template>
@@ -523,13 +529,21 @@ defineExpose({ hasUnsavedChanges: () => Object.values(dirty).some(Boolean) });
     <LlmModels v-else-if="activeTab === 'routing'" :draft="draft" :local-models="localModels" :remote-models-endpoint="endpoints.modelsRemoteLlm" :context-estimate-endpoint="endpoints.modelsContextEstimate" :decision-benchmark-endpoint="endpoints.modelsDecisionBenchmark" :decision-results-endpoint="endpoints.modelsDecisionResults" @dirty="markDirty" />
     <ListeningModels v-else-if="activeTab === 'listening'" ref="listeningPanel" :compact="embedded" :draft="draft" :speech-ui="draft.speech_ui || {}" :voice-model-ui="draft.voice_model_ui || {}" :warmup-endpoint="endpoints.modelsSpeechWarmup" @dirty="markDirty" />
     <SpeechModels v-else-if="activeTab === 'speech'" ref="speechPanel" :draft="draft" :speech-ui="draft.speech_ui || {}" :announcement-ui="draft.announcement_speech_ui || {}" :endpoints="endpoints" @dirty="markDirty" @notify="(message, tone) => emit('notify', message, tone)" />
-    <WakeWordModels v-else-if="activeTab === 'wake'" ref="wakePanel" :runtime-endpoint="endpoints.modelsVoiceRuntime" :action-endpoint="endpoints.modelsVoiceAction" @dirty="markDirty" @notify="(message, tone) => emit('notify', message, tone)" />
-    <WakeVerifierSettings v-else-if="activeTab === 'wake-verifier'" :runtime-endpoint="endpoints.modelsVoiceRuntime" :action-endpoint="endpoints.modelsVoiceAction" :stt-engine-options="draft.speech_ui?.stt_backend_options || []" @notify="(message, tone) => emit('notify', message, tone)" />
-    <MediaModelCard v-else-if="activeTab === 'vision'" kind="vision" :draft="draft" :local-models="localModels" @dirty="markDirty" />
-    <section v-else-if="activeTab === 'audio-understanding'" class="tm-stack"><MediaModelCard kind="audio" :draft="draft" :local-models="localModels" @dirty="markDirty" /><MediaModelCard kind="video" :draft="draft" :local-models="localModels" @dirty="markDirty" /></section>
-    <IdentityModels v-else-if="activeTab === 'speakerid'" ref="speakerPanel" kind="speakerid" :runtime-endpoint="endpoints.modelsVoiceRuntime" :action-endpoint="endpoints.modelsVoiceAction" @dirty="markDirty" @subtab="setSpeakerSubtab" @notify="(message, tone) => emit('notify', message, tone)" />
+    <WakeWordModels v-else-if="activeTab === 'wake'" ref="wakePanel" :runtime-endpoint="endpoints.modelsVoiceRuntime" :action-endpoint="endpoints.modelsVoiceAction" @dirty="markDirty" @save="runPrimaryAction" @notify="(message, tone) => emit('notify', message, tone)" />
+    <WakeVerifierSettings v-else-if="activeTab === 'wake-verifier'" ref="verifierPanel" :runtime-endpoint="endpoints.modelsVoiceRuntime" :action-endpoint="endpoints.modelsVoiceAction" :stt-engine-options="draft.speech_ui?.stt_backend_options || []" @notify="(message, tone) => emit('notify', message, tone)" />
+    <MediaModelCard v-else-if="activeTab === 'vision'" kind="vision" :draft="draft" :local-models="localModels"
+      :editing="mediaEditor === 'vision'" @edit="mediaEditor = 'vision'" @back="mediaEditor = null" @dirty="markDirty" />
+    <section v-else-if="activeTab === 'audio-understanding'" :class="mediaEditor ? 'tm-stack' : 'tm-media-overviews'">
+      <template v-for="kind in (['audio', 'video'] as const)" :key="kind">
+        <MediaModelCard v-if="!mediaEditor || mediaEditor === kind" :kind="kind" :draft="draft" :local-models="localModels"
+          :editing="mediaEditor === kind" @edit="mediaEditor = kind" @back="mediaEditor = null" @dirty="markDirty" />
+      </template>
+    </section>
+    <IdentityModels v-else-if="activeTab === 'speakerid'" ref="speakerPanel" kind="speakerid" :runtime-endpoint="endpoints.modelsVoiceRuntime"
+      :action-endpoint="endpoints.modelsVoiceAction" :people-action-endpoint="endpoints.peopleAction" :people="people"
+      @dirty="markDirty" @subtab="setSpeakerSubtab" @people-changed="emit('peopleChanged', $event)" @notify="(message, tone) => emit('notify', message, tone)" />
     <IdentityModels v-else-if="activeTab === 'emotionid'" ref="emotionPanel" kind="emotionid" :runtime-endpoint="endpoints.modelsVoiceRuntime" :action-endpoint="endpoints.modelsVoiceAction" @dirty="markDirty" @notify="(message, tone) => emit('notify', message, tone)" />
-    <FaceModels v-else-if="activeTab === 'faceid'" :settings="faceSettings" :status="faceStatus" :busy="saving" @dirty="markDirty" />
+    <FaceModels v-else-if="activeTab === 'faceid'" :settings="faceSettings" :status="faceStatus" :busy="saving" @dirty="markDirty" @open-gallery="emit('openFaceGallery')" />
 
     <footer v-if="actionSpec" class="tset-save-bar tmodels-save-bar">
       <div><strong>{{ dirty[activeTab] ? "Unsaved changes" : `${activeSpec.label} settings are synchronized` }}</strong><span>{{ actionSpec.note }}</span></div>

@@ -77,13 +77,13 @@ class TerminalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((self.workspace/'forbidden.txt').exists())
             if mode=='plan': self.assertEqual(runner.get_spudex_session(sid)['plan'][0]['status'],'pending')
 
-    async def test_read_only_inspection_and_malformed_reply_repair_are_enforced(self):
+    async def test_read_only_inspection_and_native_call_retries_are_enforced(self):
         (self.workspace/'existing.txt').write_text('actual file contents')
         sid = self._session()
         model = _SequenceLlm('bad JSON', json.dumps({'type':'write_file','path':'no.txt','content':'forbidden'}), json.dumps({'type':'read_file','path':'existing.txt'}), json.dumps({'type':'reply','outcome':'answer','message':'Inspected the file.'}))
         result = await chat_loop.run_spudex_chat_turn(session_id=sid,message='Inspect this file',platform='webui',llm_client=model,redis_client=self._redis(max_task_steps=3),mode='ask')
         self.assertTrue(result['ok']);self.assertFalse((self.workspace/'no.txt').exists())
-        self.assertIn('actual file contents',model.calls[-1]['messages'][1]['content'])
+        self.assertIn('actual file contents',model.calls[-1]['messages'][-1]['content'])
 
     async def test_build_edits_and_verifies_in_the_saved_project(self):
         sid = self._session()

@@ -5,10 +5,10 @@ import importlib
 import inspect
 from typing import Any, Dict, List, Optional, Tuple
 
-from core_registry import get_core_registry
-from helpers import redis_client as default_redis
-from verba_kernel import normalize_platform
-from admin_gate import (
+from tater.extensions.cores import get_core_registry
+from tater.llm.runtime import redis_client as default_redis
+from tater.extensions.kernel import normalize_platform
+from tater.identity.access import (
     admin_denial_message,
     admin_gate_enabled,
     origin_has_full_tool_access,

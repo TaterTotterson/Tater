@@ -7,6 +7,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest import mock
 
 
@@ -27,14 +28,32 @@ class _FakeRedis:
         return None
 
 
+def _native_response(action):
+    """Fixture action descriptions are transported as real native function calls."""
+    arguments = dict(action)
+    name = arguments.pop("type")
+    return {"message": {"role": "assistant", "tool_calls": [{"id": "fixture_" + uuid.uuid4().hex,
+        "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}}
+
+
 class _SequenceLlm:
     def __init__(self, *outputs: str) -> None:
+        self.context_window_tokens = 131072
         self.outputs = list(outputs)
         self.calls: list[dict[str, object]] = []
 
     async def chat(self, **kwargs):
         self.calls.append(dict(kwargs))
         output = self.outputs.pop(0) if self.outputs else ""
+        if isinstance(output, dict):
+            return output  # Explicit raw transport responses for rejection tests.
+        if kwargs.get("tools"):
+            try:
+                action = json.loads(output)
+            except (ValueError, TypeError):
+                action = None
+            if isinstance(action, dict) and "type" in action:
+                return _native_response(action)
         return {"message": {"role": "assistant", "content": output}}
 
 
@@ -98,7 +117,7 @@ class SpudexRuntimeTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        self.assertEqual(normalized["max_task_steps"], 50)
+        self.assertNotIn("max_task_steps", normalized)
         self.assertEqual(normalized["max_output_bytes"], 16384)
         self.assertEqual(normalized["max_concurrent_processes"], 16)
 
@@ -467,14 +486,14 @@ class SpudexRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertTrue(started["ok"])
-        self.assertIn(session_id, runner._ACTIVE_PROCESSES)
+        self.assertIn(started["job_id"], runner._ACTIVE_PROCESSES)
         stopped = await runner.shutdown_spudex_runtime()
 
         self.assertGreaterEqual(stopped["processes_stopped"], 1)
         self.assertNotIn(session_id, runner._ACTIVE_PROCESSES)
-        self.assertEqual(runner.get_spudex_session(session_id)["status"], "stopped")
+        self.assertEqual(runner.get_spudex_session(started["job_id"])["status"], "stopped")
 
-    async def test_invalid_json_gets_one_repair_attempt(self) -> None:
+    async def test_missing_native_call_can_be_corrected_without_json_repair(self) -> None:
         llm = _SequenceLlm(
             "not valid json",
             '{"type":"reply","outcome":"answer","message":"The host is ready."}',
@@ -491,9 +510,10 @@ class SpudexRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertTrue(result["ok"])
-        self.assertEqual(len(llm.calls), 2)
+        self.assertEqual(len(llm.calls), 3)  # native retry, then internal completion review
+        self.assertTrue(all(call.get("tools") for call in llm.calls[:2]))
 
-    async def test_unrepairable_json_fails_truthfully(self) -> None:
+    async def test_missing_native_calls_fail_truthfully(self) -> None:
         llm = _SequenceLlm("bad", "still bad")
         session_id = self._session("bad json")
 
@@ -507,27 +527,36 @@ class SpudexRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertFalse(result["ok"])
-        self.assertEqual(result["error"]["code"], "spudex_invalid_model_json")
+        self.assertEqual(result["error"]["code"], "spudex_invalid_tool_call")
         self.assertEqual(runner.get_spudex_session(session_id)["status"], "failed")
 
-    async def test_step_limit_is_incomplete_not_success(self) -> None:
+    async def test_tasks_continue_beyond_the_old_step_limit(self) -> None:
         llm = _SequenceLlm(
-            '{"type":"command","argv":["pwd"],"reason":"Inspect the working folder."}'
+            *[json.dumps({'type':'command','argv':['echo',str(index)],'reason':'Process the next item.'}) for index in range(70)],
+            '{"type":"verify","argv":["pwd"],"reason":"Check the requested result."}',
+            '{"type":"reply","outcome":"completed","message":"All requested items were checked."}',
+            '{"continue":false}',
         )
-        session_id = self._session("step limit")
+        session_id = self._session("long task")
 
-        result = await chat_loop.run_spudex_chat_turn(
-            session_id=session_id,
-            message="Inspect and report the working folder",
-            platform="webui",
-            llm_client=llm,
-            redis_client=self._redis(max_task_steps=1),
-            task_mode=True,
-        )
+        with mock.patch.object(chat_loop, "run_argv_in_session", new_callable=mock.AsyncMock,
+                               return_value={"ok":True,"status":"succeeded","returncode":0,"stdout":"checked"}) as command:
+            result = await chat_loop.run_spudex_chat_turn(
+                session_id=session_id,
+                message="Check all seventy items and report the result",
+                platform="webui",
+                llm_client=llm,
+                redis_client=self._redis(max_task_steps=1),
+                task_mode=True,
+            )
 
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["error"]["code"], "spudex_step_limit")
-        self.assertEqual(runner.get_spudex_session(session_id)["status"], "incomplete")
+        self.assertTrue(result["ok"])
+        self.assertEqual(command.await_count, 71)
+        self.assertEqual(result["facts"]["commands"], 71)
+        saved = runner.get_spudex_session(session_id)
+        self.assertEqual(saved["status"], "succeeded")
+        self.assertNotIn("max_steps", saved["progress"])
+        self.assertNotIn("step", saved["progress"])
 
     async def test_task_mode_rejects_unearned_completion(self) -> None:
         llm = _SequenceLlm(
@@ -549,7 +578,7 @@ class SpudexRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_spudex_streams_action_and_completion_progress(self) -> None:
         llm = _SequenceLlm(
-            '{"type":"command","argv":["pwd"],"reason":"Inspect the working folder."}',
+            '{"type":"verify","argv":["pwd"],"reason":"Inspect the working folder."}',
             '{"type":"reply","outcome":"completed","message":"The folder was inspected."}',
         )
         session_id = self._session("progress")
@@ -584,7 +613,7 @@ class SpudexRuntimeTests(unittest.IsolatedAsyncioTestCase):
         llm = _SequenceLlm(
             json.dumps(
                 {
-                    "type": "command",
+                    "type": "verify",
                     "command": command,
                     "reason": "Exercise host-shell glob and pipeline syntax.",
                 }

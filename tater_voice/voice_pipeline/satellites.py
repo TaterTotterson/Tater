@@ -189,6 +189,7 @@ def _selector_runtime(selector: str) -> Dict[str, Any]:
             "audio_stall_task": None,
             "pending_followup_conversation_id": "",
             "pending_followup_until_ts": 0.0,
+            "pending_followup_speaker_id": "",
             "continued_chat_retry_conversation_id": "",
             "continued_chat_retry_used": False,
             "service_running": False,
@@ -222,27 +223,31 @@ def _cancel_audio_stall_watch(runtime: Dict[str, Any]) -> None:
 def _clear_pending_followup(runtime: Dict[str, Any]) -> None:
     runtime["pending_followup_conversation_id"] = ""
     runtime["pending_followup_until_ts"] = 0.0
+    runtime["pending_followup_speaker_id"] = ""
 
 
-def _arm_pending_followup(runtime: Dict[str, Any], conversation_id: str) -> None:
+def _arm_pending_followup(
+    runtime: Dict[str, Any], conversation_id: str, *, speaker_id: str = "", playback_s: float = 0.0,
+) -> None:
     vp = _vp()
     conv = vp._text(conversation_id)
     if not conv:
         _clear_pending_followup(runtime)
         return
     runtime["pending_followup_conversation_id"] = conv
-    runtime["pending_followup_until_ts"] = vp._now() + float(vp.DEFAULT_CONTINUED_CHAT_REUSE_SECONDS)
+    runtime["pending_followup_until_ts"] = vp._now() + playback_s + float(vp.DEFAULT_CONTINUED_CHAT_REUSE_SECONDS)
+    runtime["pending_followup_speaker_id"] = speaker_id
 
 
-def _claim_pending_followup(runtime: Dict[str, Any]) -> str:
+def _claim_pending_followup(runtime: Dict[str, Any], conversation_id: str = "") -> tuple[str, str]:
     vp = _vp()
     conv = vp._text(runtime.get("pending_followup_conversation_id"))
     until_ts = vp._as_float(runtime.get("pending_followup_until_ts"), 0.0)
-    if conv and vp._now() <= until_ts:
-        _clear_pending_followup(runtime)
-        return conv
+    speaker_id = vp._text(runtime.get("pending_followup_speaker_id"))
     _clear_pending_followup(runtime)
-    return ""
+    if conv and conversation_id in {"", conv} and vp._now() <= until_ts:
+        return conv, speaker_id
+    return "", ""
 
 
 def _schedule_audio_stall_watch(

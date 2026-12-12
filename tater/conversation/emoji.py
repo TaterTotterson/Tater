@@ -7,7 +7,7 @@ import random
 import time
 from typing import Any, Dict, Optional
 
-from helpers import extract_json, get_llm_client_from_env, redis_client
+from tater.llm.runtime import extract_json, get_llm_client_from_env, redis_client
 
 logger = logging.getLogger("emoji_responder")
 

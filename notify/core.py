@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 
 import requests
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 from notify.media import store_queue_attachments
 from notify.queue import (
     build_queue_item,
@@ -20,9 +20,9 @@ from notify.queue import (
     queue_key,
     resolve_targets,
 )
-from runtime_executors import run_background
+from tater.runtime.executors import run_background
 from tateros import integration_store as integration_store_module
-from verba_settings import get_verba_settings
+from tater.extensions.settings import get_verba_settings
 
 logger = logging.getLogger("notify_core")
 logger.setLevel(logging.INFO)

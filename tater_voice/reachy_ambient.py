@@ -95,7 +95,7 @@ async def _observe_and_comment(selector: str) -> None:
         logger.info("[reachy-ambient] snapshot unavailable selector=%s", selector)
         return
 
-    from kernel_tools import image_describe
+    from tater.extensions.tools import image_describe
 
     result = await asyncio.to_thread(
         image_describe,

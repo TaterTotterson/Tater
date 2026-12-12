@@ -14,7 +14,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable
 
-from runtime_executors import run_speech
+from tater.runtime.executors import run_speech
 
 logger = logging.getLogger("voice_core")
 
@@ -43,8 +43,15 @@ MAX_TURN_BYTES = 20 * PCM_BYTES_PER_SECOND
 MIN_BATCH_BYTES = int(0.16 * PCM_BYTES_PER_SECOND)
 MAX_ENDPOINT_LAG_BYTES = int(0.25 * PCM_BYTES_PER_SECOND)
 FRAME_BYTES = int(0.02 * PCM_BYTES_PER_SECOND)
+MIN_ENDPOINT_SPEECH_FRAMES = 4
+ENDPOINT_TAIL_BYTES = int(0.18 * PCM_BYTES_PER_SECOND)
 MIN_WAKE_REFERENCE_BYTES = int(0.70 * PCM_BYTES_PER_SECOND)
 MAX_WAKE_REFERENCE_BYTES = int(2.4 * PCM_BYTES_PER_SECOND)
+COMBINED_WAKE_BYTES = int(0.60 * PCM_BYTES_PER_SECOND)
+MIN_COMBINED_COMMAND_BYTES = int(0.80 * PCM_BYTES_PER_SECOND)
+COMBINED_COMMAND_BYTES = int(1.4 * PCM_BYTES_PER_SECOND)
+MIN_FOLLOWUP_CONFIRMATION_BYTES = int(0.75 * PCM_BYTES_PER_SECOND)
+MIN_FOLLOWUP_ACTIVE_FRAMES = 12
 COMMAND_PROBE_BYTES = int(2.8 * PCM_BYTES_PER_SECOND)
 COMMAND_SELECTION_LIMIT_S = 2.5
 
@@ -176,6 +183,7 @@ class FocusVoice:
     name: str
     voiceprint: dict[str, Any]
     confirm: Callable[[bytes], tuple[bool, float | None]]
+    speaker_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -203,6 +211,24 @@ def _pick_from_wake(
         return _FocusSelection()
     profile, score = match(clip)
     return _FocusSelection(voices.get(profile), score=score)
+
+
+def _wake_command_probe(wake: bytes, command: bytes | bytearray) -> bytes:
+    active = _active_frames(command, 64.0).nonzero()[0]
+    if len(active) < MIN_ACTIVE_FRAMES:
+        return b""
+    start = int(active[0]) * FRAME_BYTES
+    end = min((int(active[-1]) + 1) * FRAME_BYTES, start + COMBINED_COMMAND_BYTES)
+    if end - start < MIN_COMBINED_COMMAND_BYTES or (active < end // FRAME_BYTES).sum() < MIN_ACTIVE_FRAMES:
+        return b""
+    # Keep the command dominant so the wake phrase alone cannot win the match.
+    wake_limit = min(COMBINED_WAKE_BYTES, ((end - start) // (2 * FRAME_BYTES)) * FRAME_BYTES)
+    if not wake_limit:
+        return b""
+    wake = wake[-wake_limit:]
+    if len(wake) + end - start < MIN_CONFIRMATION_BYTES:
+        return b""
+    return wake + bytes(command[start:end])
 
 
 def _pick_from_command(
@@ -255,21 +281,30 @@ class SpeakerFocusTurn:
         voices: dict[str, FocusVoice] | None = None,
         wake_match: Callable[[bytes], tuple[str, float | None]] | None = None,
         selection_margin: float = 0.05,
+        is_speech: Callable[[bytes], bool] | None = None,
+        speaker_id: str = "", followup: bool = False,
     ) -> None:
         self.directory = directory
         self.voiceprint = voiceprint
         self.confirm_voice = confirm_voice
         self.speaker_name = speaker_name
+        self.speaker_id = speaker_id
+        self.followup = followup
         self.voices = voices or {}
         self.selection_margin = selection_margin
         self.selection_task: asyncio.Task | None = None
-        self.selection_source = ""
+        self.selection_source = "continued_chat" if followup else ""
         self.wake_match = wake_match
         self.wake_pending = wake_match is not None
         self.wake_audio = bytearray()
+        self.wake_reference = b""
         self.wake_score: float | None = None
         self.endpoint = endpoint
         self.extract = extract
+        self.is_speech = is_speech
+        self.vad_offset = 0
+        self.speech_streak = 0
+        self.last_speech_end = 0
         self.scheduled = 0
         self.stream: _IsolationStream | None = None
         self.task: asyncio.Task | None = None
@@ -293,9 +328,10 @@ class SpeakerFocusTurn:
         self.confirmation_task = None
         self.selection_task = None
         self.wake_audio.clear()
+        self.wake_reference = b""
 
     def add_wake_audio(self, audio: bytes) -> None:
-        if self.wake_match is None or not self.wake_pending or self.voiceprint:
+        if self.wake_match is None or not self.wake_pending:
             return
         self.wake_audio.extend(audio[-MAX_WAKE_REFERENCE_BYTES:])
         del self.wake_audio[:-MAX_WAKE_REFERENCE_BYTES]
@@ -306,9 +342,28 @@ class SpeakerFocusTurn:
         self.wake_pending = False
         audio = bytes(self.wake_audio)
         self.wake_audio.clear()
-        if complete and self.wake_match is not None and len(audio) >= MIN_WAKE_REFERENCE_BYTES:
+        if not complete:
+            return
+        active = _active_frames(audio, 64.0).nonzero()[0]
+        if len(active):
+            first = int(active[0]) * FRAME_BYTES
+            last = (int(active[-1]) + 1) * FRAME_BYTES
+            self.wake_reference = audio[max(first, last - COMBINED_WAKE_BYTES):last]
+        if self.wake_match is not None and len(audio) >= MIN_WAKE_REFERENCE_BYTES:
             self.selection_source = "wake"
             self.selection_task = asyncio.create_task(run_speech(_pick_from_wake, self.voices, self.wake_match, audio))
+
+    def _schedule_wake_command_selection(self, audio: bytes | bytearray) -> None:
+        if self.reason or self.confirmed or self.wake_score is not None or self.selection_task is not None:
+            return
+        if not self.wake_reference or self.wake_match is None or len(audio) < MIN_COMBINED_COMMAND_BYTES:
+            return
+        probe = _wake_command_probe(self.wake_reference, audio[:COMMAND_PROBE_BYTES])
+        if not probe:
+            return
+        self.wake_reference = b""
+        self.selection_source = "wake_command"
+        self.selection_task = asyncio.create_task(run_speech(_pick_from_wake, self.voices, self.wake_match, probe))
 
     def _schedule_command_selection(self, audio: bytes | bytearray, *, final: bool = False) -> None:
         if self.voiceprint or self.reason or self.selection_task is not None or not self.voices:
@@ -332,6 +387,8 @@ class SpeakerFocusTurn:
         except (asyncio.CancelledError, Exception):
             if self.selection_source == "command":
                 self.reason = "extractor_error"
+            else:
+                self.selection_source = ""
             if not task.cancelled():
                 logger.debug("[speaker-focus] automatic speaker selection unavailable", exc_info=True)
             return
@@ -339,18 +396,25 @@ class SpeakerFocusTurn:
             if self.selection_source == "command":
                 self.reason = result.reason
                 self.score = result.score
+            else:
+                self.selection_source = ""
             return
         self.voiceprint = result.voice.voiceprint
         self.confirm_voice = result.voice.confirm
         self.speaker_name = result.voice.name
+        self.speaker_id = result.voice.speaker_id
         if self.selection_source == "wake":
             self.wake_score = result.score
+            return
+        self.score = result.score
+        self.confirmed = True
+        if self.selection_source == "wake_command":
+            # The probe included command speech. The extractor only receives
+            # the command buffer, so the wake phrase never enters STT.
             return
         self.stream = result.stream
         self.output.extend(result.output)
         self.first_voice = result.first_voice
-        self.score = result.score
-        self.confirmed = True
 
     def _collect_audio(self) -> None:
         if self.task is None or not self.task.done():
@@ -378,7 +442,7 @@ class SpeakerFocusTurn:
             return
         if score is not None:
             self.score = score if self.score is None else max(self.score, score)
-        self.confirmed = accepted
+        self.confirmed = self.confirmed or accepted
 
     def _schedule_confirmation(self, *, final: bool = False) -> None:
         self._collect_confirmation()
@@ -387,18 +451,22 @@ class SpeakerFocusTurn:
             or self.checks >= MAX_CONFIRMATIONS or not self.voiceprint or self.confirm_voice is None
         ):
             return
+        min_active_frames = MIN_FOLLOWUP_ACTIVE_FRAMES if self.followup else MIN_ACTIVE_FRAMES
         if self.first_voice is None:
             active = _active_frames(self.output, self.voiceprint["floor"]).nonzero()[0]
-            if len(active) < MIN_ACTIVE_FRAMES:
+            if len(active) < min_active_frames:
                 return
             self.first_voice = int(active[0]) * FRAME_BYTES
         start = self.first_voice + self.checks * CONFIRMATION_STEP_BYTES
         ready = len(self.output) - start
-        minimum = MIN_CONFIRMATION_BYTES if final and not self.checks else CONFIRMATION_BYTES
+        early_check = not self.checks and (final or self.wake_score is not None)
+        minimum = MIN_CONFIRMATION_BYTES if early_check else CONFIRMATION_BYTES
+        if self.followup and not self.checks:
+            minimum = MIN_FOLLOWUP_CONFIRMATION_BYTES
         if ready < minimum:
             return
         audio = bytes(self.output[start:start + CONFIRMATION_BYTES])
-        if _active_frames(audio, self.voiceprint["floor"]).sum() < MIN_ACTIVE_FRAMES:
+        if _active_frames(audio, self.voiceprint["floor"]).sum() < min_active_frames:
             return
         self.checks += 1
         self.confirmation_task = asyncio.create_task(run_speech(self.confirm_voice, audio))
@@ -412,6 +480,7 @@ class SpeakerFocusTurn:
             self.close()
             return
         self._collect_selection()
+        self._schedule_wake_command_selection(audio)
         if not self.voiceprint:
             if not self.wake_pending:
                 self._schedule_command_selection(audio)
@@ -429,30 +498,61 @@ class SpeakerFocusTurn:
 
     def endpoint_silence(self, size: int, silence_s: float) -> float:
         """Report fresh target silence only after the target has been confirmed."""
-        self._collect_confirmation()
-        if not self.endpoint or self.reason or not self.confirmed:
+        self._update_endpoint_activity()
+        if not self.is_speech or not self.last_speech_end or self.reason:
             return 0.0
         if size - len(self.output) > MAX_ENDPOINT_LAG_BYTES:
             return 0.0
-        hold = int(max(1.12, silence_s + 0.20) * PCM_BYTES_PER_SECOND)
-        hold -= hold % FRAME_BYTES
-        if len(self.output) - hold < (self.first_voice or 0) + MIN_CONFIRMATION_BYTES:
+        if (self.vad_offset - self.last_speech_end) / PCM_BYTES_PER_SECOND < max(1.12, silence_s + 0.20):
             return 0.0
-        if _active_frames(self.output[-hold:], self.voiceprint["floor"]).any():
-            return 0.0
-        return hold / PCM_BYTES_PER_SECOND
+        return (size - self.last_speech_end) / PCM_BYTES_PER_SECOND
+
+    def _update_endpoint_activity(self) -> None:
+        self._collect_confirmation()
+        if not self.endpoint or not self.is_speech or not self.confirmed or self.reason:
+            return
+        start = self.vad_offset
+        end = len(self.output) - len(self.output) % FRAME_BYTES
+        if end <= start:
+            return
+        audio = self.output[start:end]
+        active_frames = _active_frames(audio, self.voiceprint["floor"])
+        try:
+            for index, above_floor in enumerate(active_frames):
+                offset = index * FRAME_BYTES
+                speech = self.is_speech(bytes(audio[offset:offset + FRAME_BYTES]))
+                self.speech_streak = self.speech_streak + 1 if speech and above_floor else 0
+                if self.speech_streak >= MIN_ENDPOINT_SPEECH_FRAMES:
+                    self.last_speech_end = start + offset + FRAME_BYTES
+        except Exception:
+            self.is_speech = None
+            logger.debug("[speaker-focus] target VAD unavailable", exc_info=True)
+        self.vad_offset = end
+
+    def live_audio(self, offset: int) -> bytes:
+        self._update_endpoint_activity()
+        if not self.extract or not self.confirmed or self.reason:
+            return b""
+        end = len(self.output)
+        if self.endpoint and self.is_speech:
+            if not self.last_speech_end:
+                return b""
+            end = min(end, self.last_speech_end + ENDPOINT_TAIL_BYTES)
+        return bytes(self.output[offset:end])
 
     async def extracted_audio(self, audio: bytes) -> bytes:
-        if not self.extract or self.reason or len(audio) < MIN_CONFIRMATION_BYTES:
+        self._collect_selection()
+        minimum = MIN_FOLLOWUP_CONFIRMATION_BYTES if self.followup else MIN_COMBINED_COMMAND_BYTES
+        if not self.extract or self.reason or len(audio) < minimum:
             return b""
         try:
             async with asyncio.timeout(1.0):
-                # A turn can end while recognition of the wake clip or the
-                # early command is pending. Bound the extra wait for raw STT.
-                for _ in range(2):
-                    if self.voiceprint or self.reason:
-                        break
-                    self._schedule_command_selection(audio, final=True)
+                # Resolve wake, wake plus command, and command-only matches
+                # in order, with one shared deadline for finalization.
+                for _ in range(3):
+                    self._schedule_wake_command_selection(audio)
+                    if self.selection_task is None:
+                        self._schedule_command_selection(audio, final=True)
                     if self.selection_task is None:
                         break
                     await asyncio.shield(self.selection_task)
@@ -481,4 +581,4 @@ class SpeakerFocusTurn:
             return b""
         if not self.confirmed or len(self.output) < len(audio):
             return b""
-        return bytes(self.output[:len(audio)])
+        return self.live_audio(0)[:len(audio)]

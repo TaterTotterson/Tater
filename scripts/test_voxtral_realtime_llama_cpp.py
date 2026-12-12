@@ -15,7 +15,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import speech_settings  # noqa: E402
+from tater.audio import settings as speech_settings  # noqa: E402
 from tater_voice import voice_pipeline as vp  # noqa: E402
 from tater_voice.voice_pipeline import backends  # noqa: E402
 

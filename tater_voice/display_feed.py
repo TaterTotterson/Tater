@@ -9,8 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from helpers import redis_client
-from integration_runtime import integration_runtime_states
+from tater.llm.runtime import redis_client
+from tater.extensions.integration_runtime import integration_runtime_states
 from . import display_bus
 
 
@@ -558,7 +558,7 @@ def _environment_runtime_states(client: Any) -> Dict[str, Dict[str, Any]]:
 def _environment_core_installed() -> bool:
     """Return whether Environment Core is actually installed, not merely cached."""
     try:
-        import core_registry
+        from tater.extensions import cores as core_registry
 
         core_dir = getattr(core_registry, "CORE_DIR", None)
         if core_dir is not None and (Path(core_dir) / "environment_core.py").exists():

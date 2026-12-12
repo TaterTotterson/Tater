@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib import request as urllib_request
 
-from tater_paths import agent_lab_path
+from tater.runtime.paths import agent_lab_path
 
 
 _SOURCE_ROOT = Path(__file__).resolve().parents[1]

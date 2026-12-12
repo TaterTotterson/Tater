@@ -3,7 +3,7 @@ _expose_legacy(__name__)
 
 from typing import Any, Dict
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 
 MEDIA_UNDERSTANDING_MODE_CHOICES = {"api", "auto", "base", "dedicated"}

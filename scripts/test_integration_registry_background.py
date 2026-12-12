@@ -4,7 +4,7 @@ from __future__ import annotations
 import pathlib
 import unittest
 
-import integration_runtime
+from tater.extensions import integration_runtime as integration_runtime
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]

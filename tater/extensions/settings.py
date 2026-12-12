@@ -2,7 +2,7 @@ from tater._compat import expose_legacy as _expose_legacy
 _expose_legacy(__name__)
 
 import dotenv
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 dotenv.load_dotenv()
 

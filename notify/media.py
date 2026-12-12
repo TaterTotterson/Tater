@@ -9,7 +9,7 @@ import urllib.request
 import uuid
 from typing import Any, Dict, List, Optional
 
-from helpers import redis_blob_client
+from tater.llm.runtime import redis_blob_client
 
 MEDIA_TYPES = {"image", "audio", "video", "file"}
 MEDIA_REF_PREFIX = "notifyq:media"

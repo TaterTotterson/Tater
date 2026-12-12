@@ -759,6 +759,65 @@ class ChatPrivacyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Background owner question", (await self.member.get("/api/chat/history")).text)
 
 
+class SpudLinkPrivacyTests(unittest.TestCase):
+    def setUp(self):
+        self.redis = Redis(decode_responses=True)
+        self.blobs = fakeredis.FakeRedis(server=self.redis.fake_server)
+        self.scope = load({
+            "_spud_link_identity_text", "_spud_link_token_digest", "_spud_link_history_key",
+            "_spud_link_data_owner", "_spud_link_identity_from_node", "_spud_link_identity_from_request",
+            "_load_file_blob_from_redis", "_store_file_blob_in_redis", "spud_link_status",
+            "_little_spud_notification_media_grant",
+        }, {
+            **globals(), "_current_account": accounts.current_identity, "redis_client": self.redis,
+            "redis_blob_client": self.blobs, "FILE_BLOB_KEY_PREFIX": "webui:file:",
+            "FILE_INDEX_KEY": "webui:file_index", "WEBUI_ATTACH_TTL_SECONDS": 60,
+            "WEBUI_ATTACH_INDEX_MAX": 100, "_webui_data_key": lambda key: key,
+            "SPUD_LINK_SETTINGS_KEY": "spudlink:settings", "SPUD_LINK_MODE_DISABLED": "disabled",
+            "_normalize_spud_link_tater_mode": lambda mode: mode or "disabled",
+        })
+        self.first = {"id": "first", "token_hash": "first-digest", "name": "Phone"}
+        self.second = {"id": "second", "token_hash": "second-digest", "name": "Phone"}
+
+    def test_discovery_exposes_only_server_mode(self):
+        self.redis.hset("spudlink:settings", mapping={"mode": "hub", "home_url": "private", "hub_name": "private"})
+        response = Response()
+        self.assertEqual(self.scope["spud_link_status"](response), {"ok": True, "spud_link": {"enabled": True, "mode": "hub"}})
+        self.assertEqual(response.headers["cache-control"], "no-store")
+
+    def test_history_is_bound_to_the_pairing_credential(self):
+        request = Request({"type": "http", "headers": [(b"x-spudlink-user", b"One"), (b"x-spudlink-device", b"Phone")]})
+        identity = self.scope["_spud_link_identity_from_request"]
+        first = identity(SimpleNamespace(), request, self.first)
+        renamed = identity(SimpleNamespace(user_name="Two", device_name="Tablet"), request, self.first)
+        second = identity(SimpleNamespace(), request, self.second)
+        renewed = identity(SimpleNamespace(), request, {**self.first, "token_hash": "fresh-digest"})
+        self.assertEqual(first["history_key"], renamed["history_key"])
+        self.assertEqual(self.scope["_spud_link_identity_from_node"](self.first)["history_key"], first["history_key"])
+        self.assertNotEqual(first["history_key"], second["history_key"])
+        self.assertNotEqual(first["history_key"], renewed["history_key"])
+
+    def test_file_access_is_scoped_between_webui_and_linked_devices(self):
+        owner_for = self.scope["_spud_link_data_owner"]
+        first, second = owner_for(self.first), owner_for(self.second)
+        save_file = self.scope["_store_file_blob_in_redis"]
+        load_file = self.scope["_load_file_blob_from_redis"]
+        save_file("mobile", b"mobile data", spud_owner=first)
+        identity = accounts.current_identity.set({"person_id": "webui-person"})
+        try:
+            save_file("web", b"web data")
+            self.assertEqual(load_file("web"), b"web data")
+            self.assertIsNone(load_file("mobile"))
+        finally:
+            accounts.current_identity.reset(identity)
+        self.assertEqual(load_file("mobile", spud_owner=first), b"mobile data")
+        self.assertIsNone(load_file("mobile", spud_owner=second))
+        self.assertIsNone(load_file("web", spud_owner=first))
+        self.assertIsNone(load_file("web"))
+        grant = self.scope["_little_spud_notification_media_grant"]
+        self.assertNotEqual(grant("photo", first), grant("photo", second))
+
+
 class PermissionIdentityTests(unittest.TestCase):
     def test_admin_gate_is_active_before_the_first_person_exists(self):
         source = ROOT / "tater/identity/access.py"

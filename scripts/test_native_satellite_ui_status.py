@@ -113,8 +113,9 @@ class NativeSatelliteUiStatusTests(unittest.TestCase):
         details = fields_in(item, "Diagnostics")
         self.assertEqual(details["Network"], "Connected by USB Ethernet")
         self.assertEqual(details["Wake Engine"], "microWakeWord · Ready")
-        self.assertEqual(details["Voice Session Frames"], "128")
-        self.assertEqual(details["Voice Session Bytes"], "81920")
+        self.assertEqual(details["Received Binary Frames"], "128")
+        self.assertEqual(details["Received Binary Bytes"], "81920")
+        self.assertNotIn("Voice Session Frames", details)
         self.assertEqual(details["Buffered Logs"], "12")
         self.assertEqual(fields_in(item, "Transport")["Audio Send Failures"], "0")
         self.assertNotEqual(fields_in(item, "Connection")["Last Seen"], "old")
@@ -123,6 +124,50 @@ class NativeSatelliteUiStatusTests(unittest.TestCase):
         self.assertEqual(item["fields"], original["ui"]["item_forms"][0]["fields"])
         self.assertEqual(result["ui"]["item_forms"][1], original["ui"]["item_forms"][1])
         self.assertEqual(payload, original)
+
+    def test_usb_reset_and_persisted_crash_report_are_independent(self):
+        row = client(interface="wifi")
+        row["board"] = "satellite1"
+        row["last_status"]["reset"] = {
+            "reason": "usb", "reason_code": 11, "coredump_valid": True,
+            "coredump_present": True, "coredump_size": 21284,
+            "panic_reason": "Stack overflow in task main", "crash_task": "main",
+            "crash_pc": 0x40387C81, "backtrace": "0x40387c81 0x40387c49",
+        }
+        result = self.refresh(cache(), row)
+        item = result["ui"]["item_forms"][0]
+        diagnostics = fields_in(item, "Diagnostics")
+        self.assertEqual(diagnostics["Last Reset"], "USB reset (11)")
+        self.assertEqual(diagnostics["Network"], "Connected by Wi-Fi")
+        self.assertNotIn("Panic Reason", diagnostics)
+        self.assertEqual(fields_in(item, "Saved Crash Report")["Panic Reason"], "Stack overflow in task main")
+        self.assertEqual(fields_in(item, "Saved Crash Report")["Crash PC"], "0x40387c81")
+
+        row["last_status"]["reset"] = {"reason": "poweron", "coredump_present": False, "coredump_valid": False}
+        next_item = self.refresh(result, row)["ui"]["item_forms"][0]
+        self.assertEqual(fields_in(next_item, "Saved Crash Report"), {})
+
+    def test_boundary_and_verifiers_use_live_reports_instead_of_configured_model(self):
+        row = client()
+        payload = cache()
+        payload["ui"]["item_forms"][0]["popup_fields"].extend([
+            {"key": "wake_detector_mode", "value": "mww_nww"},
+            {"key": "wake_engine", "value": "off"},
+        ])
+        row["last_status"]["wake_engine"].update({
+            "boundary": {"ready": True, "threshold": .75, "estimates": 2, "failures": 0, "last_score": .91, "last_offset_ms": -35},
+            "room_verifier": {"ready": True, "enabled": True, "mode": "enforce", "profile_available": True,
+                              "observed": 3, "would_reject": 1, "threshold": .72, "last_score": .9, "last_ms": 44},
+            "verifier": {"pending": False, "completed": 4, "rejections": 1, "fail_open": 2},
+        })
+        item = self.refresh(payload, row)["ui"]["item_forms"][0]
+        self.assertEqual(fields_in(item, "Wake Model")["Detector Mode"], "MWW only")
+        self.assertEqual(fields_in(item, "Wake Model")["Source"], "Downloaded")
+        self.assertEqual(fields_in(item, "Wake Boundary")["Last Offset"], "-35 ms")
+        self.assertNotIn("Model", fields_in(item, "Wake Boundary"))
+        self.assertEqual(fields_in(item, "On-device Verifier")["Status"], "Enforcing")
+        self.assertEqual(fields_in(item, "On-device Verifier")["Checks"], "3")
+        self.assertEqual(fields_in(item, "STT Wake Verification")["Continued Without a Result"], "2")
 
     def test_wake_verifier_form_uses_latest_on_device_counters(self):
         payload = cache()
@@ -181,7 +226,10 @@ class NativeSatelliteUiStatusTests(unittest.TestCase):
         row["last_status"] = {}
         result = self.refresh(payload, row)
         item = result["ui"]["item_forms"][0]
-        self.assertEqual(fields_in(item, "Diagnostics")["Wake Engine"], "microWakeWord · Unavailable")
+        self.assertEqual(fields_in(item, "Diagnostics")["Wake Engine"], "Not reported")
+        self.assertEqual(item["connection_transport"], "unknown")
+        self.assertEqual(fields_in(item, "Wake Boundary")["Status"], "Not reported")
+        self.assertEqual(fields_in(item, "On-device Verifier")["Status"], "Not reported")
         self.assertEqual(fields_in(item, "Transport"), {})
 
     def test_disconnect_updates_card_badge_and_connection_count(self):

@@ -117,23 +117,17 @@ async function stop() {
 }
 
 watch(() => props.payload, hydrate, { deep: true, immediate: true });
+defineExpose({ hasUnsavedChanges: () => dirty.value });
 </script>
 
 <template>
   <section class="tm-stack tvoice-airplay">
     <div v-if="error" class="tv-notice error" aria-live="polite">{{ error }}</div>
 
-    <section class="tm-form-card tvoice-airplay-hero">
-      <div class="tvoice-airplay-flow" aria-hidden="true">
-        <span class="source">AP</span><i /><span class="receiver">T</span><i /><span class="speaker">SAT</span>
-      </div>
-      <div class="tvoice-airplay-copy">
-        <span class="tv-eyebrow">Built into Tater</span>
-        <h3>AirPlay into your satellites</h3>
-        <p>Send audio from an iPhone, iPad, or Mac to one Tater receiver, then play it across the satellites and speaker groups you choose.</p>
-      </div>
+    <header class="tvoice-bar">
+      <div><h2>AirPlay input</h2><p>Play audio from an iPhone, iPad, or Mac on the satellites and speaker groups you choose.</p></div>
       <span class="tvoice-airplay-status" :class="statusTone"><i />{{ statusLabel }}</span>
-    </section>
+    </header>
 
     <section class="tvoice-airplay-summary">
       <article><span>Receiver</span><strong>{{ draft.receiver_name || "Tater Audio" }}</strong><small>Shown in Apple’s speaker picker</small></article>

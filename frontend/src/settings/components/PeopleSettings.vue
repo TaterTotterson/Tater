@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { getJson, postJson } from "../../shared/api";
-import PopupTransition from "../../shared/PopupTransition.vue";
+import FocusedWorkspace from "./FocusedWorkspace.vue";
+import PeopleSettingsRow from "./PeopleSettingsRow.vue";
+import UiIcon from "../../shared/UiIcon.vue";
 import type { JsonRow, PeopleSettingsPayload } from "../types";
 
 interface FaceUpload {
@@ -16,6 +18,7 @@ const props = withDefaults(defineProps<{
   actionEndpoint: string;
   initialTab?: string;
   initialSort?: string;
+  initialPersonId?: string;
 }>(), {
   initialTab: "people",
   initialSort: "recent",
@@ -27,6 +30,7 @@ const emit = defineEmits<{
   tabChange: [tab: string];
   sortChange: [sort: string];
   accounts: [];
+  faceSettings: [];
 }>();
 
 const data = ref<PeopleSettingsPayload>(props.payload || {});
@@ -37,7 +41,10 @@ const busy = ref("");
 const error = ref("");
 const notice = ref("");
 const createName = ref("");
+const creatingPerson = ref(false);
 const selectedPersonId = ref("");
+const selectedPersonTab = ref<"profile" | "identities" | "faces">("profile");
+const selectedIdentityKey = ref("");
 const selectedFaceId = ref("");
 const selectedObservations = ref<string[]>([]);
 const galleryTarget = ref("");
@@ -56,6 +63,8 @@ const enrollmentPreview = ref("");
 const cameraActive = ref(false);
 const cameraVideo = ref<HTMLVideoElement | null>(null);
 let cameraStream: MediaStream | null = null;
+let cameraRequestId = 0;
+let enrollmentFileRequestId = 0;
 let galleryRequestId = 0;
 const galleryPageSize = 48;
 
@@ -70,6 +79,25 @@ const summaryMetrics = computed<JsonRow[]>(() => Array.isArray(data.value.summar
 const faceStatus = computed<JsonRow>(() => data.value.face_id && typeof data.value.face_id === "object" ? data.value.face_id : {});
 const selectedPerson = computed(() => people.value.find((person) => String(person.id || "") === selectedPersonId.value) || null);
 const selectedFace = computed(() => faces.value.find((face) => String(face.id || "") === selectedFaceId.value) || null);
+const selectedIdentity = computed(() => identities.value.find((identity) => identityKey(identity) === selectedIdentityKey.value) || null);
+const personFaces = computed(() => faces.value.filter((face) => String(face.person_id || "") === selectedPersonId.value));
+const focusedOpen = computed(() => Boolean(selectedPerson.value || selectedFace.value || selectedIdentity.value || enrollmentOpen.value || creatingPerson.value));
+const focusedTitle = computed(() => {
+  if (selectedFace.value) return String(selectedFace.value.name || "Unknown face");
+  if (enrollmentOpen.value) return "Add a face";
+  if (creatingPerson.value) return "Add a person";
+  if (selectedIdentity.value) return String(selectedIdentity.value.label || selectedIdentity.value.external_id);
+  return String(selectedPerson.value?.display_name || "");
+});
+const focusedDescription = computed(() => {
+  if (selectedFace.value) return `${Number(selectedFace.value.capture_count || 0)} saved captures`;
+  if (enrollmentOpen.value) return "Choose a person and provide a clear, front-facing photo.";
+  if (selectedIdentity.value) return platformLabel(selectedIdentity.value.platform);
+  return selectedPerson.value ? selectedPerson.value.is_admin ? "Administrator" : "Member" : "";
+});
+const focusedBackLabel = computed(() => selectedFace.value && selectedPerson.value
+  ? `Back to ${selectedPerson.value.display_name}`
+  : activeTab.value === "faces" ? "Back to Faces" : activeTab.value === "identities" ? "Back to Linked identities" : "Back to People");
 const sortedPeople = computed(() => [...people.value].sort((left, right) => {
   const nameOrder = String(left.display_name || "").localeCompare(String(right.display_name || ""), undefined, { sensitivity: "base" });
   const leftFace = faceContext(left);
@@ -80,7 +108,6 @@ const sortedPeople = computed(() => [...people.value].sort((left, right) => {
   if (sortMode.value === "face") return faceOrder || seenOrder || nameOrder;
   return seenOrder || nameOrder;
 }));
-const editableFaces = computed(() => faces.value.map((face) => ({ face, draft: faceDraft(face) })));
 
 function normalizeTab(value: unknown): "people" | "faces" | "identities" {
   const token = String(value || "").trim();
@@ -116,6 +143,13 @@ function aliases(person: JsonRow | null): JsonRow[] {
 
 function initial(value: unknown, fallback = "P"): string {
   return String(value || "").trim().charAt(0).toUpperCase() || fallback;
+}
+
+function personSummary(person: JsonRow): string {
+  const count = aliases(person).length;
+  const face = faceContext(person);
+  const profiles = Number(face.identity_count || 0);
+  return `${count} linked ${count === 1 ? "identity" : "identities"} · ${profiles} face ${profiles === 1 ? "profile" : "profiles"}`;
 }
 
 function platformLabel(value: unknown): string {
@@ -229,11 +263,19 @@ async function createPerson() {
     error.value = "Enter a display name.";
     return;
   }
-  if (await runAction("people_create", { values: { display_name: name } }, "Person created.")) createName.value = "";
+  if (await runAction("people_create", { values: { display_name: name } }, "Person created.")) {
+    createName.value = "";
+    creatingPerson.value = false;
+  }
 }
 
 function openPerson(person: JsonRow) {
   selectedPersonId.value = String(person.id || "");
+  selectedPersonTab.value = "profile";
+  updatePersonDraft(person);
+}
+
+function updatePersonDraft(person: JsonRow) {
   Object.assign(personDraft, {
     display_name: String(person.display_name || "Person"),
     is_admin: Boolean(person.is_admin),
@@ -251,7 +293,7 @@ async function savePerson() {
     person_id: selectedPersonId.value,
     values: { ...personDraft },
   }, "Person saved.");
-  if (saved && selectedPerson.value) openPerson(selectedPerson.value);
+  if (saved && selectedPerson.value) updatePersonDraft(selectedPerson.value);
 }
 
 async function deletePerson() {
@@ -260,10 +302,10 @@ async function deletePerson() {
   if (await runAction("people_delete", { person_id: String(person.id || "") }, "Person deleted.")) closePerson();
 }
 
-async function detachAlias(alias: JsonRow) {
-  if (!selectedPersonId.value) return;
+async function detachAlias(alias: JsonRow, personId = selectedPersonId.value) {
+  if (!personId) return;
   await runAction("people_alias_detach", {
-    person_id: selectedPersonId.value,
+    person_id: personId,
     platform: String(alias.platform || ""),
     external_id: String(alias.external_id || ""),
   }, "Identity unlinked.");
@@ -434,6 +476,7 @@ function openEnrollment() {
 }
 
 function stopCamera() {
+  cameraRequestId += 1;
   cameraStream?.getTracks().forEach((track) => track.stop());
   cameraStream = null;
   cameraActive.value = false;
@@ -442,10 +485,50 @@ function stopCamera() {
 
 function closeEnrollment() {
   stopCamera();
+  enrollmentFileRequestId += 1;
   enrollmentOpen.value = false;
+  enrollmentUpload.value = null;
+  enrollmentPreview.value = "";
 }
 
-async function fileToUpload(file: File): Promise<FaceUpload> {
+function closeFocused(navigation = false) {
+  if (!navigation && busy.value) return;
+  if (!navigation && hasUnsavedChanges() && !window.confirm("Discard these unsaved People settings?")) return;
+  if (selectedFace.value) {
+    if (selectedPerson.value && !navigation) {
+      const draft = faceDraft(selectedFace.value);
+      draft.person_id = String(selectedFace.value.person_id || "");
+      draft.name = String(selectedFace.value.local_name || "");
+      draft.merge_target = "";
+      closeGallery();
+      return;
+    }
+    closeGallery();
+  }
+  closeEnrollment();
+  closePerson();
+  creatingPerson.value = false;
+  createName.value = "";
+  if (selectedIdentity.value) identitySelections[selectedIdentityKey.value] = String(selectedIdentity.value.person_id || "");
+  selectedIdentityKey.value = "";
+}
+
+function hasUnsavedChanges() {
+  if (creatingPerson.value && createName.value.trim()) return true;
+  if (enrollmentOpen.value && enrollmentUpload.value) return true;
+  const identity = selectedIdentity.value;
+  if (identity && identitySelections[selectedIdentityKey.value] !== String(identity.person_id || "")) return true;
+  const face = selectedFace.value;
+  if (face) {
+    const draft = faceDraft(face);
+    if (draft.person_id !== String(face.person_id || "") || draft.name !== String(face.local_name || "")) return true;
+  }
+  const person = selectedPerson.value;
+  return Boolean(person && (personDraft.display_name !== String(person.display_name || "Person") ||
+    personDraft.is_admin !== Boolean(person.is_admin) || personDraft.instructions !== String(person.instructions || "")));
+}
+
+async function fileToUpload(file: File): Promise<{ preview: string; upload: FaceUpload }> {
   if (file.size > 8 * 1024 * 1024) throw new Error("The face photo must be 8 MB or smaller.");
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -455,17 +538,23 @@ async function fileToUpload(file: File): Promise<FaceUpload> {
   });
   const comma = dataUrl.indexOf(",");
   if (comma < 0) throw new Error("The selected face photo could not be read.");
-  enrollmentPreview.value = dataUrl;
-  return { filename: file.name || "face-photo.jpg", content_type: file.type || "image/jpeg", data_b64: dataUrl.slice(comma + 1) };
+  return {
+    preview: dataUrl,
+    upload: { filename: file.name || "face-photo.jpg", content_type: file.type || "image/jpeg", data_b64: dataUrl.slice(comma + 1) },
+  };
 }
 
 async function chooseEnrollmentFile(event: Event) {
   const file = (event.target as HTMLInputElement).files?.[0];
   if (!file) return;
+  const requestId = ++enrollmentFileRequestId;
   try {
-    enrollmentUpload.value = await fileToUpload(file);
+    const result = await fileToUpload(file);
+    if (!enrollmentOpen.value || requestId !== enrollmentFileRequestId) return;
+    enrollmentPreview.value = result.preview;
+    enrollmentUpload.value = result.upload;
   } catch (fileError) {
-    error.value = fileError instanceof Error ? fileError.message : "The face photo could not be read.";
+    if (requestId === enrollmentFileRequestId) error.value = fileError instanceof Error ? fileError.message : "The face photo could not be read.";
   }
 }
 
@@ -474,9 +563,15 @@ async function startCamera() {
     error.value = "Camera capture requires HTTPS or localhost and a supported browser.";
     return;
   }
+  stopCamera();
+  const requestId = cameraRequestId;
   try {
-    stopCamera();
-    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
+    if (requestId !== cameraRequestId || !enrollmentOpen.value) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    cameraStream = stream;
     cameraActive.value = true;
     await nextTick();
     if (cameraVideo.value) {
@@ -484,6 +579,7 @@ async function startCamera() {
       await cameraVideo.value.play();
     }
   } catch (cameraError) {
+    if (requestId !== cameraRequestId) return;
     error.value = cameraError instanceof Error ? cameraError.message : "Camera access failed.";
     stopCamera();
   }
@@ -500,6 +596,7 @@ function captureCamera() {
   canvas.height = video.videoHeight;
   canvas.getContext("2d")?.drawImage(video, 0, 0);
   const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+  enrollmentFileRequestId += 1;
   enrollmentPreview.value = dataUrl;
   enrollmentUpload.value = { filename: "camera-face.jpg", content_type: "image/jpeg", data_b64: dataUrl.split(",", 2)[1] || "" };
   stopCamera();
@@ -525,72 +622,157 @@ watch(() => props.payload, (payload) => {
   syncDrafts();
 }, { immediate: true });
 
-onBeforeUnmount(stopCamera);
+let openedPersonId = "";
+watch([() => props.initialPersonId, people], ([id, list]) => {
+  if (!id || id === openedPersonId) return;
+  const person = list.find((row) => String(row.id) === id);
+  if (person) {
+    openedPersonId = id;
+    openPerson(person);
+  }
+}, { immediate: true });
+watch(() => props.initialPersonId, (id) => {
+  if (id && !people.value.some((person) => String(person.id) === id)) void refresh();
+}, { immediate: true });
+
+defineExpose({ hasUnsavedChanges });
+onBeforeUnmount(closeEnrollment);
 </script>
 
 <template>
-  <section class="tset-resource tpeople">
-    <div v-if="notice || error" class="tv-notice" :class="{ error: Boolean(error) }" aria-live="polite">{{ error || notice }}</div>
-
-    <section class="tv-panel tpeople-overview">
-      <header>
-        <div><span class="tv-eyebrow">Identity directory</span><h2>Everyone Tater knows</h2><p>Bring faces, portal users, and voice speakers together as the same person.</p></div>
-        <div class="tv-heading-actions"><button class="tv-button" type="button" @click="emit('accounts')">Login accounts</button><button class="tv-button" type="button" :disabled="loading" @click="refresh">{{ loading ? "Refreshing…" : "Refresh" }}</button></div>
-      </header>
-      <div class="tv-metrics tpeople-metrics"><div v-for="metric in summaryMetrics" :key="metric.label"><span>{{ metric.label }}</span><strong>{{ Number(metric.value || 0) }}</strong></div></div>
-    </section>
-
-    <nav class="tv-tabs tpeople-tabs" aria-label="People sections">
-      <button type="button" :class="{ active: activeTab === 'people' }" @click="setTab('people')">People</button>
-      <button type="button" :class="{ active: activeTab === 'faces' }" @click="setTab('faces')">Faces</button>
-      <button type="button" :class="{ active: activeTab === 'identities' }" @click="setTab('identities')">Identities</button>
-    </nav>
+  <section class="tset-resource tpeople tpa-section">
+    <div v-if="!focusedOpen && (notice || error)" class="tv-notice" :class="{ error: Boolean(error) }" :role="error ? 'alert' : 'status'">{{ error || notice }}</div>
+    <div class="tpa-heading">
+      <nav class="workspace-management-tabs" aria-label="People sections">
+        <button type="button" :aria-current="activeTab === 'people' ? 'page' : undefined" @click="setTab('people')">Directory</button>
+        <button type="button" :aria-current="activeTab === 'faces' ? 'page' : undefined" @click="setTab('faces')">Faces</button>
+        <button type="button" :aria-current="activeTab === 'identities' ? 'page' : undefined" @click="setTab('identities')">Linked identities</button>
+      </nav>
+      <div class="tpa-actions">
+        <button class="tv-button" type="button" @click="emit('accounts')">Login accounts</button>
+        <button class="tv-button" type="button" :disabled="loading" @click="refresh"><UiIcon name="refresh" />{{ loading ? 'Refreshing…' : 'Refresh' }}</button>
+      </div>
+    </div>
 
     <template v-if="activeTab === 'people'">
-      <section class="tv-panel tset-form-card">
-        <header class="tpeople-section-head"><div><span class="tv-eyebrow">Directory</span><h2>People</h2><p>Open a card to manage access, instructions, and linked identities.</p></div><label>Sort<select v-model="sortMode" @change="setSort"><option value="recent">Recently seen</option><option value="name">Name</option><option value="face">Face ID linked</option></select></label></header>
-        <details class="people-create-panel"><summary>Add a person</summary><div class="people-create-body"><label class="people-field">Display name<input v-model="createName" type="text" placeholder="Fred" @keydown.enter.prevent="createPerson" /></label><button class="tv-button primary" type="button" :disabled="Boolean(busy)" @click="createPerson">Create person</button></div></details>
-      </section>
-
-      <div v-if="sortedPeople.length" class="people-directory-grid">
-        <article v-for="person in sortedPeople" :key="person.id" class="card people-person-card">
-          <div class="people-person-card-main tpeople-card-button" role="button" tabindex="0" @click="openPerson(person)" @keydown.enter.prevent="openPerson(person)" @keydown.space.prevent="openPerson(person)">
-            <div class="people-person-avatar" :class="{ 'has-image': Boolean(faceContext(person).image_src) }"><img v-if="faceContext(person).image_src" :src="faceContext(person).image_src" :alt="`${person.display_name} Face ID profile`" loading="lazy" /><span v-else>{{ initial(person.display_name) }}</span></div>
-            <div class="people-person-card-copy"><div class="card-head people-person-card-head"><div><h3 class="card-title">{{ person.display_name || "Person" }}</h3><div class="people-person-badges"><span class="people-badge" :class="faceContext(person).linked ? 'face' : 'muted'">{{ faceContext(person).linked ? "Face ID" : "No Face ID" }}</span><span v-if="person.is_admin" class="people-badge admin">Admin</span></div></div></div><div class="people-last-seen" :class="{ 'is-seen': Boolean(faceContext(person).last_seen) }"><span class="people-presence-dot" /><span>{{ faceContext(person).last_seen_camera ? `Last seen at ${faceContext(person).last_seen_camera} · ` : "" }}{{ timeLabel(faceContext(person).last_seen) }}</span></div><div class="people-person-stats"><span><strong>{{ aliases(person).length }}</strong> linked identities</span><span><strong>{{ Number(faceContext(person).identity_count || 0) }}</strong> face profiles</span><span><strong>{{ Number(faceContext(person).capture_count || 0) }}</strong> captures</span></div></div>
-          </div>
-          <div class="people-person-card-footer"><button class="people-person-open" type="button" @click="openPerson(person)">Manage person</button></div>
-        </article>
+      <header class="tpa-heading">
+        <div><h2>People Tater knows</h2><p>Manage names, response instructions, and linked identities.</p></div>
+        <div class="tpa-actions">
+          <label class="tpa-sort">Sort<select v-model="sortMode" @change="setSort"><option value="recent">Recently seen</option><option value="name">Name</option><option value="face">Face ID linked</option></select></label>
+          <button class="tv-button primary" type="button" @click="creatingPerson = true"><UiIcon name="plus" />Add person</button>
+        </div>
+      </header>
+      <div v-if="sortedPeople.length" class="tpa-list">
+        <PeopleSettingsRow v-for="person in sortedPeople" :key="person.id" :title="person.display_name || 'Person'"
+          :initials="initial(person.display_name)" :image="faceContext(person).image_src" :description="personSummary(person)">
+          <template #metadata>
+            <small v-if="faceContext(person).last_seen">{{ faceContext(person).last_seen_camera ? `Last seen at ${faceContext(person).last_seen_camera} · ` : '' }}{{ timeLabel(faceContext(person).last_seen) }}</small>
+          </template>
+          <template #actions>
+            <span v-if="person.is_admin" class="tpa-status">Administrator</span>
+            <button class="tv-button" type="button" :aria-label="`Manage ${person.display_name || 'person'}`" @click="openPerson(person)">Manage person</button>
+          </template>
+        </PeopleSettingsRow>
       </div>
       <p v-else class="tv-empty">No people yet. Create a person, then link discovered identities.</p>
     </template>
 
     <template v-else-if="activeTab === 'identities'">
-      <section class="tv-panel tset-form-card"><header><span class="tv-eyebrow">Discovered accounts</span><h2>Identities</h2><p>Link portal, WebUI, voice, and memory identities to the correct person.</p></header>
-        <div v-if="identities.length" class="people-identity-list"><article v-for="identity in identities" :key="identityKey(identity)" class="people-identity-card"><span class="people-platform-mark">{{ initial(platformLabel(identity.platform), 'I') }}</span><div class="people-identity-copy"><div class="people-identity-title-row"><strong>{{ identity.label || identity.external_id }}</strong><span class="people-badge" :class="identity.person_id ? 'linked' : 'muted'">{{ identity.person_id ? `Linked to ${identity.person_name}` : "Unlinked" }}</span></div><span>{{ [platformLabel(identity.platform), String(identity.kind || 'user').replaceAll('_', ' '), identity.source, Number(identity.fact_count || 0) ? `${Number(identity.fact_count)} facts` : ''].filter(Boolean).join(' · ') }}</span><small>{{ identity.external_id }}</small></div><div class="people-identity-actions"><select v-model="identitySelections[identityKey(identity)]"><option value="">Choose person…</option><option v-for="person in people" :key="person.id" :value="person.id">{{ person.display_name }}</option></select><button class="tv-button" type="button" :disabled="Boolean(busy) || !identitySelections[identityKey(identity)]" @click="linkIdentity(identity)">{{ identity.person_id ? "Update link" : "Link" }}</button><button v-if="identity.forgettable && !identity.person_id" class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="forgetIdentity(identity)">Forget</button></div></article></div>
-        <p v-else class="tv-empty">No portal or voice identities have been discovered yet.</p>
-      </section>
+      <header class="tpa-heading"><div><h2>Linked identities</h2><p>Connect a portal account or voice profile to the person who uses it.</p></div></header>
+      <div v-if="identities.length" class="tpa-list">
+        <PeopleSettingsRow v-for="identity in identities" :key="identityKey(identity)" :title="identity.label || identity.external_id"
+          :initials="initial(platformLabel(identity.platform), 'I')" :description="platformLabel(identity.platform)">
+          <template #actions>
+            <span class="tpa-status" :class="identity.person_id ? 'good' : 'pending'">{{ identity.person_id ? identity.person_name || 'Linked' : 'Unlinked' }}</span>
+            <button class="tv-button" type="button" :aria-label="`${identity.person_id ? 'Manage link for' : 'Link'} ${identity.label || identity.external_id}`"
+              @click="selectedIdentityKey = identityKey(identity)">{{ identity.person_id ? 'Manage link' : 'Link' }}</button>
+          </template>
+        </PeopleSettingsRow>
+      </div>
+      <p v-else class="tv-empty">No portal or voice identities have been discovered yet.</p>
     </template>
 
     <template v-else>
-      <section class="tv-panel tset-form-card"><header class="tpeople-section-head"><div><span class="tv-eyebrow">Face ID</span><h2>Known faces</h2><p>Link faces to people, review captures, and merge duplicates.</p></div><div class="tpeople-head-actions"><span class="people-badge" :class="faceStatus.loaded ? 'linked' : 'muted'">{{ faceStatus.loaded ? "Model ready" : "Model not ready" }}</span><button class="tv-button primary" type="button" :disabled="!people.length" @click="openEnrollment">Add a face</button></div></header></section>
-      <div v-if="editableFaces.length" class="people-face-grid">
-        <article v-for="entry in editableFaces" :key="entry.face.id" class="people-face-card">
-          <div class="people-face-summary"><div class="people-face-avatar"><img v-if="entry.face.image_src" :src="entry.face.image_src" :alt="entry.face.name || 'Unknown face'" loading="lazy" /><span v-else>{{ initial(entry.face.name, '?') }}</span></div><div class="people-face-copy"><div class="people-identity-title-row"><strong>{{ entry.face.name || `Unknown face · ${String(entry.face.id).slice(-6)}` }}</strong><span class="people-badge" :class="entry.face.person_id ? 'linked' : 'muted'">{{ entry.face.person_id ? `Linked to ${entry.face.person_name}` : "Not linked" }}</span></div><span>{{ Number(entry.face.capture_count || 0) }} captures · {{ Number(entry.face.event_count || 0) }} events</span><small>{{ timeLabel(entry.face.last_seen) }}</small></div></div>
-          <div class="people-face-fields"><label class="people-field">Person<select v-model="entry.draft.person_id"><option value="">Not linked</option><option v-for="person in people" :key="person.id" :value="person.id">{{ person.display_name }}</option></select></label><label class="people-field">Face name<input v-model="entry.draft.name" type="text" maxlength="80" placeholder="Used when not linked" /></label><button class="tv-button" type="button" :disabled="Boolean(busy)" @click="saveFace(entry.face, entry.draft)">Save</button></div>
-          <button v-if="Number(entry.face.capture_count || 0)" class="people-face-review-trigger" type="button" @click="openGallery(entry.face)"><span class="people-face-review-trigger-copy"><small>{{ entry.face.review_required ? "Review needed" : "Saved face images" }}</small><strong>Browse all {{ Number(entry.face.capture_count || 0) }} images</strong></span><span class="people-face-review-trigger-action">Open gallery →</span></button>
-          <div class="people-face-footer"><select v-model="entry.draft.merge_target"><option value="">Merge profile into…</option><option v-for="candidate in faces.filter((candidate) => candidate.id !== entry.face.id)" :key="candidate.id" :value="candidate.id">{{ candidate.name || `Unknown face · ${String(candidate.id).slice(-6)}` }}</option></select><button class="tv-button" type="button" :disabled="Boolean(busy) || !entry.draft.merge_target" @click="mergeFace(entry.face, entry.draft)">Merge</button><button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="deleteFace(entry.face)">Remove profile</button></div>
-        </article>
+      <header class="tpa-heading">
+        <div><h2>Face gallery</h2><p>Review saved captures and link face profiles to people.</p></div>
+        <div class="tpa-actions">
+          <span class="tpa-status" :class="faceStatus.loaded ? 'good' : 'pending'">{{ faceStatus.loaded ? 'Model ready' : 'Model not ready' }}</span>
+          <button class="tv-button primary" type="button" :disabled="!people.length" @click="openEnrollment"><UiIcon name="plus" />Add a face</button>
+        </div>
+      </header>
+      <div v-if="faces.length" class="tpa-list">
+        <PeopleSettingsRow v-for="face in faces" :key="face.id" :title="face.name || `Unknown face · ${String(face.id).slice(-6)}`"
+          :image="face.image_src" :initials="initial(face.name, '?')" :description="`${Number(face.capture_count || 0)} captures · ${Number(face.event_count || 0)} events`">
+          <template #metadata><small v-if="face.last_seen">{{ timeLabel(face.last_seen) }}</small></template>
+          <template #actions>
+            <span class="tpa-status" :class="face.review_required ? 'pending' : face.person_id ? 'good' : ''">{{ face.review_required ? 'Review needed' : face.person_id ? `Linked to ${face.person_name}` : 'Unlinked' }}</span>
+            <button class="tv-button" type="button" @click="openGallery(face)">{{ Number(face.capture_count || 0) ? 'Open gallery' : 'Manage face' }}</button>
+          </template>
+        </PeopleSettingsRow>
       </div>
-      <p v-else class="tv-empty">{{ faceStatus.enabled ? "No faces have been added yet." : "Face ID is disabled. Enable it under Models › Face ID." }}</p>
+      <p v-else class="tv-empty">{{ faceStatus.enabled ? 'No faces have been added yet.' : 'Face recognition is off.' }}</p>
+      <div><button class="tv-button" type="button" @click="emit('faceSettings')">Face recognition settings</button></div>
     </template>
 
-    <PopupTransition :open="Boolean(selectedPerson)" backdrop-class="tv-modal-backdrop tpeople tset-modal" @close="closePerson">
-      <section v-if="selectedPerson" class="tv-modal people-person-dialog" role="dialog" aria-modal="true" aria-labelledby="people-person-dialog-title"><header><div><span class="tv-eyebrow">Tater person</span><h2 id="people-person-dialog-title">{{ selectedPerson.display_name }}</h2></div><button class="tv-button" type="button" @click="closePerson">Close</button></header><div class="people-person-manage-body"><div class="people-edit-grid"><label class="people-field">Display name<input v-model="personDraft.display_name" type="text" /></label><label class="tv-toggle people-admin-toggle"><input v-model="personDraft.is_admin" class="tv-checkbox" type="checkbox" /><span><strong>Admin access</strong><small>Allow admin-only tools from linked identities.</small></span></label></div><label class="people-field people-instructions-field">Response instructions<textarea v-model="personDraft.instructions" rows="4" placeholder="Always call this person sir." /><small>Used only when Tater resolves the current user to this person.</small></label><div class="people-person-actions"><button class="tv-button primary" type="button" :disabled="Boolean(busy)" @click="savePerson">Save person</button><button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="deletePerson">Delete</button></div><section class="people-linked-section"><div class="people-section-label">Linked identities</div><div v-if="aliases(selectedPerson).length" class="people-alias-list"><div v-for="alias in aliases(selectedPerson)" :key="identityKey(alias)" class="people-alias-row"><span class="people-platform-mark">{{ initial(platformLabel(alias.platform), 'I') }}</span><div class="people-alias-copy"><strong>{{ alias.label || alias.external_id }}</strong><span>{{ platformLabel(alias.platform) }} · {{ String(alias.kind || 'user').replaceAll('_', ' ') }}</span><small>{{ alias.external_id }}</small></div><button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="detachAlias(alias)">Unlink</button></div></div><p v-else class="people-empty-inline">No identities linked yet.</p></section></div></section>
-    </PopupTransition>
+    <details v-if="summaryMetrics.length" class="tpa-box">
+      <summary class="tpa-muted">Directory summary</summary>
+      <dl class="tpa-facts"><div v-for="metric in summaryMetrics" :key="metric.label"><dt>{{ metric.label }}</dt><dd>{{ Number(metric.value || 0) }}</dd></div></dl>
+    </details>
 
-    <PopupTransition :open="Boolean(selectedFace)" backdrop-class="tv-modal-backdrop tpeople tset-modal" @close="closeGallery">
-      <section v-if="selectedFace" class="tv-modal people-face-review-dialog" role="dialog" aria-modal="true" aria-labelledby="people-face-review-title">
-        <header><div><span class="tv-eyebrow">Face ID gallery</span><h2 id="people-face-review-title">{{ selectedFace.name || "Unknown face" }}</h2><p>Showing {{ galleryRows.length }} of {{ galleryTotal }} {{ galleryFilter === "all" ? `saved images (${galleryAllTotal} total)` : `${galleryFilter} images` }}.</p></div><button class="tv-button" type="button" @click="closeGallery">Close</button></header>
+    <FocusedWorkspace :open="focusedOpen" :title="focusedTitle" :description="focusedDescription" :back-label="focusedBackLabel" @close="closeFocused">
+      <template v-if="selectedPerson && !selectedFace" #leading>
+        <span class="tpa-mark" aria-hidden="true">
+          <img v-if="faceContext(selectedPerson).image_src" :src="faceContext(selectedPerson).image_src" alt="" />
+          <span v-else>{{ initial(selectedPerson.display_name) }}</span>
+        </span>
+      </template>
+      <div class="tpa-section tpeople">
+        <div v-if="notice || error" class="tv-notice" :class="{ error: Boolean(error) }" :role="error ? 'alert' : 'status'">{{ error || notice }}</div>
+
+        <section v-if="creatingPerson" class="tpa-box tpa-form tpa-detail">
+          <h2>Person details</h2>
+          <form class="tpa-form" @submit.prevent="createPerson">
+            <label>Display name<input v-model="createName" type="text" required /></label>
+            <div class="tpa-actions tpa-detail-actions"><button class="tv-button primary" type="submit" :disabled="Boolean(busy)">Create person</button></div>
+          </form>
+        </section>
+
+        <section v-else-if="selectedIdentity" class="tpa-box tpa-form tpa-detail">
+          <h2>Identity link</h2>
+          <dl class="tpa-facts">
+            <div><dt>Platform</dt><dd>{{ platformLabel(selectedIdentity.platform) }}</dd></div>
+            <div><dt>Identity ID</dt><dd>{{ selectedIdentity.external_id }}</dd></div>
+            <div><dt>Type</dt><dd>{{ String(selectedIdentity.kind || 'user').replaceAll('_', ' ') }}</dd></div>
+            <div v-if="selectedIdentity.source"><dt>Source</dt><dd>{{ selectedIdentity.source }}</dd></div>
+            <div v-if="Number(selectedIdentity.fact_count || 0)"><dt>Stored facts</dt><dd>{{ selectedIdentity.fact_count }}</dd></div>
+          </dl>
+          <form class="tpa-form" @submit.prevent="linkIdentity(selectedIdentity)">
+            <label>Person<select v-model="identitySelections[identityKey(selectedIdentity)]" required><option value="">Choose person…</option><option v-for="person in people" :key="person.id" :value="person.id">{{ person.display_name }}</option></select></label>
+            <div class="tpa-actions tpa-detail-actions">
+              <button class="tv-button primary" type="submit" :disabled="Boolean(busy) || !identitySelections[identityKey(selectedIdentity)]">{{ selectedIdentity.person_id ? 'Update link' : 'Link identity' }}</button>
+              <button v-if="selectedIdentity.person_id" class="tv-button" type="button" :disabled="Boolean(busy)" @click="detachAlias(selectedIdentity, String(selectedIdentity.person_id))">Unlink</button>
+              <button v-if="selectedIdentity.forgettable && !selectedIdentity.person_id" class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="forgetIdentity(selectedIdentity)">Forget identity</button>
+            </div>
+          </form>
+        </section>
+
+        <template v-else-if="selectedFace">
+          <section class="tpa-box tpa-form tpa-detail">
+            <h2>Face profile</h2>
+            <form class="tpa-form" @submit.prevent="saveFace(selectedFace, faceDraft(selectedFace))">
+              <div class="tv-form-grid">
+                <label>Person<select v-model="faceDraft(selectedFace).person_id"><option value="">Not linked</option><option v-for="person in people" :key="person.id" :value="person.id">{{ person.display_name }}</option></select></label>
+                <label>Face name<input v-model="faceDraft(selectedFace).name" type="text" maxlength="80" placeholder="Used when not linked" /></label>
+              </div>
+              <div class="tpa-actions tpa-detail-actions">
+                <button class="tv-button primary" type="submit" :disabled="Boolean(busy)">Save face profile</button>
+                <button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="deleteFace(selectedFace)">Remove profile</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="tpa-box tpa-form">
+            <header class="tpa-heading"><div><h2>Saved captures</h2><p>Showing {{ galleryRows.length }} of {{ galleryTotal }} {{ galleryFilter === 'all' ? 'saved images' : `${galleryFilter} images` }}.</p></div></header>
         <div class="people-face-review-toolbar">
           <div><strong>Choose saved images</strong><span>Trust correct captures so they can improve matching. Move or remove incorrect ones.</span></div>
           <div class="people-face-review-selection-tools"><span class="people-face-selection-count">{{ selectedObservations.length }} selected</span><button class="tv-button" type="button" :disabled="!galleryRows.length || selectedObservations.length === galleryRows.length" @click="selectedObservations = galleryRows.map((row) => String(row.id))">Select shown</button><button class="tv-button" type="button" :disabled="!selectedObservations.length" @click="selectedObservations = []">Clear</button></div>
@@ -616,11 +798,80 @@ onBeforeUnmount(stopCamera);
           <label class="people-face-destination">Move selected images to<select v-model="galleryTarget"><option value="">Choose face profile…</option><option v-for="face in faces.filter((candidate) => candidate.id !== selectedFace?.id)" :key="face.id" :value="face.id">{{ face.name || `Unknown face · ${String(face.id).slice(-6)}` }}</option><option value="__new_unknown__">New unknown face</option></select></label>
           <button class="tv-button" type="button" :disabled="Boolean(busy) || !selectedObservations.length || !galleryTarget" @click="moveObservations">Move selected</button><button class="tv-button danger" type="button" :disabled="Boolean(busy) || !selectedObservations.length" @click="removeObservations">Permanently delete</button>
         </div>
-      </section>
-    </PopupTransition>
+          </section>
 
-    <PopupTransition :open="enrollmentOpen" backdrop-class="tv-modal-backdrop tpeople tset-modal" @close="closeEnrollment">
-      <section v-if="enrollmentOpen" class="tv-modal people-face-enroll-dialog" role="dialog" aria-modal="true" aria-labelledby="people-face-enroll-title"><header><div><span class="tv-eyebrow">Face ID enrollment</span><h2 id="people-face-enroll-title">Add a face</h2><p>Choose a person and provide one clear, front-facing photo.</p></div><button class="tv-button" type="button" @click="closeEnrollment">Close</button></header><div class="people-face-enroll-form"><label class="people-field">Person<select v-model="enrollmentPersonId"><option value="">Choose a person</option><option v-for="person in people" :key="person.id" :value="person.id">{{ person.display_name }}</option></select></label><label class="people-field">Face photo<input type="file" accept="image/jpeg,image/png,image/webp" capture="user" @change="chooseEnrollmentFile" /></label><div class="tpeople-camera-actions"><button class="tv-button" type="button" @click="startCamera">Use camera</button><button v-if="cameraActive" class="tv-button primary" type="button" @click="captureCamera">Take photo</button><button v-if="cameraActive" class="tv-button" type="button" @click="stopCamera">Stop camera</button></div><video v-show="cameraActive" ref="cameraVideo" class="tpeople-camera" muted playsinline /><img v-if="enrollmentPreview" class="tpeople-enrollment-preview" :src="enrollmentPreview" alt="Face enrollment preview" /><div class="people-face-enroll-note">{{ faceStatus.loaded ? "Face ID is ready. The photo will be checked before it is saved." : "The Face ID model is not ready. Enable or load it under Models before adding a face." }}</div><button class="tv-button primary" type="button" :disabled="Boolean(busy) || !enrollmentPersonId || !enrollmentUpload" @click="enrollFace">{{ busy === 'people_face_enroll' ? "Adding…" : "Add face to person" }}</button></div></section>
-    </PopupTransition>
+          <section v-if="faces.some(candidate => candidate.id !== selectedFace?.id)" class="tpa-box tpa-form tpa-detail">
+            <h2>Merge duplicate profiles</h2>
+            <form class="tpa-form" @submit.prevent="mergeFace(selectedFace, faceDraft(selectedFace))">
+              <label>Merge into<select v-model="faceDraft(selectedFace).merge_target" required><option value="">Choose face profile…</option><option v-for="candidate in faces.filter(candidate => candidate.id !== selectedFace?.id)" :key="candidate.id" :value="candidate.id">{{ candidate.name || `Unknown face · ${String(candidate.id).slice(-6)}` }}</option></select></label>
+              <div class="tpa-actions tpa-detail-actions"><button class="tv-button" type="submit" :disabled="Boolean(busy) || !faceDraft(selectedFace).merge_target">Merge profiles</button></div>
+            </form>
+          </section>
+        </template>
+
+        <section v-else-if="enrollmentOpen" class="tpa-box tpa-form tpa-detail">
+          <h2>Face enrollment</h2>
+          <label>Person<select v-model="enrollmentPersonId"><option value="">Choose a person</option><option v-for="person in people" :key="person.id" :value="person.id">{{ person.display_name }}</option></select></label>
+          <label>Face photo<input type="file" accept="image/jpeg,image/png,image/webp" capture="user" @change="chooseEnrollmentFile" /></label>
+          <div class="tpa-actions">
+            <button v-if="!cameraActive" class="tv-button" type="button" @click="startCamera">Use camera</button>
+            <button v-if="cameraActive" class="tv-button primary" type="button" @click="captureCamera">Take photo</button>
+            <button v-if="cameraActive" class="tv-button" type="button" @click="stopCamera">Stop camera</button>
+          </div>
+          <video v-show="cameraActive" ref="cameraVideo" class="tpeople-camera" muted playsinline />
+          <img v-if="enrollmentPreview" class="tpeople-enrollment-preview" :src="enrollmentPreview" alt="Face enrollment preview" />
+          <p class="tpa-muted">{{ faceStatus.loaded ? 'The photo will be checked before it is saved.' : 'Enable or load Face ID in Face recognition before adding a face.' }}</p>
+          <div class="tpa-actions tpa-detail-actions">
+            <button class="tv-button primary" type="button" :disabled="Boolean(busy) || !enrollmentPersonId || !enrollmentUpload" @click="enrollFace">{{ busy === 'people_face_enroll' ? 'Adding…' : 'Add face to person' }}</button>
+            <button v-if="!faceStatus.loaded" class="tv-button" type="button" @click="emit('faceSettings')">Face recognition settings</button>
+          </div>
+        </section>
+
+        <template v-else-if="selectedPerson">
+          <nav class="workspace-management-tabs" aria-label="Person settings">
+            <button type="button" :aria-current="selectedPersonTab === 'profile' ? 'page' : undefined" @click="selectedPersonTab = 'profile'">Profile</button>
+            <button type="button" :aria-current="selectedPersonTab === 'identities' ? 'page' : undefined" @click="selectedPersonTab = 'identities'">Identities</button>
+            <button type="button" :aria-current="selectedPersonTab === 'faces' ? 'page' : undefined" @click="selectedPersonTab = 'faces'">Faces</button>
+          </nav>
+          <section v-if="selectedPersonTab === 'profile'" class="tpa-box tpa-form tpa-detail">
+            <h2>Person settings</h2>
+            <form class="tpa-form" @submit.prevent="savePerson">
+              <label>Display name<input v-model="personDraft.display_name" type="text" required /></label>
+              <label class="tv-toggle people-admin-toggle"><input v-model="personDraft.is_admin" class="tv-checkbox" type="checkbox" /><span><strong>Administrator access</strong><small>Allow administrator tools from linked identities.</small></span></label>
+              <label>Response instructions<textarea v-model="personDraft.instructions" rows="4" /><small class="tpa-muted">Used when Tater recognizes this person.</small></label>
+              <div class="tpa-actions tpa-detail-actions">
+                <button class="tv-button primary" type="submit" :disabled="Boolean(busy)">Save person</button>
+                <button class="tv-button danger" type="button" :disabled="Boolean(busy)" @click="deletePerson">Remove person</button>
+              </div>
+            </form>
+            <dl class="tpa-facts">
+              <div><dt>Last seen</dt><dd>{{ timeLabel(faceContext(selectedPerson).last_seen) }}</dd></div>
+              <div v-if="faceContext(selectedPerson).last_seen_camera"><dt>Camera</dt><dd>{{ faceContext(selectedPerson).last_seen_camera }}</dd></div>
+              <div><dt>Face profiles</dt><dd>{{ Number(faceContext(selectedPerson).identity_count || 0) }}</dd></div>
+              <div><dt>Saved captures</dt><dd>{{ Number(faceContext(selectedPerson).capture_count || 0) }}</dd></div>
+            </dl>
+          </section>
+          <template v-else-if="selectedPersonTab === 'identities'">
+            <section v-if="aliases(selectedPerson).length" class="tpa-list" aria-label="Linked identities">
+              <PeopleSettingsRow v-for="alias in aliases(selectedPerson)" :key="identityKey(alias)" :title="alias.label || alias.external_id"
+                :initials="initial(platformLabel(alias.platform), 'I')" :description="`${platformLabel(alias.platform)} · ${String(alias.kind || 'user').replaceAll('_', ' ')}`">
+                <template #metadata><small>{{ alias.external_id }}</small></template>
+                <template #actions><button class="tv-button" type="button" :disabled="Boolean(busy)" @click="detachAlias(alias)">Unlink</button></template>
+              </PeopleSettingsRow>
+            </section>
+            <p v-else class="tv-empty">No identities linked yet.</p>
+          </template>
+          <template v-else>
+            <section v-if="personFaces.length" class="tpa-list" aria-label="Linked faces">
+              <PeopleSettingsRow v-for="face in personFaces" :key="face.id" :title="face.name || 'Linked face'"
+                :image="face.image_src" :initials="initial(face.name, '?')" :description="`${Number(face.capture_count || 0)} captures`">
+                <template #actions><button class="tv-button" type="button" @click="openGallery(face)">Open gallery</button></template>
+              </PeopleSettingsRow>
+            </section>
+            <p v-else class="tv-empty">This person has no linked face profiles yet.</p>
+          </template>
+        </template>
+      </div>
+    </FocusedWorkspace>
   </section>
 </template>

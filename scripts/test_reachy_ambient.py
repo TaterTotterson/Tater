@@ -1,7 +1,7 @@
 import asyncio
 import base64
 
-import kernel_tools
+from tater.extensions import tools as kernel_tools
 
 from tater_voice import reachy_ambient
 from tater_voice import native_satellite

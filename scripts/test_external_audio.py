@@ -8,7 +8,6 @@ import struct
 import sys
 import tempfile
 import threading
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -16,7 +15,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import external_audio
+from tater.audio import external as external_audio
+from tater.audio import airplay, playback, speech
 
 class ExternalAudioTests(unittest.TestCase):
     def test_macos_receiver_launch_avoids_fork_only_cwd(self) -> None:
@@ -335,31 +335,27 @@ class ExternalAudioTests(unittest.TestCase):
             stopped_event.set()
             return {"ok": True, "sent_count": 1}
 
-        media_module = types.ModuleType("media_playback")
-        media_module.play_media_url_targets = lambda **kwargs: calls.append(kwargs) or {
-            "ok": True,
-            "sent_count": 3,
-            "synchronized_group": True,
-            "airplay_bridge_group_id": "airplay-live-1",
-            "voice_core_sessions": [
-                {
-                    "session_id": "airplay-session-1",
-                    "selectors": ["native:kitchen", "native:office"],
-                }
-            ],
-        }
-        media_module._voice_core_stop_media_sync = stop_targets
-        airplay_module = types.ModuleType("airplay_bridge")
-        airplay_module.stop_airplay_group_sync = stop_airplay_group
-        speech_module = types.ModuleType("speech_tts")
-        speech_module._service_base_url_for_peer = lambda: "http://10.0.0.20:8501"
-        old_media = sys.modules.get("media_playback")
-        old_airplay = sys.modules.get("airplay_bridge")
-        old_speech = sys.modules.get("speech_tts")
-        sys.modules["media_playback"] = media_module
-        sys.modules["airplay_bridge"] = airplay_module
-        sys.modules["speech_tts"] = speech_module
-        try:
+        def play_targets(**kwargs):
+            calls.append(kwargs)
+            return {
+                "ok": True,
+                "sent_count": 3,
+                "synchronized_group": True,
+                "airplay_bridge_group_id": "airplay-live-1",
+                "voice_core_sessions": [
+                    {
+                        "session_id": "airplay-session-1",
+                        "selectors": ["native:kitchen", "native:office"],
+                    }
+                ],
+            }
+
+        with (
+            mock.patch.object(playback, "play_media_url_targets", side_effect=play_targets),
+            mock.patch.object(playback, "_voice_core_stop_media_sync", side_effect=stop_targets),
+            mock.patch.object(airplay, "stop_airplay_group_sync", side_effect=stop_airplay_group),
+            mock.patch.object(speech, "_service_base_url_for_peer", return_value="http://10.0.0.20:8501"),
+        ):
             runtime = external_audio._ExternalAudioRuntime()
             runtime._config = runtime._normalized_config(
                 {
@@ -440,19 +436,6 @@ class ExternalAudioTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(stopped_airplay_groups, ["airplay-live-1"])
-        finally:
-            if old_media is None:
-                sys.modules.pop("media_playback", None)
-            else:
-                sys.modules["media_playback"] = old_media
-            if old_airplay is None:
-                sys.modules.pop("airplay_bridge", None)
-            else:
-                sys.modules["airplay_bridge"] = old_airplay
-            if old_speech is None:
-                sys.modules.pop("speech_tts", None)
-            else:
-                sys.modules["speech_tts"] = old_speech
 
     def test_shairport_metadata_parser_accepts_dmap_items(self) -> None:
         encoded = base64.b64encode("Bob Marley".encode()).decode()
@@ -756,7 +739,7 @@ class ExternalAudioTests(unittest.TestCase):
         )
 
     def test_bridged_sonos_sender_volume_updates_matching_airplay_session(self) -> None:
-        import airplay_bridge
+        from tater.audio import airplay as airplay_bridge
 
         runtime = external_audio._ExternalAudioRuntime()
         runtime._config = runtime._normalized_config(

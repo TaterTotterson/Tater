@@ -15,11 +15,12 @@ export function modelPresentation(label: string, value = "") {
 
 /** Keep everyday detection visible and retain every other dynamic control. */
 export function splitListeningSections(sections: Record<string, unknown>[]) {
+  const primary = ["VOICE_VAD_BACKEND", "VOICE_VAD_NO_SPEECH_TIMEOUT_S", "VOICE_VAD_SILENCE_SECONDS", "VOICE_VAD_TIMEOUT_SECONDS"];
   const basic: Record<string, unknown>[] = [], advanced: Record<string, unknown>[] = [];
   for (const section of sections) {
     const fields = Array.isArray(section.fields) ? section.fields as Record<string, unknown>[] : [];
-    const visible = fields.filter(field => String(field.key || field.id || "") === "VOICE_VAD_BACKEND");
-    const remaining = fields.filter(field => String(field.key || field.id || "") !== "VOICE_VAD_BACKEND");
+    const visible = fields.filter(field => primary.includes(String(field.key || field.id || "")));
+    const remaining = fields.filter(field => !primary.includes(String(field.key || field.id || "")));
     if (visible.length) basic.push({ ...section, fields: visible });
     if (remaining.length || !fields.length) advanced.push({ ...section, fields: remaining });
   }

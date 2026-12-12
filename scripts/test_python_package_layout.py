@@ -87,6 +87,7 @@ for legacy, canonical in LEGACY_MODULES.items():
     first, second = (canonical, legacy) if {canonical_first!r} else (legacy, canonical)
     a, b = importlib.import_module(first), importlib.import_module(second)
     assert a is b, (first, second)
+    assert a.__spec__.name == canonical
     marker = object()
     a._layout_test_marker = marker
     assert b._layout_test_marker is marker
@@ -98,18 +99,58 @@ for name, value in vars(schemas).items():
         assert getattr(tateros_app, name) is value, name
 ''')
 
+    def test_old_extension_can_resolve_runtime_names_before_canonical_imports(self):
+        self.python("-c", """
+import importlib
+import os
+import sys
+from pathlib import Path
+
+from tater._compat import LEGACY_MODULES, RUNTIME_ALIASES
+from tater.extensions.surfaces import SurfaceRuntimeManager
+from tater.runtime.paths import APP_ROOT
+
+directory = Path.cwd() / 'old_layout_cores'
+directory.mkdir()
+(directory / '__init__.py').touch()
+(directory / 'fixture.py').write_text(
+    '\\n'.join(f'import {name}' for name in sorted(RUNTIME_ALIASES)) + '\\n'
+)
+for name in RUNTIME_ALIASES:
+    assert not (APP_ROOT / f'{name}.py').exists(), name
+    assert name not in sys.modules, name
+    assert LEGACY_MODULES[name] not in sys.modules, name
+
+os.environ['TATER_TEST_LAYOUT_CORES'] = str(directory)
+manager = SurfaceRuntimeManager(
+    kind='core', package_name=directory.name, env_name='TATER_TEST_LAYOUT_CORES', default_subdir='cores'
+)
+extension = manager._import_module('fixture')
+for name in RUNTIME_ALIASES:
+    canonical = LEGACY_MODULES[name]
+    imported = getattr(extension, name)
+    assert imported is importlib.import_module(canonical), name
+    assert imported.__spec__.name == canonical, name
+""", cwd=self.directory)
+
     def test_worker_launchers_work_outside_the_source_directory(self):
-        for filename in ('face_id_worker.py', 'managed_tts_worker.py'):
-            with self.subTest(filename=filename):
-                result = self.python(str(ROOT / filename), '--help', cwd=self.directory)
-                self.assertIn('usage:', result.stdout)
-        result = self.python(
-            str(ROOT / 'helpers.py'), '--tater-llama-cpp-engine-worker',
-            input='{"id":"layout-check","op":"shutdown"}\n', cwd=self.directory,
-        )
-        response = json.loads(next(line for line in result.stdout.splitlines() if 'layout-check' in line))
-        self.assertTrue(response['ok'])
-        self.assertTrue(response['result']['shutdown'])
+        for filename, module in (
+            ('face_id_worker.py', 'tater.identity.worker'),
+            ('managed_tts_worker.py', 'tater.audio.worker'),
+        ):
+            for entry in ((str(ROOT / filename),), ('-m', module)):
+                with self.subTest(entry=entry):
+                    result = self.python(*entry, '--help', cwd=self.directory)
+                    self.assertIn('usage:', result.stdout)
+        for entry in ((str(ROOT / 'helpers.py'),), ('-m', 'tater.llm.worker')):
+            with self.subTest(entry=entry):
+                result = self.python(
+                    *entry, '--tater-llama-cpp-engine-worker',
+                    input='{"id":"layout-check","op":"shutdown"}\n', cwd=self.directory,
+                )
+                response = json.loads(next(line for line in result.stdout.splitlines() if 'layout-check' in line))
+                self.assertTrue(response['ok'])
+                self.assertTrue(response['result']['shutdown'])
 
     def test_http_and_asset_paths_use_the_application_root(self):
         self.python('-c', '''
@@ -127,7 +168,7 @@ assert legacy is application
 assert application.STATIC_DIR == APP_ROOT / 'tateros_static'
 assert application.DEFAULT_TATER_AVATAR_PATH == APP_ROOT / 'images' / 'tater.png'
 assert application.STATIC_DIR.is_dir()
-assert _worker_path() == APP_ROOT / 'face_id_worker.py'
+assert _worker_path() == APP_ROOT / 'tater' / 'identity' / 'worker.py'
 manager = SurfaceRuntimeManager(kind='core', package_name='cores', env_name='LAYOUT_TEST_CORE_DIR', default_subdir='cores')
 assert manager.surface_dir == (APP_ROOT / 'cores').resolve()
 async def check():
@@ -151,6 +192,21 @@ assert 'redis_runtime' not in sys.modules
 assert 'tateros_app' not in sys.modules
 ''')
 
+    def test_root_python_files_are_the_standalone_entry_points(self):
+        from tater._compat import STANDALONE_ENTRY_POINTS
+
+        paths = {path.stem for path in ROOT.glob("*.py")}
+        self.assertEqual(paths, STANDALONE_ENTRY_POINTS)
+        self.python("-c", """
+import sys
+assert 'tater' not in sys.modules
+from verba_base import ToolVerba
+from verba_result import action_success
+from tater.extensions.base import ToolVerba as canonical
+assert ToolVerba is canonical
+assert callable(action_success)
+""", cwd=self.directory)
+
     def test_packaged_source_keeps_bundle_and_worker_paths(self):
         contents = self.directory / 'Tater.app' / 'Contents'
         snapshot = contents / 'Resources' / 'TaterSource'
@@ -173,8 +229,11 @@ from tater.identity.runtime import _worker_path
 assert helpers is tater.llm.runtime
 assert APP_ROOT == Path.cwd()
 assert resolve_tater_version() == '123.4'
-assert _worker_path() == APP_ROOT / 'face_id_worker.py'
+assert _worker_path() == APP_ROOT / 'tater' / 'identity' / 'worker.py'
 assert _worker_path().is_file()
+assert (APP_ROOT / 'tater' / 'audio' / 'worker.py').is_file()
+assert (APP_ROOT / 'tater' / 'llm' / 'worker.py').is_file()
+assert (APP_ROOT / 'face_id_worker.py').is_file()
 assert (APP_ROOT / 'managed_tts_worker.py').is_file()
 '''], cwd=snapshot, env=environment, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

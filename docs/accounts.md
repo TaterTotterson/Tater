@@ -59,6 +59,22 @@ ownership. The prior shared history is preserved separately and can be viewed
 by administrators through **People & accounts → Login accounts → Previous shared conversations**. It is
 not silently assigned to the first account or included in new model context.
 
+## Paired apps and legacy portals
+
+Spud Link discovery shows the server mode. The paired-device list and
+connection details are available to administrators in **Settings → Connections**.
+New Little Spud conversations and files belong to the paired device credential.
+Existing pairings still work. History stored under the old shared labels remains
+in storage and is excluded from new conversations because those labels do not
+establish ownership. After pairing, change the linked Person from **People &
+accounts** in Tater.
+
+Siri shortcuts and Xbox clients need their Portal API key for chat. Xbox also
+uses that key for voice synthesis and weather. Send the configured key in
+`X-Tater-Token`. Shared Portal credentials grant access to their own service
+conversations and standard tools. Administrator tools require a verified
+administrator identity.
+
 ## Account controls and invitations
 
 The **Account** button opens **Settings → People & accounts → Your account**.

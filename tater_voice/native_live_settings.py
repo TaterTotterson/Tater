@@ -12,7 +12,7 @@ from urllib.error import URLError
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 from . import wake_word_catalog
 from .wake_package_proxy import normalize_wake_json_url, wake_verifier_artifact

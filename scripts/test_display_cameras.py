@@ -5,25 +5,12 @@ import base64
 import asyncio
 import pathlib
 import sys
-import types
 import unittest
 from unittest.mock import AsyncMock, patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-
-helpers_stub = types.ModuleType("helpers")
-helpers_stub.redis_client = object()
-sys.modules.setdefault("helpers", helpers_stub)
-registry_stub = types.ModuleType("integration_registry")
-registry_stub.get_integration_device_registry = lambda *_args, **_kwargs: {"devices": []}
-registry_stub.run_integration_device_action = lambda *_args, **_kwargs: {}
-sys.modules.setdefault("integration_registry", registry_stub)
-fastapi_stub = types.ModuleType("fastapi")
-fastapi_stub.WebSocket = object
-fastapi_stub.WebSocketDisconnect = type("WebSocketDisconnect", (Exception,), {})
-sys.modules.setdefault("fastapi", fastapi_stub)
 
 from tater_voice import display_cameras, native_satellite
 

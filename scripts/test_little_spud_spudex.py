@@ -13,7 +13,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from spudex import hydra_tools  # noqa: E402
 import tateros_app  # noqa: E402
-import tool_runtime  # noqa: E402
+from tater.extensions import runtime as tool_runtime  # noqa: E402
 
 
 class _AsyncContext:

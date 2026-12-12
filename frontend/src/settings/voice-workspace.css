@@ -1,0 +1,79 @@
+.tvoice-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  min-width: 0;
+}
+.tvoice-bar > div:first-child, .tvoice-result-row > div { min-width: 0; }
+.tvoice-bar h2, .tvoice-device-workspace h2 { margin: 0; font-size: 17px; font-weight: 550; }
+.tvoice-bar h3, .tvoice-result-row h3 { margin: 0; font-size: 14px; font-weight: 550; }
+.tvoice-bar :is(p, small), .tvoice-result-row small, .tvoice-verifier-device small {
+  display: block;
+  margin: 4px 0 0;
+  color: var(--tv-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.tvoice-list {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.tvoice-row { min-width: 0; padding: 12px 16px; }
+.tvoice-row + .tvoice-row { border-top: 1px solid var(--line); }
+.tvoice-two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.tvoice-two-column > .tm-wake-verifier-card { grid-template-rows: auto 1fr auto; }
+.tvoice-verifier-device, .tvoice-result-row { display: grid; align-items: center; gap: 10px 16px; }
+.tvoice-verifier-device { grid-template-columns: 1fr 1.15fr 1.15fr; }
+.tvoice-result-row { grid-template-columns: 1fr 1.2fr 1fr auto; }
+.tvoice-verifier-mode { display: grid; align-content: start; gap: 5px; min-width: 0; }
+.tvoice-verifier-mode > span { font-size: 12px; color: var(--tv-muted); }
+.tvoice-result-totals { grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); }
+.tvoice-result-row strong, .tvoice-verifier-device strong { font-size: 13px; font-weight: 550; overflow-wrap: anywhere; }
+.tvoice-toggle { display: flex !important; align-items: center; justify-content: space-between; gap: 16px; }
+.tvoice-toggle strong { color: var(--tv-text); }
+.tvoice-toggle small { display: block; margin-top: 4px; }
+.tvoice-toggle > input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; accent-color: var(--accent); }
+.tvoice-tuning-inputs { display: grid; grid-template-columns: minmax(0, 1fr) 108px; gap: 10px; align-items: center; }
+.tvoice-tuning-inputs input[type="range"] { width: 100%; margin: 0; accent-color: var(--accent); }
+.tvoice-tuning-inputs label { display: flex; align-items: center; gap: 6px; }
+.tvoice-tuning-inputs input[type="number"] { width: 82px; min-width: 0; }
+.tm-verifier-tuning .tm-verifier-sliders { grid-template-columns: minmax(0, 1fr); }
+.tm-verifier-tuning .tm-verifier-slider { padding: 14px 0; gap: 10px; border-inline-start: 0; }
+.tm-verifier-tuning .tm-verifier-slider:first-child { padding-top: 0; }
+.tm-verifier-tuning .tm-verifier-slider:last-child { padding-bottom: 0; }
+.tm-verifier-tuning .tm-verifier-slider + .tm-verifier-slider { border-top: 1px solid var(--line); }
+.tset-main .tvoice-satellites .tvoice-device-roster:not(:has(.tvoice-satellite-card)) { display: none; }
+.tset-main .tvoice-satellites .tvoice-satellite-card { padding: 12px 16px; box-shadow: none; }
+.tset-main .tvoice-satellites .tvoice-device-identity { flex: 1 1 auto; }
+.tvoice-device-actions { display: flex; align-items: center; gap: 12px; }
+.tvoice-device-image, .tvoice-device-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  object-fit: contain;
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--accent);
+}
+.tvoice-device-image { padding: 4px; }
+.tset-main .tvoice-room-controls .tvoice-volume { margin: 0; border: 0; }
+.tset-main .tvoice-satellites .tvoice-device-head { justify-content: space-between; }
+.tset-main .tvoice-device-workspace .tvoice-workspace-display > .tvoice-bar { margin: 0; }
+.tvoice-saved-crash > summary { cursor: pointer; font-weight: 550; }
+.tvoice-saved-crash > p { margin: 10px 0; }
+.tvoice-saved-crash dd { overflow-wrap: anywhere; }
+
+@media (max-width: 700px) {
+  .tvoice-two-column, .tvoice-result-row { grid-template-columns: minmax(0, 1fr); }
+  .tvoice-result-row .tv-button { justify-self: start; }
+  .tvoice-verifier-device { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .tvoice-verifier-device > div:first-child { grid-column: 1 / -1; }
+  .tvoice-device-actions { flex-wrap: wrap; }
+}

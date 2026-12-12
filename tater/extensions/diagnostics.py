@@ -3,7 +3,7 @@ _expose_legacy(__name__)
 
 from typing import Any, Callable, Dict, Optional
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 
 Validator = Callable[[str], bool]

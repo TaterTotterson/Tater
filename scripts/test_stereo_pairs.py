@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import announcement_targets
+from tater.audio import announcements as announcement_targets
 from tater_voice import native_live_settings, native_satellite, stereo_pairs
 
 

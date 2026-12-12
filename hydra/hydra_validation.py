@@ -1,7 +1,7 @@
 import json
 from typing import Any, Callable, Dict, List, Optional
 
-from helpers import llm_structured_chat
+from tater.llm.runtime import llm_structured_chat
 
 
 def _coerce_text(value: Any) -> str:

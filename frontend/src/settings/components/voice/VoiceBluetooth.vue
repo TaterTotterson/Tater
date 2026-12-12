@@ -2,8 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getJson, postJson } from "../../../shared/api";
 import type { JsonRow } from "../../types";
-const props = defineProps<{ endpoint: string }>();
-const emit = defineEmits<{ notify: [message: string, tone?: string] }>();
+import { filterFormSections, itemForms, voiceAction } from "./runtime";
+const props = defineProps<{ endpoint: string; payload: JsonRow; actionEndpoint: string }>();
+const emit = defineEmits<{ refresh: []; notify: [message: string, tone?: string] }>();
 const data = ref<JsonRow>({});
 const busy = ref(false);
 const error = ref("");
@@ -16,6 +17,29 @@ const devices = computed<JsonRow[]>(() => data.value.devices || []);
 const paired = computed<JsonRow[]>(() => data.value.paired || []);
 const listening = computed(() => scanners.value.some(row => row.continuous));
 const available = computed(() => scanners.value.some(row => row.on_demand));
+const sharedForm = computed(() => itemForms(props.payload, "global_satellite_settings")[0]);
+const continuousScan = computed<JsonRow | undefined>(() =>
+  filterFormSections(sharedForm.value, field => field.key === "ble_continuous_scan")[0]?.fields[0]
+);
+
+async function saveContinuousScan(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const enabled = input.checked;
+  input.checked = Boolean(continuousScan.value?.value);
+  if (!sharedForm.value || busy.value) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    const result = await voiceAction(props.actionEndpoint, String(sharedForm.value.save_action || "voice_global_satellite_settings_save"), {
+      id: sharedForm.value.id, values: { ble_continuous_scan: enabled },
+    });
+    emit("notify", String(result.message || "Bluetooth scanning default saved."), "success");
+    emit("refresh");
+    await refresh();
+  } catch (failure) {
+    error.value = failure instanceof Error ? failure.message : "Bluetooth scanning default could not be saved.";
+  } finally { busy.value = false; }
+}
 async function refresh() {
   try { const next = await getJson<JsonRow>(props.endpoint); if (!disposed) data.value = next; }
   catch (err) { if (!disposed) error.value = err instanceof Error ? err.message : "Bluetooth is unavailable."; }
@@ -35,11 +59,17 @@ onBeforeUnmount(() => { disposed = true; window.clearInterval(timer); });
 </script>
 <template>
   <section class="tm-stack bluetooth-workspace">
-    <section class="tm-form-card bluetooth-intro">
-      <div><span class="tv-eyebrow">Satellite Bluetooth proxy</span><h2>Connect a device through your satellite</h2><p>Bluetooth sleeps when unused unless continuous scanning is enabled in satellite settings. Devices such as Meshtastic stay connected while an app needs them.</p></div>
+    <header class="tvoice-bar">
+      <div><h2>Bluetooth</h2><p>Discover and pair devices through your satellites.</p></div>
       <span class="bluetooth-state">{{ data.scanning ? "Discovering devices" : listening ? "Continuous listening enabled" : "Ready when needed" }}</span>
-    </section>
+    </header>
     <div v-if="error" class="tv-notice error" role="alert">{{ error }}</div>
+    <section v-if="continuousScan" class="tm-form-card">
+      <label class="tvoice-toggle">
+        <span><strong>{{ continuousScan.label }}</strong><small>{{ continuousScan.description }} Set individual overrides under Satellites.</small></span>
+        <input type="checkbox" :checked="Boolean(continuousScan.value)" :disabled="busy" @change="saveContinuousScan" />
+      </label>
+    </section>
     <section class="tm-form-card">
       <div class="bluetooth-heading"><div><span class="tv-eyebrow">Discovery</span><h3>Find a nearby device</h3><p>Choose a satellite and scan for 15 seconds. Opening this page does not start Bluetooth.</p></div></div>
       <div class="bluetooth-actions">

@@ -13,7 +13,7 @@ from urllib.parse import unquote, urljoin, urlparse
 
 import requests
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 logger = logging.getLogger("integration_store")
 
@@ -283,6 +283,16 @@ def set_integration_enabled(integration_id: str, enabled: bool) -> None:
         redis_client.hset(INTEGRATION_ENABLED_HASH, normalized_id, "true" if enabled else "false")
     except Exception as exc:
         raise RuntimeError(f"Failed to save integration enabled state: {exc}") from exc
+
+
+def migrate_legacy_ecowitt_integration() -> None:
+    if redis_client.hget(INTEGRATION_ENABLED_HASH, "ecowitt") is not None:
+        return
+    legacy_settings = redis_client.hmget(
+        "environment_core_settings", "ECOWITT_PASSKEY", "ENVIRONMENT_ECOWITT_OUTDOOR_AREA", "ENVIRONMENT_ECOWITT_INDOOR_AREA"
+    )
+    if any(legacy_settings) or redis_client.exists("environment:latest:ecowitt"):
+        redis_client.hsetnx(INTEGRATION_ENABLED_HASH, "ecowitt", "true")
 
 
 def get_enabled_integration_ids() -> list[str]:

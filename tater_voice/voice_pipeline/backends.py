@@ -30,23 +30,23 @@ except Exception as exc:  # pragma: no cover - exercised when the optional depen
     WEBSOCKETS_IMPORT_ERROR = str(exc)
 
 from .conversation import VoiceSessionRuntime
-from runtime_executors import run_stt, run_tts
+from tater.runtime.executors import run_stt, run_tts
 from tateros import integration_store as integration_store_module
-from managed_tts import (
+from tater.audio.managed import (
     DEFAULT_OMNIVOICE_TTS_MODEL,
     DEFAULT_QWEN_TTS_MODEL,
     clear_managed_tts_workers,
     synthesize_managed_tts_pcm,
 )
-from helpers import (
+from tater.llm.runtime import (
     _llama_cpp_native_free_port,
     _llama_cpp_native_server_bin,
     _macos_posix_spawn_kwargs,
 )
-from spud_link_models import allow_local_fallback as spud_link_allow_local_fallback
-from spud_link_models import request_stt_async as spud_link_request_stt_async
-from spud_link_models import request_tts_wav_async as spud_link_request_tts_wav_async
-from spud_link_models import should_use_hub as spud_link_should_use_hub
+from tater.spudlink.models import allow_local_fallback as spud_link_allow_local_fallback
+from tater.spudlink.models import request_stt_async as spud_link_request_stt_async
+from tater.spudlink.models import request_tts_wav_async as spud_link_request_tts_wav_async
+from tater.spudlink.models import should_use_hub as spud_link_should_use_hub
 
 
 def _vp():
@@ -2250,7 +2250,7 @@ async def _native_voxtral_realtime_stream_stt_task(
             language=language,
             session_ref=session_ref,
         )
-        vp._native_debug(f"STT Voxtral Realtime transcript={transcript!r}")
+        vp._native_debug(f"STT Voxtral Realtime transcript_chars={len(transcript)}")
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -2296,7 +2296,7 @@ async def _native_lfm3_audio_stream_stt_task(
             language=language,
             session_ref=session_ref,
         )
-        vp._native_debug(f"STT LFM3-Audio transcript={transcript!r}")
+        vp._native_debug(f"STT LFM3-Audio transcript_chars={len(transcript)}")
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -2403,14 +2403,14 @@ async def _native_wyoming_stream_stt_task(
                             transcript = vp._text(vp.Transcript.from_event(event).text)
                             if stop_sent.is_set():
                                 transcript = vp._sanitize_stt_transcript(transcript)
-                                vp._native_debug(f"STT stream transcript={transcript!r}")
+                                vp._native_debug(f"STT stream transcript_chars={len(transcript)}")
                                 await _update_session_transcript(transcript=transcript, final=True)
                                 if not result_future.done():
                                     result_future.set_result(transcript)
                                 return
                             if transcript and vp._experimental_partial_stt_enabled():
                                 await _update_session_transcript(transcript=transcript, final=False)
-                                vp._native_debug(f"STT partial transcript selector={token} session_id={session_id} transcript={transcript!r}")
+                                vp._native_debug(f"STT partial transcript selector={token} session_id={session_id} transcript_chars={len(transcript)}")
                             continue
                         if vp.WyomingError.is_type(event.type):
                             err = vp.WyomingError.from_event(event)
@@ -2443,7 +2443,7 @@ async def _native_wyoming_stream_stt_task(
                 transcript = await asyncio.wait_for(result_future, timeout=timeout)
                 if transcript:
                     return
-                if isinstance(session_ref, VoiceSessionRuntime):
+                if isinstance(session_ref, VoiceSessionRuntime) and not session_ref.speaker_focus_stt_bytes:
                     fallback = vp._text(session_ref.partial_transcript)
                     if fallback:
                         session_ref.stt_transcript = fallback
@@ -2703,6 +2703,12 @@ async def _native_transcribe_session_audio_once(session: VoiceSessionRuntime) ->
             backend, _fallback_note = vp._resolve_stt_backend_selected(vp._selected_stt_backend())
             session.stt_backend_effective = backend
     if backend in {"wyoming", "voxtral_realtime_llama_cpp", "lfm3_audio_llama_cpp"}:
+        focus = session.speaker_focus
+        if session.stt_task is None and focus is not None and focus.extract:
+            # This turn had no reliable focus match, so its mixed audio wasn't streamed.
+            audio = vp._stt_audio_bytes_for_transcription(session)
+            session.stt_transcript = await vp._transcribe_captured_pcm(session, audio) if audio else ""
+            return session.stt_transcript
         if backend == "voxtral_realtime_llama_cpp":
             stream_label = "voxtral_realtime"
         elif backend == "lfm3_audio_llama_cpp":
@@ -2758,7 +2764,7 @@ async def _native_transcribe_session_audio_once(session: VoiceSessionRuntime) ->
     )
 
     session.stt_transcript = vp._text(transcript)
-    vp._native_debug(f"STT {backend} transcript={session.stt_transcript!r}")
+    vp._native_debug(f"STT {backend} transcript_chars={len(session.stt_transcript)}")
     return session.stt_transcript
 
 
@@ -2957,7 +2963,8 @@ async def _native_local_partial_stt_task(
                 backend = vp._normalize_stt_backend(vp._text(session.stt_backend_effective) or vp._text(session.stt_backend))
                 if backend in {"wyoming", "voxtral_realtime_llama_cpp", "lfm3_audio_llama_cpp"}:
                     return
-                audio_bytes = bytes(session.audio_buffer or b"")
+                focus = session.speaker_focus
+                audio_bytes = focus.live_audio(0) if focus is not None and focus.extract else bytes(session.audio_buffer)
                 audio_format = dict(session.audio_format or {})
                 language = session.language
                 speech_s = float(session.speech_duration_s or 0.0)
@@ -3018,7 +3025,7 @@ async def _native_local_partial_stt_task(
 
             last_partial = text_value
             last_audio_bytes = len(audio_bytes)
-            vp._native_debug(f"STT partial transcript selector={token} session_id={session_id} transcript={text_value!r}")
+            vp._native_debug(f"STT partial transcript selector={token} session_id={session_id} transcript_chars={len(text_value)}")
         except asyncio.CancelledError:
             return
         except Exception as exc:

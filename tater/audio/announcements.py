@@ -9,7 +9,7 @@ import re
 from typing import Any, Dict, List
 from urllib.parse import quote, unquote, urlparse
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 from tateros import integration_store as integration_store_module
 
 REDIS_VOICE_SATELLITE_REGISTRY_KEY = "tater:voice:satellites:registry:v1"
@@ -31,7 +31,7 @@ def _integration_function(integration_id: str, function_name: str):
 
 def _integration_registry_devices(capability: str, *, integration_id: str = "") -> List[Dict[str, Any]]:
     try:
-        from integration_registry import get_integration_devices_by_capability
+        from tater.extensions.integrations import get_integration_devices_by_capability
 
         devices = get_integration_devices_by_capability(capability, redis_client)
     except Exception:
@@ -116,7 +116,7 @@ def resolve_sonos_target(value: Any) -> Dict[str, Any]:
 
 def airplay_target_id(value: Any) -> str:
     try:
-        from airplay_bridge import normalize_airplay_id
+        from tater.audio.airplay import normalize_airplay_id
 
         return normalize_airplay_id(value)
     except Exception:
@@ -690,7 +690,7 @@ def fetch_airplay_target_options(*, current_values: Any = None) -> List[Dict[str
     seen = set()
     local_receiver_name = ""
     try:
-        import external_audio
+        from tater.audio import external as external_audio
 
         local_status = external_audio.get_external_audio_status()
         if isinstance(local_status, dict):
@@ -698,7 +698,7 @@ def fetch_airplay_target_options(*, current_values: Any = None) -> List[Dict[str
     except Exception:
         local_receiver_name = ""
     try:
-        from airplay_bridge import discover_airplay_devices, resolve_airplay_target
+        from tater.audio.airplay import discover_airplay_devices, resolve_airplay_target
 
         discovered = discover_airplay_devices()
     except Exception:
@@ -841,7 +841,7 @@ def resolve_sonos_airplay_target(value: Any) -> str:
     sonos_ids = set(sonos_tokens["ids"])
     sonos_hosts = set(sonos_tokens["hosts"])
     try:
-        from airplay_bridge import discover_airplay_devices
+        from tater.audio.airplay import discover_airplay_devices
 
         devices = discover_airplay_devices()
     except Exception:

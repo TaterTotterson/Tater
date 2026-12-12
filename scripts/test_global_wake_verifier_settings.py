@@ -154,12 +154,32 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
         self.assertLess(navigation.index('id: "wake"'), navigation.index('id: "wake-verifier"'))
         self.assertLess(navigation.index('id: "wake-verifier"'), navigation.index('id: "listening"'))
         self.assertIn("voice_wake_verifier_mode_save", verifier)
-        self.assertIn("settings by satellite", verifier)
+        self.assertIn("Verification by satellite", verifier)
         self.assertNotIn("<details", verifier)
         self.assertLess(verifier.index("STT tuning</h3>"),
-                        verifier.index("<h3>Verification results</h3>"))
-        self.assertLess(verifier.index('aria-label="On-device wake verification results"'),
-                        verifier.index('aria-label="STT wake verification results"'))
+                        verifier.index("<h2>Verification results</h2>"))
+        self.assertIn('title="STT tuning"', verifier)
+        self.assertIn(">On-device results</button>", verifier)
+        self.assertIn(">STT results</button>", verifier)
+
+    def test_listening_timing_fields_are_editable_and_survive_startup_cleanup(self) -> None:
+        with mock.patch.object(settings._vp(), "_voice_settings", return_value={"VOICE_VAD_NO_SPEECH_TIMEOUT_S": "5.2"}):
+            model_fields = {
+                field["key"]: field
+                for section in settings.model_settings_sections()
+                for field in section["fields"]
+            }
+            runtime_keys = {
+                field["key"]
+                for section in settings.settings_sections()
+                for field in section["fields"]
+            }
+        timing_keys = settings.VOICE_LISTENING_TIMING_KEYS
+        self.assertTrue(timing_keys.issubset(model_fields))
+        self.assertTrue(timing_keys.isdisjoint(runtime_keys))
+        self.assertTrue(timing_keys.isdisjoint(settings.REMOVED_USER_SETTING_KEYS))
+        self.assertTrue(timing_keys.isdisjoint(settings.runtime_setting_keys()))
+        self.assertEqual(model_fields["VOICE_VAD_NO_SPEECH_TIMEOUT_S"]["value"], 5.2)
 
     def test_verifier_overrides_are_independent_and_all_applies_to_offline_devices(self) -> None:
         native = native_live_settings
@@ -266,7 +286,12 @@ class GlobalWakeVerifierSettingsTests(unittest.TestCase):
             for field in settings.voice_ui_setting_specs()
             if isinstance(field, dict)
         }
-        config = settings._vp()._voice_config_snapshot()
+        voice = settings._vp()
+        with (
+            mock.patch.object(voice, "_voice_settings", return_value={}),
+            mock.patch.object(voice, "_shared_speech_voice_settings", return_value={}),
+        ):
+            config = voice._build_voice_config_snapshot()
 
         self.assertTrue(removed_keys.isdisjoint(spec_keys))
         self.assertNotIn("discovery", config)

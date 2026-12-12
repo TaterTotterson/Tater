@@ -1629,7 +1629,7 @@ async def _stream_live_pcm(
             primed_chunks: list[bytes] = []
             airplay_ready: Dict[str, Any] = {}
             if airplay_group_id:
-                from airplay_bridge import (
+                from tater.audio.airplay import (
                     start_sendspin_airplay_bridge,
                     wait_sendspin_airplay_bridge_ready,
                     write_sendspin_airplay_bridge_pcm,
@@ -1966,7 +1966,7 @@ async def _stream_live_pcm(
             await asyncio.gather(*(peer.close() for peer in peers), return_exceptions=True)
             if airplay_group_id:
                 with contextlib.suppress(Exception):
-                    from airplay_bridge import stop_airplay_group_sync
+                    from tater.audio.airplay import stop_airplay_group_sync
 
                     await asyncio.to_thread(
                         stop_airplay_group_sync,
@@ -2024,7 +2024,7 @@ async def start_live_pcm_stream(
     """Start one PCM timeline; a ``None`` read marks a finite source's end."""
     clean_id = _text(stream_id)
     clean_targets = [dict(target) for target in targets if isinstance(target, dict)]
-    from airplay_bridge import airplay_target_value
+    from tater.audio.airplay import airplay_target_value
 
     clean_airplay_targets = list(
         dict.fromkeys(
@@ -2083,7 +2083,7 @@ async def start_live_pcm_stream(
     airplay_prepare_result: Dict[str, Any] = {}
     airplay_group_id = ""
     if clean_airplay_targets:
-        from airplay_bridge import prepare_sendspin_airplay_bridge
+        from tater.audio.airplay import prepare_sendspin_airplay_bridge
 
         airplay_prepare_result = await asyncio.to_thread(
             prepare_sendspin_airplay_bridge,
@@ -2110,7 +2110,7 @@ async def start_live_pcm_stream(
         ]
         if not airplay_group_id or not clean_airplay_targets:
             if airplay_group_id:
-                from airplay_bridge import stop_airplay_group_sync
+                from tater.audio.airplay import stop_airplay_group_sync
 
                 await asyncio.to_thread(stop_airplay_group_sync, airplay_group_id)
             raise SendspinPlaybackError(
@@ -2347,7 +2347,7 @@ async def set_live_stream_volumes(
         if _text(selector) in state.airplay_targets
     }
     if state.airplay_group_id and airplay_updates:
-        from airplay_bridge import set_airplay_target_volumes
+        from tater.audio.airplay import set_airplay_target_volumes
 
         airplay_result = await asyncio.to_thread(
             set_airplay_target_volumes,

@@ -11,6 +11,10 @@ defineProps<{ name: string }>();
     <template v-else-if="name === 'plug'"><path d="M9 3v5m6-5v5M7 8h10v4a5 5 0 0 1-10 0V8Zm5 9v5" /></template>
     <template v-else-if="name === 'shield'"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z" /><path d="m8 12 3 3 5-6" /></template>
     <template v-else-if="name === 'server'"><rect x="3" y="3" width="18" height="7" rx="2" /><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M7 6.5h.01M7 17.5h.01" /></template>
+    <path v-else-if="name === 'code'" d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16" />
+    <template v-else-if="name === 'database'"><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0" /></template>
+    <template v-else-if="name === 'lock'"><rect x="5" y="10" width="14" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2" /></template>
+    <template v-else-if="name === 'clock'"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l4 2" /></template>
     <template v-else-if="name === 'search'"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></template>
     <path v-else-if="name === 'back'" d="m12 5-7 7 7 7M5 12h16" />
     <path v-else-if="name === 'chevron'" d="m9 5 7 7-7 7" />

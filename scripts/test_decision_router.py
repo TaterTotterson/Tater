@@ -1,9 +1,12 @@
+import asyncio
+import json
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import helpers
 import hydra as hydra_runtime
+from tater.extensions import runtime as extension_runtime
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,6 +65,91 @@ class DecisionRuntimeTests(unittest.TestCase):
 
 
 class DecisionHydraTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_plan_does_not_trigger_another_plan_or_tool(self):
+        request = (
+            "SSH into 192.0.2.26 using operator:fixture-only. "
+            "Rank the directories taking up space, give two cleanup options, and keep it read-only."
+        )
+        prior_reply = {"role": "assistant", "content": "I can inspect the disk usage."}
+        history = [{"role": "user", "content": "Earlier request"}] * 8 + [prior_reply]
+        plan = {
+            "mode": "clarify",
+            "relation": "standalone",
+            "goal": "Inspect disk usage",
+            "question": "",
+            "pending_interaction": {"kind": "none"},
+            "steps": [],
+        }
+        redis = mock.Mock()
+        redis.get.side_effect = lambda key: (
+            '{"enabled":true,"allowed_platforms":["webui"]}' if key == "tater:spudex:settings" else None
+        )
+
+        with (
+            mock.patch.object(extension_runtime, "default_redis", redis),
+            mock.patch.object(hydra_runtime, "llm_structured_chat", return_value={"message": {"content": json.dumps(plan)}}) as planner,
+            mock.patch.object(hydra_runtime, "_execute_tool_call") as execute,
+        ):
+            result = await hydra_runtime._run_hydra_turn_impl(
+                llm_client=object(), platform="webui", history_messages=history, registry={},
+                user_text=request, scope="test-replanning", redis_client=redis,
+            )
+
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["turn_branch"], "blocked")
+        self.assertIn("couldn’t prepare a plan", result["text"])
+        self.assertIsNone(result["pending_interaction"])
+        planner.assert_awaited_once()
+        self.assertNotIn("max_tokens", planner.call_args.kwargs)
+        self.assertEqual(planner.call_args.kwargs["timeout"], hydra_runtime.HYDRA_ASTRAEUS_PLANNING_TIMEOUT_SECONDS)
+        messages = planner.call_args.kwargs["messages"]
+        self.assertIn("run_terminal_task", messages[-2]["content"])
+        self.assertEqual(json.loads(messages[-1]["content"])["current_user_message"], request)
+        execute.assert_not_awaited()
+
+    async def test_planning_timeout_returns_while_provider_cleans_up(self):
+        redis = mock.Mock()
+        redis.get.return_value = None
+        cancelled = asyncio.Event()
+        allow_cleanup = asyncio.Event()
+        cleaned_up = asyncio.Event()
+
+        async def stalled_planner(*args, **kwargs):
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await allow_cleanup.wait()
+                raise
+            finally:
+                cleaned_up.set()
+
+        with (
+            mock.patch.object(hydra_runtime, "HYDRA_ASTRAEUS_PLANNING_TIMEOUT_SECONDS", 0.01),
+            mock.patch.object(hydra_runtime, "llm_structured_chat", side_effect=stalled_planner) as planner,
+            mock.patch.object(hydra_runtime, "_run_chat_fallback_reply") as chat,
+            mock.patch.object(hydra_runtime, "_execute_tool_call") as execute,
+        ):
+            try:
+                result = await asyncio.wait_for(
+                    hydra_runtime._run_hydra_turn_impl(
+                        llm_client=object(), platform="webui", history_messages=[], registry={},
+                        user_text="Inspect disk usage.", scope="test-planning-timeout", redis_client=redis,
+                    ),
+                    timeout=2,
+                )
+                await asyncio.wait_for(cancelled.wait(), timeout=1)
+                self.assertFalse(cleaned_up.is_set())
+            finally:
+                allow_cleanup.set()
+                await asyncio.wait_for(cleaned_up.wait(), timeout=1)
+
+        self.assertEqual(result["status"], "blocked")
+        self.assertIn("ran out of time while planning", result["text"])
+        planner.assert_awaited_once()
+        chat.assert_not_awaited()
+        execute.assert_not_awaited()
+
     def test_chat_route_guard_keeps_action_and_context_followups_in_full_planner(self):
         history = [
             {"role": "user", "content": "Would you go to work for me?"},
@@ -251,7 +339,6 @@ class DecisionHydraTests(unittest.IsolatedAsyncioTestCase):
                 capability_catalog="homeassistant: control devices",
                 available_tool_ids={"homeassistant"},
                 platform_preamble="",
-                max_tokens=None,
                 operating_mode="planner_only",
             )
 
@@ -276,17 +363,19 @@ class DecisionUiTests(unittest.TestCase):
         self.assertIn("Recent live decisions", llm_ui)
         self.assertIn("modelsDecisionResults", settings_ui)
         self.assertIn('{ value: "decision", label: "Decision routing" }', models_ui)
-        navigation = llm_ui.split('aria-label="LLM model areas">', 1)[1].split("</nav>", 1)[0]
+        navigation = llm_ui.split("const areas = [", 1)[1].split("];", 1)[0]
+        self.assertIn('v-for="tab in areas"', llm_ui)
+        self.assertIn('@click="selectArea(tab.id)"', llm_ui)
         buttons = (
             ("base", "Base"),
             ("decision", "Decision Router"),
-            ("tater-open-webui", "WebUI"),
+            ("tater-open-webui", "Tater Open WebUI"),
             ("spudex", "Terminal"),
             ("beast", "Beast roles"),
         )
         positions = []
         for area, label in buttons:
-            button = f'@click="area = \'{area}\'">{label}</button>'
+            button = f'{{ id: "{area}", label: "{label}" }}'
             self.assertIn(button, navigation)
             positions.append(navigation.index(button))
         self.assertEqual(positions, sorted(positions))

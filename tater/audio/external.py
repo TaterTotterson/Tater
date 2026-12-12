@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from tater._compat import expose_legacy as _expose_legacy
 _expose_legacy(__name__)
-from tater_paths import APP_ROOT
+from tater.runtime.paths import APP_ROOT
 
 
 import contextlib
@@ -899,7 +899,7 @@ class _ExternalAudioRuntime:
 
     @staticmethod
     def _native_member_volumes(targets: Any, volume_percent: Any) -> Dict[str, int]:
-        from announcement_targets import split_announcement_targets
+        from tater.audio.announcements import split_announcement_targets
         from tater_voice import stereo_pairs
 
         volume = _percentage(volume_percent)
@@ -1188,7 +1188,7 @@ class _ExternalAudioRuntime:
             if _text(self._active_session.get("id")) != session_id:
                 return
         try:
-            from announcement_targets import split_announcement_targets
+            from tater.audio.announcements import split_announcement_targets
 
             grouped = split_announcement_targets(targets)
         except Exception as exc:
@@ -1274,7 +1274,7 @@ class _ExternalAudioRuntime:
         airplay_targets = _unique_text(airplay_targets)
         if airplay_targets:
             try:
-                from airplay_bridge import set_airplay_target_volumes
+                from tater.audio.airplay import set_airplay_target_volumes
 
                 airplay_result = set_airplay_target_volumes(
                     {
@@ -1390,8 +1390,8 @@ class _ExternalAudioRuntime:
 
     def _route_session(self, session_id: str, cursor: int, config: Dict[str, Any]) -> None:
         try:
-            from media_playback import play_media_url_targets
-            from speech_tts import _service_base_url_for_peer
+            from tater.audio.playback import play_media_url_targets
+            from tater.audio.speech import _service_base_url_for_peer
 
             with self._lock:
                 session = self._active_session
@@ -1559,7 +1559,7 @@ class _ExternalAudioRuntime:
         airplay_group_id = _text(route_result.get("airplay_bridge_group_id"))
         if expected_sessions:
             with contextlib.suppress(Exception):
-                from media_playback import _voice_core_stop_media_sync
+                from tater.audio.playback import _voice_core_stop_media_sync
 
                 _voice_core_stop_media_sync(
                     [],
@@ -1568,7 +1568,7 @@ class _ExternalAudioRuntime:
                 )
         if airplay_group_id:
             with contextlib.suppress(Exception):
-                from airplay_bridge import stop_airplay_group_sync
+                from tater.audio.airplay import stop_airplay_group_sync
 
                 stop_airplay_group_sync(airplay_group_id)
 

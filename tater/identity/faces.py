@@ -22,11 +22,11 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-import face_id_runtime
+from tater.identity import runtime as face_id_runtime
 from tater.identity.model import ANONYMOUS_MATCH_THRESHOLD, MATCH_MIN_MARGIN
-from spud_link_models import allow_local_fallback as spud_link_allow_local_fallback
-from spud_link_models import request_json as spud_link_request_json
-from spud_link_models import should_use_hub as spud_link_should_use_hub
+from tater.spudlink.models import allow_local_fallback as spud_link_allow_local_fallback
+from tater.spudlink.models import request_json as spud_link_request_json
+from tater.spudlink.models import should_use_hub as spud_link_should_use_hub
 
 
 SHARED_IDENTITIES_KEY = "tater:face_identities:v1"
@@ -115,7 +115,7 @@ def _json_list(raw: Any) -> List[Any]:
 def _client(redis_client: Any = None) -> Any:
     if redis_client is not None:
         return redis_client
-    from helpers import redis_client as shared_redis
+    from tater.llm.runtime import redis_client as shared_redis
 
     return shared_redis
 
@@ -1756,7 +1756,7 @@ def enroll_person_image(
 
 
 def _people_module() -> Any:
-    import people
+    from tater.identity import people as people
 
     return people
 

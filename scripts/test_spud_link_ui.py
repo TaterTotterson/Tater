@@ -47,7 +47,7 @@ class SpudLinkUiTests(unittest.TestCase):
         self.assertIn('generated_file_prefix = "/api/spudlink/v1/files/"', backend)
         self.assertIn("path.startswith(generated_file_prefix)", backend)
         self.assertIn('v-model="draft.allow_tater_open_webui"', app)
-        self.assertIn('Link the coding workspace', app)
+        self.assertIn('Connect the coding workspace', app)
 
     def test_spud_link_has_clear_subsections_and_hub_route_feedback(self):
         app = (ROOT / "frontend" / "src" / "settings" / "components" / "SpudLinkSettings.vue").read_text(encoding="utf-8")

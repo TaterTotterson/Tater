@@ -20,7 +20,7 @@ KEY_SETTING = "satellite_command_api_key"
 
 def _client(redis_client: Any = None) -> Any:
     if redis_client is None:
-        from helpers import redis_client
+        from tater.llm.runtime import redis_client
     return redis_client
 
 

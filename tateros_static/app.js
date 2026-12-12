@@ -981,7 +981,7 @@ function createSettingsVueDescriptor(settings, redisStatus, redisEncryptionStatu
       people: withBasePath("/api/settings/people"),
       peopleAction: withBasePath("/api/settings/people/action"),
       spudLink: withBasePath("/api/settings/spud-link"),
-      spudLinkStatus: withBasePath("/api/spudlink/status"),
+      spudLinkStatus: withBasePath("/api/settings/spud-link/status"),
       spudLinkPairingCode: withBasePath("/api/spudlink/pairing-code"),
       spudLinkConnect: withBasePath("/api/spudlink/connect"),
       spudLinkRevoke: withBasePath("/api/spudlink/revoke-node"),

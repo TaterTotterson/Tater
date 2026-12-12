@@ -44,10 +44,22 @@ const selectedQwenModel = computed(() => String(props.draft.speech_qwen3_asr_mod
 const selectedQwenModelLabel = computed(() => labelFor(selectedSttModelOptions.value, selectedQwenModel.value, "Qwen3-ASR 0.6B"));
 const selectedAccelerationLabel = computed(() => labelFor(accelerationOptions.value, props.draft.speech_acceleration, "Auto acceleration"));
 const localStt = computed(() => selectedStt.value !== "wyoming");
+const listeningLabels: Record<string, string> = {
+  VOICE_VAD_BACKEND: "Voice activity detector",
+  VOICE_VAD_NO_SPEECH_TIMEOUT_S: "Wait for speech (seconds)",
+  VOICE_VAD_SILENCE_SECONDS: "End-of-speech pause (seconds)",
+  VOICE_VAD_TIMEOUT_SECONDS: "Maximum listening time (seconds)",
+  VOICE_CONTINUED_CHAT_REOPEN_NO_SPEECH_TIMEOUT_S: "Wait for follow-up speech (seconds)",
+  VOICE_CONTINUED_CHAT_REOPEN_SILENCE_SECONDS: "Follow-up end-of-speech pause (seconds)",
+  VOICE_CONTINUED_CHAT_REOPEN_TIMEOUT_SECONDS: "Maximum follow-up listening time (seconds)",
+};
 const visibleVoiceSections = computed(() => voiceSections.value.filter((section) => {
   const label = String(section.label || "").toLowerCase();
   return !label.includes("faster whisper") || selectedStt.value === "faster_whisper";
-}));
+}).map(section => ({
+  ...section,
+  fields: (section.fields || []).map((field: JsonRow) => listeningLabels[field.key] ? { ...field, label: listeningLabels[field.key] } : field),
+})));
 const listeningSections = computed(() => splitListeningSections(visibleVoiceSections.value));
 
 function optionValue(option: JsonRow) { return String(option.value ?? option.id ?? ""); }
@@ -128,7 +140,7 @@ defineExpose({ refreshWarmup });
       </div>
     </article>
 
-    <article v-if="listeningSections.basic.length" class="tm-form-card tm-basic-listening"><header><div><h3>When Tater listens</h3><p>Choose how Tater recognizes speech and detects the end of a turn.</p></div></header><ModelFields :sections="listeningSections.basic" :values="voiceValues" @change="updateVoice" /></article>
+    <article v-if="listeningSections.basic.length" class="tm-form-card tm-basic-listening"><header><div><h3>When Tater listens</h3><p>Set how long Tater waits for you to speak and how much silence ends the command.</p></div></header><ModelFields :sections="listeningSections.basic" :values="voiceValues" @change="updateVoice" /></article>
     <details v-if="listeningSections.advanced.length" class="tset-runtime-details tset-advanced-section"><summary>Advanced listening settings</summary><section class="tm-speech-runtime-settings"><div class="tm-speech-section-heading"><div><h3>Listening controls</h3><p>These controls apply to the selected recognition path and shared listening runtime.</p></div><span>{{ listeningSections.advanced.length }} {{ listeningSections.advanced.length === 1 ? "section" : "sections" }}</span></div><ModelFields :sections="listeningSections.advanced" :values="voiceValues" @change="updateVoice" /></section></details>
   </section>
 </template>

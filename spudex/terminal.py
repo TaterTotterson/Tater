@@ -12,7 +12,7 @@ from typing import Any
 
 from . import runner
 from .settings import get_spudex_settings
-from .workspace import get_project
+from .workspace import get_project, session_project
 
 _TERMINALS: dict[str, dict[str, Any]] = {}
 _START_LOCK = runner._SESSION_LOCK
@@ -53,6 +53,7 @@ def resize_terminal(session_id: str, cols: int, rows: int) -> None:
 
 
 async def write_terminal(session_id: str, data: str, *, cols: int = 0, rows: int = 0, redis_client: Any = None) -> dict[str, Any]:
+    runner.check_stop_requested(session_id)
     if not get_spudex_settings(redis_client).get("full_access"):
         raise PermissionError("Interactive shells require Full host access. Restricted command execution remains available.")
     terminal = _TERMINALS.get(session_id)
@@ -79,32 +80,27 @@ async def write_terminal(session_id: str, data: str, *, cols: int = 0, rows: int
 
 
 def _trim_scrollback(session_id: str, limit: int) -> None:
-    from collections import deque
-    _, path = runner._paths(session_id)
-    if not path.exists() or path.stat().st_size < limit * 2:
-        return
-    with runner._META_LOCK:
-        retained: deque[bytes] = deque()
-        total = 0
-        with path.open("rb") as handle:
-            for line in handle:
-                retained.append(line)
-                total += len(line)
-                while total > limit and len(retained) > 1:
-                    total -= len(retained.popleft())
-        temp = path.with_suffix(".trim")
-        temp.write_bytes(b"".join(retained))
-        temp.replace(path)
+    runner.trim_session_log(session_id, limit)
 
 
-async def start_terminal(*, project_id: str = "", cols: int = 100, rows: int = 26, redis_client: Any = None) -> dict[str, Any]:
+async def start_terminal(*, project_id: str = "", cols: int = 100, rows: int = 26, redis_client: Any = None, parent_session_id: str = "", cwd: str = "") -> dict[str, Any]:
     if os.name != "posix" or not hasattr(os, "posix_spawn"):
         raise ValueError("Interactive shells are available on macOS and Linux. Use Commands on this host.")
     settings = get_spudex_settings(redis_client)
     if not settings.get("full_access"):
         raise PermissionError("Interactive shells require Full host access. Restricted command execution remains available.")
-    project = get_project(project_id, settings.get("default_cwd") or "agent_lab")
+    parent = runner.get_spudex_session(parent_session_id) if parent_session_id else {}
+    if parent_session_id and not parent:
+        raise ValueError("The parent task was not found.")
+    runner.check_stop_requested(parent_session_id)
+    project = session_project(parent, settings.get("default_cwd") or "agent_lab") if parent else get_project(project_id, settings.get("default_cwd") or "agent_lab")
+    from pathlib import Path
+    requested = Path(cwd).expanduser() if cwd else Path(project["path"])
+    directory = (requested if requested.is_absolute() else Path(project["path"])/requested).resolve()
+    if not directory.is_absolute() or not directory.is_dir():
+        raise ValueError("Choose an existing terminal directory.")
     async with _START_LOCK:
+        runner.check_stop_requested(parent_session_id)
         if len(runner._ACTIVE_PROCESSES) >= int(settings.get("max_concurrent_processes") or 4):
             raise ValueError("The Terminal process limit has been reached. Stop an existing process first.")
         import pty
@@ -115,7 +111,7 @@ async def start_terminal(*, project_id: str = "", cols: int = 100, rows: int = 2
             shell = "/bin/sh"
         # Reopen the slave AFTER setsid so the shell owns its controlling terminal.
         # posix_spawn avoids native macOS at-fork handlers in the embedded app.
-        launcher = f"exec < {shlex.quote(slave_name)} > {shlex.quote(slave_name)} 2>&1; cd -- {shlex.quote(project['path'])} && exec {shlex.quote(shell)} -i"
+        launcher = f"exec < {shlex.quote(slave_name)} > {shlex.quote(slave_name)} 2>&1; cd -- {shlex.quote(str(directory))} && exec {shlex.quote(shell)} -i"
         try:
             env = {**runner._subprocess_env(full_access=True), "TERM": "xterm-256color", "COLORTERM": "truecolor"}
             pid = os.posix_spawn("/bin/sh", ["/bin/sh", "-c", launcher], env, setsid=True, file_actions=[(os.POSIX_SPAWN_CLOSE, master), (os.POSIX_SPAWN_CLOSE, slave)], setsigdef=(signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE))
@@ -128,11 +124,11 @@ async def start_terminal(*, project_id: str = "", cols: int = 100, rows: int = 2
         session_id = ""
         try:
             os.set_blocking(master, False)
-            session = runner.create_spudex_session(label=f"Shell · {project['name']}", cwd=project["path"], source="interactive", platform="webui")
+            session = runner.create_spudex_session(label=f"Shell · {project['name']}", cwd=str(directory), source="spudex_job" if parent else "interactive", platform=parent.get("platform") or "webui")
             session_id = session["id"]
             _TERMINALS[session_id] = {"master": master, "process": process, "input_lock": asyncio.Lock()}
             runner._ACTIVE_PROCESSES[session_id] = process
-            session = runner.update_spudex_session(session_id, project=project, status="running", pid=pid, started_ts=time.time(), interactive=True)
+            session = runner.update_spudex_session(session_id, project=project, status="running", pid=pid, started_ts=time.time(), interactive=True, parent_session_id=parent_session_id, job_kind="terminal")
             resize_terminal(session_id, cols, rows)
             runner.register_spudex_task(session_id, asyncio.create_task(_read_terminal(session_id, process, master, redis_client)))
             return {"ok": True, "session": session}

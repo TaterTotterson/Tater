@@ -9,7 +9,7 @@ import uuid
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlparse
 
-from helpers import redis_client
+from tater.llm.runtime import redis_client
 
 
 logger = logging.getLogger("tater_display")

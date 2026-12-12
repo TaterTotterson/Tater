@@ -19,8 +19,8 @@ import requests
 
 from tater_voice.playback import play_sync as _play_satellite_audio
 
-from announcement_targets import split_announcement_targets
-from helpers import redis_client
+from tater.audio.announcements import split_announcement_targets
+from tater.llm.runtime import redis_client
 
 logger = logging.getLogger("media_playback")
 
@@ -131,7 +131,7 @@ def _runtime_media_source_url(
     if not payload:
         return ""
     try:
-        from speech_tts import build_runtime_tts_asset_url, store_runtime_tts_wav
+        from tater.audio.speech import build_runtime_tts_asset_url, store_runtime_tts_wav
 
         asset_id = store_runtime_tts_wav(payload, content_type=content_type)
         if not asset_id:
@@ -201,7 +201,7 @@ def _runtime_media_proxy_source_url(
         base_url = f"http://127.0.0.1:{_main_app_port()}"
     else:
         try:
-            from speech_tts import _service_base_url_for_peer
+            from tater.audio.speech import _service_base_url_for_peer
 
             base_url = _service_base_url_for_peer().rstrip("/")
         except Exception:
@@ -218,7 +218,7 @@ def _shared_native_media_source_url(
     duration_seconds: float = 0.0,
 ) -> tuple[str, Dict[str, Any]]:
     """Open one upstream and return the LAN URL shared by synchronized players."""
-    from speech_tts import _service_base_url_for_peer
+    from tater.audio.speech import _service_base_url_for_peer
     from tater_voice.shared_media_relay import register_shared_media_relay
 
     relay = register_shared_media_relay(
@@ -594,7 +594,7 @@ def _voice_core_play_media_sync(
     }
     if _text(source_owner) != "external_audio":
         with contextlib.suppress(Exception):
-            import external_audio
+            from tater.audio import external as external_audio
 
             requested_members = [
                 member
@@ -638,7 +638,7 @@ def _voice_core_play_media_sync(
 
     if _text(source_owner) == "external_audio":
         try:
-            import external_audio
+            from tater.audio import external as external_audio
 
             result = external_audio.start_external_audio_sendspin_route(
                 clean_selectors,
@@ -973,7 +973,7 @@ def _voice_core_stop_media_sync(
 
 def _integration_device_playback_action(integration_id: str, device_id: str) -> str:
     try:
-        from integration_registry import get_integration_devices_by_capability
+        from tater.extensions.integrations import get_integration_devices_by_capability
 
         devices = get_integration_devices_by_capability("media_player", redis_client)
     except Exception:
@@ -1026,7 +1026,7 @@ def _integration_playback_sync(
     if not _text(source_url):
         return {"ok": False, "sent_count": 0, "error": "Integration playback URL is missing."}
 
-    from integration_registry import run_integration_device_action
+    from tater.extensions.integrations import run_integration_device_action
 
     sent_count = 0
     failures: List[str] = []
@@ -1114,7 +1114,7 @@ def _sonos_playback_sync(
     timeout_s: float = DEFAULT_MEDIA_PLAY_TIMEOUT_SECONDS,
 ) -> Dict[str, Any]:
     try:
-        from speech_tts import sonos_play_media_sync
+        from tater.audio.speech import sonos_play_media_sync
 
         playback_kwargs = dict(
             speakers=speakers,
@@ -1196,7 +1196,7 @@ def play_media_url_targets(
         bridge_target = ""
         if use_airplay:
             try:
-                from announcement_targets import resolve_sonos_airplay_target
+                from tater.audio.announcements import resolve_sonos_airplay_target
 
                 bridge_target = _text(resolve_sonos_airplay_target(sonos_target))
             except Exception as exc:
@@ -1337,7 +1337,7 @@ def play_media_url_targets(
 
     if _text(airplay_group_id) and not airplay_players:
         with contextlib.suppress(Exception):
-            from airplay_bridge import stop_airplay_group_sync
+            from tater.audio.airplay import stop_airplay_group_sync
 
             stop_airplay_group_sync(_text(airplay_group_id))
 

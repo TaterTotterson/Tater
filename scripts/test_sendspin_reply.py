@@ -575,7 +575,7 @@ class SendspinReplyWireIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("stream/end", left.json_types)
 
     async def test_native_and_airplay_bridge_consume_the_same_sendspin_source(self) -> None:
-        import airplay_bridge
+        from tater.audio import airplay as airplay_bridge
 
         native = _MockSendspinPlayer()
         await native.start()

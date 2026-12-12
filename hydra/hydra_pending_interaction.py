@@ -204,6 +204,6 @@ def resolve_turn_branch(
         return "blocked", None
     if mode == "reject":
         return "reject", None
-    if mode == "execute":
+    if mode in {"execute", "blocked"}:
         return "blocked", None
     return "chat", None

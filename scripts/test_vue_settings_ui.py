@@ -107,6 +107,7 @@ class VueSettingsTests(unittest.TestCase):
         advanced = (
             REPO_ROOT / "frontend" / "src" / "settings" / "components" / "AdvancedSettings.vue"
         ).read_text(encoding="utf-8")
+        navigation = (REPO_ROOT / "frontend" / "src" / "settings" / "navigation.ts").read_text(encoding="utf-8")
         app_js = (REPO_ROOT / "tateros_static" / "app.js").read_text(encoding="utf-8")
         backend = (REPO_ROOT / 'tater/web/application.py').read_text(encoding="utf-8")
         styles = (REPO_ROOT / "frontend" / "src" / "tater-ui.css").read_text(encoding="utf-8")
@@ -130,7 +131,11 @@ class VueSettingsTests(unittest.TestCase):
         self.assertIn('@app.post("/api/settings/advanced")', backend)
         self.assertIn(".tset-resource", styles)
         self.assertIn(".tset-danger-card", styles)
-        self.assertIn(".tadvanced-api-guide", styles)
+        self.assertIn('sectionLabel: "Application access"', navigation)
+        self.assertIn('sectionLabel: "Tool permissions"', navigation)
+        self.assertIn('sectionLabel: "Chat data"', navigation)
+        self.assertIn('<FocusedWorkspace', advanced)
+        self.assertIn("Routes &amp; endpoints", advanced)
 
     def test_hydra_settings_metrics_and_data_are_vue_owned(self) -> None:
         source = (REPO_ROOT / "frontend" / "src" / "settings" / "SettingsApp.vue").read_text(encoding="utf-8")
@@ -177,7 +182,6 @@ class VueSettingsTests(unittest.TestCase):
         task_card = (
             REPO_ROOT / "frontend" / "src" / "settings" / "components" / "SystemTaskCard.vue"
         ).read_text(encoding="utf-8")
-        styles = (REPO_ROOT / "frontend" / "src" / "tater-ui.css").read_text(encoding="utf-8")
 
         self.assertIn("SystemTasksSettingsPanel", settings_app)
         self.assertIn("activeTab === 'system'", settings_app)
@@ -188,23 +192,17 @@ class VueSettingsTests(unittest.TestCase):
         self.assertIn("postJson<JsonRow>(endpoint)", system_tasks)
         self.assertIn("onBeforeUnmount", system_tasks)
         self.assertIn("SystemTaskCard", system_tasks)
-        self.assertIn("system-task-overview", system_tasks)
         self.assertIn("Overall process health", system_tasks)
-        self.assertIn("system-task-list-head", system_tasks)
-        self.assertIn("tsystem-live-state", system_tasks)
+        self.assertIn("Tater tasks", system_tasks)
+        self.assertIn("Core tasks", system_tasks)
         self.assertIn("schedulePoll(2000)", system_tasks)
         self.assertNotIn('@click="refresh()"', system_tasks)
         self.assertIn("emit('run', taskId, coreKey)", task_card)
-        self.assertIn("system-task-process", task_card)
-        self.assertIn("system-task-command", task_card)
+        self.assertIn("<FocusedWorkspace", task_card)
+        self.assertIn(":disabled=\"disabled\"", task_card)
         self.assertIn('systemTasks: withBasePath("/api/settings/system-tasks")', app_js)
         self.assertIn('coreTaskRun: withBasePath("/api/settings/core-tasks")', app_js)
         self.assertNotIn("clearSettingsSystemTasksPollTimer", app_js)
-        self.assertIn(".tsystem-head", styles)
-        self.assertIn(".system-task-card", styles)
-        self.assertIn(".system-task-health-ring", styles)
-        self.assertIn(".system-task-list-head", styles)
-        self.assertIn(".tsystem-live-state", styles)
 
     def test_logs_are_vue_owned_with_incremental_polling(self) -> None:
         app_js = (REPO_ROOT / "tateros_static" / "app.js").read_text(encoding="utf-8")
@@ -213,7 +211,7 @@ class VueSettingsTests(unittest.TestCase):
             REPO_ROOT / "frontend" / "src" / "settings" / "components" / "LogsSettings.vue"
         ).read_text(encoding="utf-8")
         backend = (REPO_ROOT / 'tater/web/application.py').read_text(encoding="utf-8")
-        styles = (REPO_ROOT / "frontend" / "src" / "tater-ui.css").read_text(encoding="utf-8")
+        styles = (REPO_ROOT / "frontend" / "src" / "settings" / "system-workspace.css").read_text(encoding="utf-8")
 
         self.assertIn("LogsSettingsPanel", settings_app)
         self.assertIn("activeTab === 'logs'", settings_app)
@@ -252,6 +250,7 @@ class VueSettingsTests(unittest.TestCase):
             "people_face_merge",
             "people_face_move_images",
             "people_face_remove_images",
+            "people_face_trust_images",
             "people_face_delete",
         ):
             self.assertIn(f'"{action}"', people)
@@ -261,9 +260,10 @@ class VueSettingsTests(unittest.TestCase):
         self.assertIn('@app.get("/api/settings/people")', backend)
         self.assertIn('@app.post("/api/settings/people/action")', backend)
         self.assertIn(".tpeople-camera", styles)
-        self.assertIn('import PopupTransition from "../../shared/PopupTransition.vue"', people)
-        self.assertEqual(people.count("<PopupTransition"), 3)
-        self.assertIn('backdrop-class="tv-modal-backdrop tpeople tset-modal"', people)
+        self.assertIn('import FocusedWorkspace from "./FocusedWorkspace.vue"', people)
+        self.assertIn('<FocusedWorkspace :open="focusedOpen"', people)
+        self.assertIn('aria-label="Person settings"', people)
+        self.assertIn("New unknown face", people)
         self.assertIn('class="tv-toggle people-admin-toggle"', people)
         self.assertIn(".people-admin-toggle > .tv-checkbox", styles)
 
@@ -281,8 +281,6 @@ class VueSettingsTests(unittest.TestCase):
             REPO_ROOT / "frontend" / "src" / "settings" / "components" / "SpudLinkSettings.vue"
         ).read_text(encoding="utf-8")
         backend = (REPO_ROOT / 'tater/web/application.py').read_text(encoding="utf-8")
-        styles = (REPO_ROOT / "frontend" / "src" / "tater-ui.css").read_text(encoding="utf-8")
-
         self.assertIn("SpudLinkSettingsPanel", settings_app)
         self.assertIn("activeTab === 'spudhub'", settings_app)
         self.assertIn("postJson<SpudLinkSettings>(", spud_link)
@@ -294,13 +292,15 @@ class VueSettingsTests(unittest.TestCase):
         self.assertIn("scheduleStatusPoll", spud_link)
         self.assertIn("onBeforeUnmount", spud_link)
         self.assertIn('spudLink: withBasePath("/api/settings/spud-link")', app_js)
-        self.assertIn('spudLinkStatus: withBasePath("/api/spudlink/status")', app_js)
+        self.assertIn('spudLinkStatus: withBasePath("/api/settings/spud-link/status")', app_js)
         self.assertIn('spudLinkPairingCode: withBasePath("/api/spudlink/pairing-code")', app_js)
         self.assertIn('spudLinkConnect: withBasePath("/api/spudlink/connect")', app_js)
         self.assertIn('spudLinkRevoke: withBasePath("/api/spudlink/revoke-node")', app_js)
         self.assertIn('@app.get("/api/settings/spud-link")', backend)
         self.assertIn('@app.post("/api/settings/spud-link")', backend)
-        self.assertIn(".tlink-route-grid", styles)
+        self.assertIn('<FocusedWorkspace :open="Boolean(workspace)"', spud_link)
+        self.assertIn('aria-label="Linked devices"', spud_link)
+        self.assertIn('aria-label="Configure model routing"', spud_link)
 
     def test_models_workspace_has_one_bottom_action_per_subtab(self) -> None:
         app_js = (REPO_ROOT / "tateros_static" / "app.js").read_text(encoding="utf-8")
@@ -315,12 +315,12 @@ class VueSettingsTests(unittest.TestCase):
         self.assertIn("Save & Apply LLM Settings", models)
         self.assertIn("Save Listening Settings", models)
         self.assertIn("Save Speech Settings", models)
-        self.assertLess(models.index('{ id: "routing", label: "LLM"'), models.index('{ id: "listening", label: "Listening"'))
+        self.assertLess(models.index('{ id: "routing", label: "Chat models"'), models.index('{ id: "listening", label: "Listening"'))
         self.assertLess(models.index('{ id: "listening", label: "Listening"'), models.index('{ id: "speech", label: "Speech"'))
-        self.assertEqual(models.count("Apply To All Satellites"), 1)
+        self.assertEqual(models.count('label: "Apply to satellites"'), 1)
         self.assertIn("Save & Apply Vision Settings", models)
         self.assertIn("Save & Apply Audio and Video", models)
-        self.assertIn("Save Speaker ID Settings", models)
+        self.assertIn("Save voice settings", models)
         self.assertIn("Save Emotion ID Settings", models)
         self.assertIn("Apply Face ID Settings", models)
         self.assertIn("tmodels-save-bar", models)
@@ -359,10 +359,10 @@ class VueSettingsTests(unittest.TestCase):
         self.assertNotIn('v-if="llamaConfigured"', llm)
         self.assertNotIn("tm-llm-server-slots-card", llm)
         self.assertIn("tm-llm-context-slot-settings", llm)
-        self.assertIn('v-if="usesLlamaCpp" class="tm-form-card tm-llm-runtime-card tset-advanced-section"', llm)
+        self.assertIn('v-if="usesLlamaCpp" class="tm-form-card tm-llm-runtime-card"', llm)
         self.assertNotIn("const slotModeHelp = computed", llm)
         self.assertIn("Context slot mode", llm)
-        self.assertGreater(llm.index("Context slot mode"), llm.index('class="tm-form-card tm-llm-runtime-card tset-advanced-section"'))
+        self.assertGreater(llm.index("Context slot mode"), llm.index('class="tm-form-card tm-llm-runtime-card"'))
         self.assertNotIn("<h3>Prompt cache mode</h3>", llm)
         self.assertIn("Single shared slot", llm)
         self.assertIn("Dedicated role slots", llm)
@@ -387,7 +387,7 @@ class VueSettingsTests(unittest.TestCase):
         self.assertNotIn("Hydra roles stay assigned to a consistent pool member", llm)
         self.assertIn("Add round-robin route", llm)
         self.assertIn("Model thinking", llm)
-        self.assertIn('v-if="index === 0" class="tm-llm-thinking-card tset-advanced-section"', llm)
+        self.assertIn('class="tm-form-card tm-llm-thinking-card"', llm)
         self.assertIn('class="tm-llm-switch tm-llm-thinking-switch"', llm)
         self.assertGreater(llm.index("Model thinking"), llm.index('class="tm-llm-connection-card"'))
         self.assertIn("Not recommended for Tater", llm)
@@ -461,8 +461,9 @@ class VueSettingsTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         styles = (REPO_ROOT / "frontend" / "src" / "tater-ui.css").read_text(encoding="utf-8")
 
-        for area in ("replies", "announcements", "playback"):
-            self.assertIn(f"area === '{area}'", speech)
+        self.assertIn('<TtsProfile scope="direct"', speech)
+        self.assertIn('<TtsProfile scope="announcement"', speech)
+        self.assertIn('<FocusedWorkspace :open="previewOpen" title="Voice preview"', speech)
         self.assertNotIn("Listening & STT", speech)
         self.assertNotIn("area === 'listening'", speech)
         self.assertIn("tm-speech-workspace", speech)
@@ -499,6 +500,7 @@ class VueSettingsTests(unittest.TestCase):
         model_dir = REPO_ROOT / "frontend" / "src" / "settings" / "components" / "models"
         models = (REPO_ROOT / "frontend" / "src" / "settings" / "components" / "ModelsSettings.vue").read_text(encoding="utf-8")
         wake = (model_dir / "WakeWordModels.vue").read_text(encoding="utf-8")
+        verifier = (model_dir / "WakeVerifierSettings.vue").read_text(encoding="utf-8")
         media = (model_dir / "MediaModelCard.vue").read_text(encoding="utf-8")
         identity = (model_dir / "IdentityModels.vue").read_text(encoding="utf-8")
         face = (model_dir / "FaceModels.vue").read_text(encoding="utf-8")
@@ -507,15 +509,21 @@ class VueSettingsTests(unittest.TestCase):
         for marker in (
             "tm-wake-engine-card",
             "tm-wake-training-card",
-            "tm-wake-verifier-card",
             "chooseWakeEngine",
             "chooseModelSource",
             "useVoiceRuntimeUpdates",
-            "chooseVerifierMode",
         ):
             self.assertIn(marker, wake)
-        self.assertNotIn("<ModelFields", wake)
-        self.assertEqual(wake.count("Apply To All Satellites"), 0)
+        self.assertIn('<ModelFields v-if="soundSections.length"', wake)
+        self.assertIn('@click="emit(\'save\')"', wake)
+
+        self.assertIn('import WakeVerifierSettings from "./models/WakeVerifierSettings.vue"', models)
+        self.assertIn('<WakeVerifierSettings v-else-if="activeTab === \'wake-verifier\'"', models)
+        self.assertIn("tm-wake-verifier-card", verifier)
+        self.assertIn("Verification by satellite", verifier)
+        self.assertIn("<WakeVerifierSelect", verifier)
+        self.assertIn("voice_wake_verifier_mode_save", verifier)
+        self.assertIn("useVoiceRuntimeUpdates", verifier)
 
         self.assertIn("tm-media-mode-grid", media)
         self.assertIn("tm-media-provider-grid", media)
@@ -601,7 +609,8 @@ class VueSettingsTests(unittest.TestCase):
         self.assertIn('class="tv-modal tvoice-pairing-modal"', satellites)
         self.assertIn("expires_in_s", satellites)
         self.assertIn("result.paired", satellites)
-        self.assertIn("infoSections(settingsItem)", satellites)
+        self.assertIn("infoSections(settingsItem.value)", satellites)
+        self.assertIn('<details v-if="savedCrash"', satellites)
         self.assertIn("satelliteWorkspaceTabs", satellites)
         self.assertNotIn('class="tvoice-device-manage"', satellites)
         self.assertNotIn('class="tvoice-details tvoice-settings-details"', satellites)
@@ -609,7 +618,7 @@ class VueSettingsTests(unittest.TestCase):
         self.assertIn("width: clamp(142px, 16vw, 210px)", styles)
         self.assertIn("filter: drop-shadow", styles)
         self.assertIn("settingsDisplayProfile", satellites)
-        self.assertIn("Weather &amp; climate", satellites)
+        self.assertIn("Weather & climate", satellites)
         self.assertIn("groupSettingsFields", satellites)
         self.assertIn("tvoice-settings-overview", satellites)
         self.assertIn("item.connection_transport === 'ethernet'", satellites)
@@ -643,7 +652,7 @@ class VueSettingsTests(unittest.TestCase):
         self.assertIn("voice_stereo_pair_save", stereo)
         self.assertIn("voice_airplay_input_save", airplay)
         self.assertIn("voice_airplay_input_stop", airplay)
-        self.assertIn("AirPlay into your satellites", airplay)
+        self.assertIn("AirPlay input</h2>", airplay)
         self.assertIn("tvoice-airplay-grid", airplay)
         self.assertIn("tv-checkbox", airplay)
         self.assertIn(".tvoice-airplay-hero", styles)
@@ -688,7 +697,10 @@ class VueSettingsTests(unittest.TestCase):
         self.assertIn('@app.post("/api/redis/migrate/internal")', backend)
         self.assertIn('@app.post("/api/redis/encryption/encrypt")', backend)
         self.assertIn('@app.post("/api/redis/encryption/decrypt")', backend)
-        self.assertIn(".tredis-resource", styles)
+        self.assertIn("<FocusedWorkspace", redis)
+        self.assertIn("Manage Redis connection", redis)
+        self.assertIn("Manage encryption", redis)
+        self.assertIn("View storage health", redis)
         self.assertNotIn("settings-vue-ready", styles)
         self.assertNotIn("ts-settings-legacy", styles)
         self.assertNotIn('normalized === "redis"', app_js)

@@ -6,8 +6,8 @@ import hashlib
 from typing import Any, Dict, List, Tuple
 from urllib.parse import urlparse
 
-from helpers import redis_client
-from integration_registry import get_integration_device_registry, run_integration_device_action
+from tater.llm.runtime import redis_client
+from tater.extensions.integrations import get_integration_device_registry, run_integration_device_action
 
 
 def _text(value: Any) -> str:

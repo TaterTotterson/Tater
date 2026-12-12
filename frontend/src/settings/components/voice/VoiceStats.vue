@@ -11,8 +11,6 @@ const error = ref("");
 const sections = computed<JsonRow[]>(() => Array.isArray(props.payload.stats_sections) ? props.payload.stats_sections : []);
 const tables = computed<JsonRow[]>(() => Array.isArray(props.payload.stats_tables) ? props.payload.stats_tables : []);
 const controls = computed<JsonRow>(() => props.payload.stats_controls && typeof props.payload.stats_controls === "object" ? props.payload.stats_controls as JsonRow : {});
-const metricCount = computed(() => sections.value.reduce((total, section) => total + (Array.isArray(section.metrics) ? section.metrics.length : 0), 0));
-const resultCount = computed(() => tables.value.reduce((total, table) => total + (Array.isArray(table.rows) ? table.rows.length : 0), 0));
 
 async function reset() {
   if (busy.value || !controls.value.reset_action) return;
@@ -33,10 +31,10 @@ async function reset() {
 <template>
   <section class="tm-stack tvoice-stats">
     <div v-if="error" class="tv-notice error">{{ error }}</div>
-    <section class="tm-form-card tvoice-subhero tvoice-stats-hero"><div><span class="tv-eyebrow">Live voice health</span><h3>See how every conversation performs</h3><p>Quality, latency, backend fallbacks, and device outcomes update automatically while this tab is open.</p></div><div class="tvoice-subhero-metrics"><span><b>{{ metricCount }}</b>Live signals</span><span><b>{{ resultCount }}</b>Device rows</span></div></section>
+    <header class="tvoice-bar"><div><h2>Voice quality</h2><p>Latency, fallbacks, and per-satellite outcomes update while this page is open.</p></div></header>
     <div class="tm-card-grid tvoice-stat-sections">
-      <article v-for="(section, sectionIndex) in sections" :key="String(section.title)" class="tm-form-card tvoice-stat-card">
-        <header><div class="tvoice-card-identity"><span class="tvoice-card-mark">{{ sectionIndex + 1 }}</span><div><span class="tv-eyebrow">Live measurements</span><h3>{{ section.title }}</h3></div></div><span>{{ (section.metrics || []).length }} signals</span></header>
+      <article v-for="section in sections" :key="String(section.title)" class="tm-form-card tvoice-stat-card">
+        <header><h3>{{ section.title }}</h3></header>
         <div class="tm-metrics tvoice-metric-grid"><article v-for="metric in section.metrics || []" :key="String(metric.label)"><span>{{ metric.label }}</span><strong>{{ metric.value }}</strong></article></div>
       </article>
     </div>
