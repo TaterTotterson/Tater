@@ -68,9 +68,8 @@ fi
 
 VOLUME_NAME="$(basename "${MOUNT_DIR}")"
 
-sleep 1
-
-osascript <<APPLESCRIPT
+apply_finder_layout() {
+  osascript <<APPLESCRIPT
 tell application "Finder"
   tell disk "${VOLUME_NAME}"
     open
@@ -100,6 +99,15 @@ tell application "Finder"
   end tell
 end tell
 APPLESCRIPT
+}
+
+sleep 1
+if ! apply_finder_layout; then
+  sleep 3
+  if ! apply_finder_layout; then
+    printf '%s\n' 'Finder could not apply the installer layout. Packaging with the default Finder view.' >&2
+  fi
+fi
 
 sync
 SetFile -a V "${MOUNT_DIR}/.background" >/dev/null 2>&1 || true

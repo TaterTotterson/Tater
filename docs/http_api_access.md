@@ -24,6 +24,7 @@ Some HTTP and WebSocket interfaces are required by external clients:
 | Native mascot status | Launcher token; this exemption covers only the status route |
 | Runtime/shared audio and media downloads | Scoped identifiers or short-lived session tokens |
 | Siri/HomeKit and Xbox Portal APIs | Existing Portal API authentication settings and `X-Tater-Token` |
+| Integration webhooks | Authentication declared and enforced by the enabled integration |
 | Ecowitt weather upload | Ecowitt integration's station PASSKEY, when set |
 | Music Core artwork | Administrator login or an authorized paired Little Spud Music credential |
 
@@ -40,6 +41,13 @@ access.
 Set the Ecowitt station’s Custom Server path to `/api/integrations/ecowitt/webhook`.
 Tater enables the integration on startup when it detects existing Ecowitt
 settings or readings and no integration preference has been saved.
+
+The generic upload route is `/api/integrations/{integration_id}/webhook`.
+Only enabled, installed modules with a literal `INTEGRATION["webhook"]`
+declaration of `{"auth": "integration", "methods": ["GET", "POST"]}` can
+receive those methods without a WebUI session. The module's
+`handle_integration_webhook` validates device credentials before saving data.
+The router checks the declaration before importing the module.
 
 Existing Siri and Xbox installations may have Portal API authentication off.
 To avoid breaking them, tokenless access is preserved for these routes only:

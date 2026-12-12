@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import ast
 import copy
 import hmac
 import json
 import logging
 from pathlib import Path
+import re
 import secrets
 from tempfile import TemporaryDirectory
 import time
@@ -23,6 +25,7 @@ import httpx
 from tater.web.external_access import require_portal_access, scope_shared_portal_chat
 from tater.extensions.environment import store_environment_snapshot
 from tater.identity.accounts import current_identity
+from tateros import integration_store
 from scripts.account_test_fixture import browser_auth_fixture
 
 
@@ -50,7 +53,7 @@ class ApiAccessTests(unittest.IsolatedAsyncioTestCase):
         self.session_valid = mock.Mock(side_effect=lambda token: token == "valid")
         self.reached = mock.Mock(return_value={"ok": True})
         self.runtime = SimpleNamespace(_import_module=mock.Mock(return_value=SimpleNamespace(app=object())))
-        self.scope = load({"_webui_auth_middleware", "_require_webui_session", "run_portal_api", "run_portal_webhook", "run_core_webhook", "run_ecowitt_webhook"}, {
+        self.scope = load({"_webui_auth_middleware", "_require_webui_session", "run_portal_api", "run_portal_webhook", "run_core_webhook", "run_integration_webhook"}, {
             **globals(), "redis_client": self.redis, "WEBUI_AUTH_COOKIE_NAME": COOKIE,
             "_webui_password_is_set": self.password_set, "_webui_session_is_valid": self.session_valid,
             "_is_spud_link_path": lambda path: path.startswith("/api/spudlink/"),
@@ -62,6 +65,7 @@ class ApiAccessTests(unittest.IsolatedAsyncioTestCase):
             "_surface_request_payload": mock.AsyncMock(return_value=({}, "")),
             "_call_surface_handler": mock.AsyncMock(side_effect=lambda *_args, **_kwargs: self.reached()),
             "_coerce_surface_result": lambda value: value,
+            "integration_store_module": SimpleNamespace(get_integration_webhook_methods=lambda _: ()),
             "_current_account": current_identity,
             "account_web": browser_auth_fixture(self.password_set, self.session_valid, COOKIE),
         })
@@ -73,7 +77,7 @@ class ApiAccessTests(unittest.IsolatedAsyncioTestCase):
             self.app.add_api_route(path, self.private, methods=["GET", "POST"], include_in_schema=False)
         self.app.add_api_route("/api/portals/{portal_key}/api/{api_path:path}", self.scope["run_portal_api"], methods=["GET", "POST", "DELETE"], include_in_schema=False)
         self.app.add_api_route("/api/portals/{portal_key}/webhook/{webhook_name}", self.scope["run_portal_webhook"], methods=["GET", "POST"], include_in_schema=False)
-        self.app.add_api_route("/api/integrations/ecowitt/webhook", self.scope["run_ecowitt_webhook"], methods=["GET", "POST"], include_in_schema=False)
+        self.app.add_api_route("/api/integrations/{integration_id}/webhook", self.scope["run_integration_webhook"], methods=["GET", "POST"], include_in_schema=False)
         self.app.add_api_route("/api/cores/{core_key}/webhook/{webhook_name}", self.scope["run_core_webhook"], methods=["GET", "POST"], include_in_schema=False)
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://tater.test")
         self.addAsyncCleanup(self.client.aclose)
@@ -181,37 +185,54 @@ class ApiAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post(path)).status_code, 503)
         self.runtime._import_module.assert_not_called()
 
-    async def test_ecowitt_path_delegates_to_the_enabled_integration(self):
+    async def test_webhook_delegates_only_declared_methods_to_the_enabled_integration(self):
         async def invoke(handler, **kwargs):
             return handler(**kwargs)
 
-        snapshot = {"provider": "ecowitt", "source_id": "ecowitt:station", "readings": [{"key": "tempf"}]}
-        receiver = mock.Mock(return_value=snapshot)
-        import_module = mock.Mock(return_value=SimpleNamespace(receive_upload=receiver))
-        store = mock.Mock()
+        definition = {"id": "station_receiver", "webhook": {"auth": "integration", "methods": ["POST"]}}
+        receiver = mock.Mock(return_value={"ok": True})
+        import_module = mock.Mock(return_value=SimpleNamespace(INTEGRATION=definition, handle_integration_webhook=receiver))
+        methods = mock.Mock(side_effect=lambda key: integration_store.integration_webhook_methods(key, definition))
         self.scope.update({
-            "integration_store_module": SimpleNamespace(integration_module=import_module),
+            "integration_store_module": SimpleNamespace(
+                integration_module=import_module,
+                get_integration_webhook_methods=methods,
+                integration_webhook_methods=integration_store.integration_webhook_methods,
+            ),
             "_call_surface_handler": invoke,
-            "store_environment_snapshot": store,
         })
-        path = "/api/integrations/ecowitt/webhook"
-        for method in ("GET", "POST"):
-            response = await self.client.request(method, path)
-            self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json()["source_id"], "ecowitt:station")
+        path = "/api/integrations/station_receiver/webhook"
+        self.assertEqual((await self.client.get(path)).status_code, 401)
         self.assertEqual((await self.client.put(path)).status_code, 401)
         self.assertEqual((await self.client.post("/api/cores/environment_core/webhook/ecowitt")).status_code, 401)
-        store.assert_has_calls([mock.call(client=self.redis, snapshot=snapshot)] * 2)
-        import_module.assert_has_calls([mock.call(integration_id="ecowitt", auto_restore=False)] * 2)
+        self.assertEqual((await self.client.post("/api/integrations/unknown/webhook")).status_code, 401)
+        import_module.assert_not_called()
+
+        response = await self.client.post(f"{path}?sample=123", headers={"x-station-token": "device-key"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"ok": True})
+        self.assertEqual(receiver.call_args.kwargs["query"], {"sample": "123"})
+        self.assertEqual(receiver.call_args.kwargs["headers"]["x-station-token"], "device-key")
+        self.assertIs(receiver.call_args.kwargs["client"], self.redis)
+        import_module.assert_called_once_with(integration_id="station_receiver", auto_restore=False)
         self.runtime._import_module.assert_not_called()
 
-        store.reset_mock()
         receiver.side_effect = PermissionError("Wrong PASSKEY")
-        self.assertEqual((await self.client.get(path)).status_code, 403)
-        store.assert_not_called()
-        import_module.return_value = None
-        self.assertEqual((await self.client.post(path)).status_code, 503)
-        self.assertEqual((await self.client.post("/api/integrations/unknown/webhook")).status_code, 401)
+        self.assertEqual((await self.client.post(path)).status_code, 403)
+        import_module.return_value = SimpleNamespace(INTEGRATION={"id": "station_receiver"}, handle_integration_webhook=receiver)
+        self.assertEqual((await self.client.post(path)).status_code, 404)
+        self.assertEqual(receiver.call_count, 2)
+
+    def test_device_webhook_opt_in_is_read_without_importing_the_module(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "station_receiver.py"
+            source.write_text('raise RuntimeError("Do not import during authorization")\n'
+                              'INTEGRATION = {"id": "station_receiver", "webhook": {"auth": "integration", "methods": ["POST"]}}\n')
+            with (mock.patch.object(integration_store, "INTEGRATION_DIR", directory),
+                  mock.patch.object(integration_store, "get_integration_enabled", return_value=True) as enabled):
+                self.assertEqual(integration_store.get_integration_webhook_methods("station_receiver"), ("POST",))
+                enabled.return_value = False
+                self.assertEqual(integration_store.get_integration_webhook_methods("station_receiver"), ())
 
     async def test_music_artwork_also_accepts_existing_authorized_little_spud_token(self):
         self.runtime._import_module.return_value = SimpleNamespace(handle_core_webhook=mock.Mock())

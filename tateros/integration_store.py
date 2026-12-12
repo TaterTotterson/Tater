@@ -920,6 +920,25 @@ def _load_installed_definition(integration_id: str) -> dict:
     return dict(definition) if isinstance(definition, dict) else {}
 
 
+def integration_webhook_methods(integration_id: str, definition: dict) -> tuple[str, ...]:
+    if not isinstance(definition, dict) or definition.get("id") != integration_id:
+        return ()
+    webhook = definition.get("webhook")
+    if not isinstance(webhook, dict) or webhook.get("auth") != "integration":
+        return ()
+    methods = webhook.get("methods")
+    if not isinstance(methods, (list, tuple)):
+        return ()
+    return tuple(method for method in ("GET", "POST") if method in methods)
+
+
+def get_integration_webhook_methods(integration_id: str) -> tuple[str, ...]:
+    """Check the installed declaration without importing or restoring an extension."""
+    if not get_integration_enabled(integration_id):
+        return ()
+    return integration_webhook_methods(integration_id, _load_installed_definition(integration_id))
+
+
 def uninstall_integration_file(integration_id: str) -> tuple[bool, str]:
     normalized_id = _normalize_integration_id(integration_id)
     if normalized_id in REQUIRED_INTEGRATION_IDS:

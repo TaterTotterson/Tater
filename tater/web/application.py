@@ -82,7 +82,6 @@ from pydantic import BaseModel, Field, field_validator
 from redis.exceptions import RedisError
 
 from tater.extensions import cores as core_registry_module
-from tater.extensions.environment import store_environment_snapshot
 from tater.identity import faces as face_identity
 from tater.identity import runtime as face_id_runtime
 from tater.extensions import integration_runtime as integration_runtime_module
@@ -10618,9 +10617,14 @@ async def _webui_auth_middleware(request: Request, call_next):
         return JSONResponse(status_code=404, content={"detail": "Not found"})
     if path == "/api/native/mascot/status":
         return await call_next(request)
-    if request.method.upper() in {"GET", "POST"} and path.rstrip("/") == "/api/integrations/ecowitt/webhook":
-        # The station cannot attach a WebUI cookie. The integration verifies its configured PASSKEY.
-        return await call_next(request)
+    if request.method in {"GET", "POST"}:
+        webhook_path = re.fullmatch(r"/api/integrations/([a-z0-9_]+)/webhook/?", path)
+        if webhook_path is not None:
+            methods = await asyncio.to_thread(
+                integration_store_module.get_integration_webhook_methods, webhook_path[1],
+            )
+            if request.method in methods:
+                return await call_next(request)
     path_parts = [part for part in path.strip("/").split("/") if part]
     if len(path_parts) == 5 and path_parts[0] == "api" and path_parts[1] == "cores" and path_parts[3] == "webhook":
         # Little Spud artwork can use its existing paired Music credential.
@@ -19038,33 +19042,33 @@ async def _call_portal_asgi_app(module: Any, request: Request, api_path: str) ->
     return Response(content=b"".join(chunks), status_code=status_code, headers=headers, media_type=media_type)
 
 
-@app.api_route("/api/integrations/ecowitt/webhook", methods=["GET", "POST"])
-async def run_ecowitt_webhook(request: Request) -> Dict[str, Any]:
+@app.api_route("/api/integrations/{integration_id}/webhook", methods=["GET", "POST"])
+async def run_integration_webhook(integration_id: str, request: Request) -> Any:
+    if not re.fullmatch(r"[a-z0-9_]+", integration_id):
+        raise HTTPException(status_code=404, detail="Integration webhook not found.")
+    methods = await asyncio.to_thread(integration_store_module.get_integration_webhook_methods, integration_id)
+    if request.method not in methods:
+        raise HTTPException(status_code=404, detail="Integration webhook not found.")
     module = await _call_surface_handler(
-        integration_store_module.integration_module, integration_id="ecowitt", auto_restore=False,
+        integration_store_module.integration_module, integration_id=integration_id, auto_restore=False,
     )
-    receiver = getattr(module, "receive_upload", None)
-    if not callable(receiver):
-        raise HTTPException(status_code=503, detail="Enable and install Ecowitt in Tater Integrations.")
+    handler = getattr(module, "handle_integration_webhook", None)
+    methods = integration_store_module.integration_webhook_methods(integration_id, getattr(module, "INTEGRATION", None))
+    if request.method not in methods or not callable(handler):
+        raise HTTPException(status_code=404, detail="Integration webhook not found.")
 
     payload, body = await _surface_request_payload(request)
     try:
-        snapshot = await _call_surface_handler(
-            receiver, payload=payload, body=body, query=dict(request.query_params), client=redis_client,
+        result = await _call_surface_handler(
+            handler, payload=payload, body=body, query=dict(request.query_params),
+            method=request.method, headers=dict(request.headers), client=redis_client,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    await _call_surface_handler(store_environment_snapshot, client=redis_client, snapshot=snapshot)
-    return {
-        "ok": True,
-        "message": "OK",
-        "provider": snapshot["provider"],
-        "reading_count": len(snapshot["readings"]),
-        "source_id": snapshot["source_id"],
-    }
+    return _coerce_surface_result(result)
 
 
 @app.api_route("/api/cores/{core_key}/webhook/{webhook_name}", methods=["GET", "POST"])
