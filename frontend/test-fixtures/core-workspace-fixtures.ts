@@ -9,6 +9,23 @@ const tab=(key:string,label:string,extra:JsonRow={})=>({key,label,source:'items'
 const editFields=[field('name','Name','Sample item'),field('enabled','Enabled',true,'checkbox'),field('future_option','Future option','Preserved')];
 const actionItem=(id:string,group:string,title:string,extra:JsonRow={})=>item(id,group,title,editFields,{subtitle:'A saved item from the test fixture',save_action:'save_item',run_action:'run_item',remove_action:'remove_item',...extra});
 const payload=(key:string,tabs:JsonRow[],items:JsonRow[],extra:JsonRow={})=>({summary:'Workspace test data',stats:[{label:'Items',value:items.length}],ui:{kind:'settings_manager',workspace:(defaults as JsonRow)[key],manager_tabs:tabs,item_forms:items,...extra}});
+const memoryRecord = {
+  id: "morgan", title: "Morgan Lee", icon: "user",
+  subtitle: "Person · 1 fact · Web chat", detail: "Last updated Dec 12", preview_layout: "memory_record",
+  settings_label: "Edit & forget", save_action: "memory_manage_scope", save_label: "Apply changes",
+  show_save_button: false, remove_action: "memory_remove_doc",
+  popup_fields: [field("edit_value", "Corrected value", "Jasmine tea", "textarea")],
+  sections: [
+    {label: "Facts & preferences", fields: [field("known_memories", "Facts & preferences", "", "table", {
+      presentation: "definition_list", hide_label: true, columns: ["Memory", "Value", "Learned"],
+      rows: [["Preferred tea", "Jasmine tea", "Web chat · Dec 12"]], read_only: true,
+    })]},
+    {label: "Recent chapters", collapsible: true, fields: [field("recent_chapters", "Recent chapters", "", "table", {
+      presentation: "definition_list", hide_label: true, columns: ["Chapter", "When"],
+      rows: [["Picked a reading lamp", "Dec 11"]], read_only: true,
+    })]},
+  ],
+};
 export const fixtures:Record<string,JsonRow>={
   ai_task_core:payload('ai_task_core',[tab('items','Tasks'),tab('create','Create task',{source:'add_form'})],[
     actionItem('morning','items','Morning briefing',{fields:[field('title','Task title','Morning briefing'),field('task_prompt','What should Tater do?','Weather, the day ahead, and a positive message.','textarea'),field('schedule_text','Schedule','Every day at 7:00 AM'),field('destination','Destination','Kitchen'),...editFields]}),
@@ -33,11 +50,19 @@ export const fixtures:Record<string,JsonRow>={
     item('brief','ai_overview','Network briefing',[field('guardian_ai_overview_text','What needs your attention','One new device needs a friendly label.','textarea',{read_only:true}),table('guardian_ai_overview_signals','Signals',['Device','State'],[{Device:'Home router',State:'Reachable'}])]),
     actionItem('device-1','confirm','Unlabeled device'),actionItem('device-2','devices','Living room speaker'),item('change-1','events','Speaker returned online',[],{subtitle:'Today · 9:08 AM'}),
   ]),
-  memory_core:payload('memory_core',[tab('knows','Knows'),tab('overview','Overview & insights'),tab('people','People'),tab('tools','Tools')],[
-    actionItem('memory-1','knows','A remembered preference',{fields:[field('preview_text','Memory','Prefers short, practical answers.','textarea',{read_only:true}),...editFields]}),
+  memory_core:payload('memory_core',[tab('knows','Saved memories',{source:'grouped_items',group_navigation:'list',groups:[
+    {key:'all',label:'All',item_group:'all_memories'}, {key:'person',label:'People',item_group:'person_memories'},
+    {key:'room',label:'Rooms',item_group:'room_memories',empty_message:'No room memories yet.'},
+  ]}),tab('overview','Overview'),tab('people','People links'),tab('tools','Tools & privacy')],[
+    {...memoryRecord,group:'all_memories'}, {...memoryRecord,group:'person_memories'},
     item('insight','overview','Useful context',[field('overview_text','Memory insights','Preferences help Tater respond naturally.','textarea',{read_only:true})]),
     actionItem('person-1','people','Casey'),actionItem('tool','tools','Memory tools'),
-  ]),
+  ], {workspace: {...defaults.memory_core, primary_tab: "", screens: {
+    ...defaults.memory_core.screens,
+    all: {layout: "memories", compact_list: true, search_placeholder: "Find a person or room…"},
+    person: {layout: "memories", compact_list: true},
+    room: {layout: "memories", compact_list: true},
+  }}}),
   meshtastic_core:{summary:'Your connected mesh radio',stats:[],ui:{kind:'channel_chat',workspace:defaults.meshtastic_core,status:{connected:true,label:'Connected',radio_name:'Home radio',transport:'Echo satellite Bluetooth'},channels:[{id:'0',label:'LongFast',subtitle:'Broadcast channel'},{id:'1',label:'Local'}],default_channel:'0',messages:[{id:'message-1',channel:'0',direction:'inbound',sender_name:'Trail relay',text:'Signal is good from this end.',timestamp:'2026-11-15T10:12:00Z'}],composer:{action:'send_message',max_length:200},manager_tabs:[tab('nodes','Nodes'),tab('bluetooth','Bluetooth pairing')],item_forms:[actionItem('node-1','nodes','Home radio'),actionItem('radio-1','bluetooth','Nearby radio')]}},
   personal_core:payload('personal_core',[tab('calendar','Agenda'),tab('overview','Overview'),tab('accounts','Accounts')],[
     item('today','calendar','Today',[table('calendar_today_table','Today',['when','title','account'],[{when:'9:30 AM',title:'Team check-in',account:'Work calendar'},{when:'4:00 PM',title:'Take a walk',account:'Personal calendar'}])]),

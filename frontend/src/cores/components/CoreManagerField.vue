@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import CoreAgenda from './CoreAgenda.vue';
+import CoreWeatherForecast from "./CoreWeatherForecast.vue";
 import {workspaceKey} from '../drafts';
 import { computed, inject, onBeforeUnmount, onDeactivated, ref, watch } from "vue";
 import type { JsonRow } from "../types";
@@ -262,9 +263,23 @@ onBeforeUnmount(stopCamera);
 
     <input v-else-if="type === 'hidden'" type="hidden" :value="stringValue" />
 
-    <CoreAgenda v-else-if="type==='table'&&metadata.agenda_fields?.includes(field.key)" :field="field" />
+    <CoreAgenda v-else-if="type==='table'&&presentation!=='table'&&metadata.agenda_fields?.includes(field.key)" :field="field" />
+    <CoreWeatherForecast v-else-if="type === 'table' && presentation === 'weather_days'" :field="field" :title="field.hide_label ? undefined : label" show-details />
+    <template v-else-if="type === 'table' && presentation === 'definition_list'">
+      <h4 v-if="!field.hide_label">{{ label }}</h4>
+      <dl v-if="field.rows?.length" class="cw-definition-list">
+        <div v-for="(row, index) in field.rows" :key="index">
+          <dt>{{ tableCell(row, tableColumns[0]?.key, 0) }}</dt>
+          <dd>
+            {{ tableCell(row, tableColumns[1]?.key, 1) }}
+            <small v-for="(column, offset) in tableColumns.slice(2)" :key="column.key">{{ tableCell(row, column.key, offset + 2) }}</small>
+          </dd>
+        </div>
+      </dl>
+      <p v-else class="cw-muted">{{ field.empty_message || "No entries yet." }}</p>
+    </template>
     <label v-else-if="type === 'table'">
-      <span>{{ label }}</span><div class="core-data-table-wrap"><table class="core-data-table"><thead><tr><th v-for="column in tableColumns" :key="column.key">{{ column.label }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in field.rows || []" :key="rowIndex"><td v-for="(column, columnIndex) in tableColumns" :key="column.key">{{ tableCell(row, column.key, columnIndex) }}</td></tr><tr v-if="!(field.rows || []).length"><td :colspan="Math.max(1, tableColumns.length)" class="small">No rows.</td></tr></tbody></table></div><small v-if="field.description">{{ field.description }}</small>
+      <span v-if="!field.hide_label">{{ label }}</span><div class="core-data-table-wrap"><table class="core-data-table"><thead><tr><th v-for="column in tableColumns" :key="column.key">{{ column.label }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in field.rows || []" :key="rowIndex"><td v-for="(column, columnIndex) in tableColumns" :key="column.key">{{ tableCell(row, column.key, columnIndex) }}</td></tr><tr v-if="!(field.rows || []).length"><td :colspan="Math.max(1, tableColumns.length)" class="small">No rows.</td></tr></tbody></table></div><small v-if="field.description">{{ field.description }}</small>
     </label>
 
     <label v-else-if="type === 'bar_chart' || type === 'bars'">

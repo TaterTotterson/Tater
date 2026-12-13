@@ -1,0 +1,232 @@
+.cw-personal-workspace {
+  container-type: inline-size;
+}
+
+.cw-personal-agenda,
+.cw-field-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(170px, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.cw-personal-card,
+.cw-personal-workspace .cw-has-list > :is(.cw-item-list, .cw-item-inspector) {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+
+.cw-personal-card h3,
+.cw-personal-card h4 {
+  margin: 0;
+}
+
+.cw-personal-card-heading,
+.cw-personal-agenda-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cw-personal-card-heading h3 {
+  font-size: 19px;
+}
+
+.cw-personal-agenda-controls {
+  margin: 10px 0 6px;
+}
+
+.cw-personal-agenda-controls .cw-list-filters {
+  margin: 0;
+}
+
+.cw-personal-agenda-day h4,
+.cw-personal-card small,
+.cw-personal-event time {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cw-personal-agenda-day h4 {
+  padding: 10px 0 4px;
+}
+
+.cw-personal-event summary {
+  display: grid;
+  grid-template-columns: 63px 28px minmax(0, 1fr) 14px;
+  gap: 9px;
+  align-items: start;
+  padding: 8px 0;
+  min-height: 46px;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+  list-style: none;
+}
+
+.cw-personal-event summary::-webkit-details-marker {
+  display: none;
+}
+
+.cw-personal-event summary > svg,
+.cw-personal-event time {
+  margin-top: 4px;
+}
+
+.cw-personal-event[open] summary > svg {
+  transform: rotate(90deg);
+}
+
+.cw-personal-event small,
+.cw-personal-followups small {
+  display: block;
+}
+
+.cw-personal-event .cw-preview-facts {
+  margin: 0 0 10px;
+  padding-inline-start: 109px;
+}
+
+.cw-personal-inbox {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.cw-personal-followups {
+  background: color-mix(in srgb, var(--accent-soft) 12%, var(--panel));
+}
+
+.cw-personal-followups button {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  color: var(--text);
+  background: none;
+  text-align: start;
+}
+
+.cw-personal-followups button:first-of-type {
+  margin-top: 6px;
+}
+
+.cw-personal-followups button:hover strong {
+  text-decoration: underline;
+}
+
+.cw-personal-scan {
+  display: grid;
+  gap: 5px;
+  justify-items: start;
+}
+
+.cw-personal-scan .tv-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cw-field-panel,
+.cw-preview-sections > * {
+  min-width: 0;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.cw-field-columns .cw-field-panel {
+  grid-column: 2;
+}
+
+.cw-field-columns .cw-field-panel:first-child {
+  grid-column: 1;
+  grid-row: 1 / span 3;
+}
+
+.cw-field-columns .cw-field-panel > .form-grid > .type-multiselect {
+  grid-column: 1 / -1;
+}
+
+.cw-field-columns .core-choice-card-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+  gap: 5px;
+}
+
+.cw-field-columns .core-choice-card-grid .core-choice-card {
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+}
+
+.cw-field-columns .core-choice-card-grid .core-choice-card[aria-pressed="true"] {
+  color: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent-soft) 28%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 12%, var(--panel));
+  box-shadow: none;
+}
+
+.cw-field-columns .cw-field-panel:first-child,
+.cw-field-columns .cw-field-panel:nth-child(2) {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel);
+}
+
+.cw-field-columns .type-textarea {
+  grid-column: 1 / -1;
+}
+
+.cw-field-panel > summary,
+.cw-preview-sections > details > summary {
+  margin-bottom: 8px;
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.cw-preview-sections > * > * + * {
+  margin-top: 8px;
+}
+
+.cw-personal-workspace .cw-preview-facts {
+  gap: 6px 14px;
+}
+
+.cw-personal-workspace .cw-item-inspector .cw-preview-facts > div {
+  grid-template-columns: minmax(85px, .7fr) minmax(0, 1fr);
+}
+
+@container (max-width: 625px) {
+  .cw-personal-agenda,
+  .cw-field-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cw-field-columns .cw-field-panel,
+  .cw-field-columns .cw-field-panel:first-child {
+    grid-column: auto;
+    grid-row: auto;
+  }
+}
+
+@container (max-width: 390px) {
+  .cw-personal-event summary {
+    grid-template-columns: 52px 24px minmax(0, 1fr) 12px;
+    gap: 6px;
+  }
+
+  .cw-personal-event .cw-preview-facts {
+    padding-inline-start: 88px;
+  }
+}

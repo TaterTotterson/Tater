@@ -5,15 +5,28 @@ import {previewFacts,readoutFields,fieldVisible} from '../presentation';
 import type {JsonRow} from '../types';
 const props=defineProps<{item:JsonRow;metadata:JsonRow;values:JsonRow;deferVisuals?:boolean;deferFields?:string[]}>();
 const facts=computed(()=>previewFacts(props.item,props.metadata,props.values));
-const readouts=computed(()=>readoutFields(props.item).filter(field=>fieldVisible(field,props.values)));
+const splitSections = computed(() => props.item.preview_layout === "sections");
+const readouts=computed(()=>readoutFields(splitSections.value ? { fields: props.item.fields } : props.item).filter(field=>fieldVisible(field,props.values)));
 const textFields=computed(()=>readouts.value.filter(field=>!['image','video','table','bars','bar_chart'].includes(String(field.type))));
 const mediaFields=computed(()=>readouts.value.filter(field=>['image','video'].includes(String(field.type))));
 const dataFields=computed(()=>readouts.value.filter(field=>['table','bars','bar_chart'].includes(String(field.type))));
 const featuredTables=computed(()=>dataFields.value.filter(field=>props.deferFields?.includes(field.key)&&field.rows?.length));
 const primaryData=computed(()=>dataFields.value.filter(field=>!featuredTables.value.includes(field)));
+const detailSections = computed(() => (props.item.sections || []).map((section: JsonRow) => ({
+  ...section,
+  fields: readoutFields(section).filter(field => fieldVisible(field, props.values)),
+})).filter((section: JsonRow) => section.fields.length));
 </script>
 <template>
-  <div class="cw-item-preview">
+  <div v-if="item.preview_layout === 'memory_record'" class="cw-memory-record">
+    <component v-for="(section, index) in detailSections" :key="index" :is="section.collapsible ? 'details' : 'section'">
+      <component :is="section.collapsible ? 'summary' : 'h4'">
+        {{ section.label }}<small v-if="section.collapsible">{{ section.fields[0].rows?.length ?? 0 }}</small>
+      </component>
+      <CoreManagerField v-for="field in section.fields" :key="field.key" :field="field" :model-value="values[field.key]" :all-values="values" />
+    </component>
+  </div>
+  <div v-else class="cw-item-preview">
     <img v-if="item.hero_image_src" class="cw-preview-image" :src="item.hero_image_src" :alt="item.hero_image_alt||item.title" />
     <div v-if="item.hero_badges?.length" class="cw-preview-badges"><span v-for="badge in item.hero_badges" :key="badge.label" :class="`tone-${badge.tone||'muted'}`">{{ badge.label }}</span></div>
     <p v-if="item.subtitle" class="cw-preview-subtitle">{{ item.subtitle }}</p>
@@ -25,5 +38,11 @@ const primaryData=computed(()=>dataFields.value.filter(field=>!featuredTables.va
     <div v-else-if="mediaFields.length" class="cw-preview-media"><CoreManagerField v-for="field in mediaFields" :key="field.key" :field="field" :model-value="values[field.key]" :all-values="values" /></div>
     <div v-if="primaryData.length" class="cw-preview-data"><CoreManagerField v-for="field in primaryData" :key="field.key" :field="field" :model-value="values[field.key]" :all-values="values" /></div>
     <details v-if="featuredTables.length" class="cw-source-visuals"><summary>Source tables</summary><div class="cw-preview-data"><CoreManagerField v-for="field in featuredTables" :key="field.key" :field="field" :model-value="values[field.key]" :all-values="values" /></div></details>
+    <div v-if="splitSections" class="cw-preview-sections">
+      <component v-for="section in detailSections" :key="section.label" :is="section.collapsible ? 'details' : 'section'">
+        <component :is="section.collapsible ? 'summary' : 'h4'">{{ section.label }}</component>
+        <CoreManagerField v-for="field in section.fields" :key="field.key" :field="field" :model-value="values[field.key]" :all-values="values" />
+      </component>
+    </div>
   </div>
 </template>

@@ -31,6 +31,32 @@ try{
  assert.ok((await page.locator('.cw-purpose-context').innerText()).includes('Weather provider + local sensors'));
  console.log('PASS overview statistics remain visible without item cards');
 
+ await page.setViewportSize({width:1024,height:900});
+ await open('environment_core');
+ const hero=await page.locator('.cw-weather-hero').boundingBox();
+ const sourcePanel=await page.locator('.cw-weather-lead aside').boundingBox();
+ assert.ok(hero && sourcePanel && Math.abs(hero.y-sourcePanel.y)<=1 && sourcePanel.x>hero.x);
+ await page.getByRole('heading',{name:'Room readings',exact:true}).waitFor();
+ await page.getByRole('heading',{name:'Next few days',exact:true}).waitFor();
+
+ await open('memory_core');
+ await page.locator('.cw-item-list').getByRole('button',{name:'Rooms',exact:true}).click();
+ await page.getByText('No room memories yet.',{exact:true}).waitFor();
+ await page.locator('.cw-item-list').getByRole('button',{name:'People',exact:true}).click();
+ const record=page.locator('.cw-memory-record');
+ await record.locator('dd').filter({hasText:/^Jasmine tea/}).waitFor();
+ const chapter=record.locator('dt').filter({hasText:'Picked a reading lamp'});
+ assert.ok(await chapter.isHidden());
+ await record.locator('summary').click();
+ await chapter.waitFor();
+ await page.getByRole('button',{name:'Edit & forget',exact:true}).click();
+ await page.getByLabel('Corrected value',{exact:true}).fill('Chamomile tea');
+ await page.getByRole('button',{name:'Apply changes',exact:true}).click();
+ assert.ok(await page.evaluate(()=>window.workspaceRequests.some(request=>
+  request.action==='memory_manage_scope'&&request.payload.values.edit_value==='Chamomile tea')));
+ console.log('PASS weather card and source panel share a desktop row and saved memory keeps filters, history and correction');
+ await page.setViewportSize({width:1440,height:1000});
+
  for(const core of ['environment_core','awareness_core','music_core']){
   await open(core);
   await page.evaluate(()=>document.documentElement.dataset.theme='tater');

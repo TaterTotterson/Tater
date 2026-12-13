@@ -2,7 +2,7 @@
 import SettingsIcon from "../settings/components/SettingsIcon.vue";
 
 defineProps<{ name: string }>();
-const workspaceIcons = new Set(["dashboard", "chat", "verbas", "portals", "cores", "terminal", "plus", "arrow-up", "close", "file", "refresh", "sparkles", "activity", "download", "sun", "eye", "calendar", "coffee", "chart", "folder", "git", "circle", "external", "workflow", "weather", "radio", "music", "rss", "film", "robot", "sliders"]);
+const workspaceIcons = new Set(["dashboard", "chat", "verbas", "portals", "cores", "terminal", "plus", "arrow-up", "close", "file", "refresh", "sparkles", "activity", "download", "sun", "eye", "calendar", "coffee", "chart", "folder", "git", "circle", "external", "workflow", "weather", "radio", "music", "rss", "film", "robot", "sliders", "home", "user", "pencil", "mail", "package"]);
 </script>
 
 <template>
@@ -38,6 +38,11 @@ const workspaceIcons = new Set(["dashboard", "chat", "verbas", "portals", "cores
     <template v-else-if="name==='robot'"><rect x="4" y="7" width="16" height="14" rx="3"/><path d="M12 3v4M2 11v6m20-6v6M8 16h8"/><circle cx="8" cy="12" r=".8"/><circle cx="16" cy="12" r=".8"/></template>
     <path v-else-if="name==='sliders'" d="M3 6h6m5 0h7M3 12h12m4 0h2M3 18h3m5 0h10M9 3v6m6 0v6M6 15v6"/>
     <path v-else-if="name === 'chart'" d="M3 3v18h18M8 16v-4m5 4V8m5 8V5" />
+    <path v-else-if="name === 'home'" d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm6 11v-7h6v7" />
+    <template v-else-if="name === 'user'"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></template>
+    <path v-else-if="name === 'pencil'" d="m15 5 4 4M4 20l4.5-1 12-12-4-4-12 12L4 20Z" />
+    <template v-else-if="name === 'mail'"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></template>
+    <path v-else-if="name === 'package'" d="m12 2 9 5v10l-9 5-9-5V7l9-5Zm-9 5 9 5 9-5m-9 5v10M7.5 4.5l9 5" />
   </svg>
   <SettingsIcon v-else :name="name" />
 </template>
