@@ -4,14 +4,18 @@
 
 Tater can now create songs, images, and short videos locally. A new decision model helps everyday requests take fewer steps, and the Dashboard gives you more control over what appears in your Home Brief.
 
-## Tater Dual v1 and Hydra
+## Introducing Tater Dual v1
 
-- **Quicker decisions for everyday requests.** Tater Dual uses two small local models to decide when Tater can reply directly or use a single tool. Uncertain requests and multi-step tasks still go through Hydra’s full planner.
-- **Better follow-ups.** After asking Tater to turn the office lights green, you can say “Turn them blue.” Tater can carry the target forward within the same conversation without repeating the previous action.
-- **More reliable action reports.** Hydra checks each step against the results of the current request. This helps prevent Tater from reporting success when a tool didn’t run or only part of a request succeeded.
-- **Simpler setup.** Tater downloads and verifies [Tater Dual v1](https://huggingface.co/TaterTotterson/Tater-Dual-v1) automatically. The download is about 108 MB. It works on CPU-only computers and can use a supported GPU. Tater manages the model, so there’s no separate decision model to find in the library.
+**Tater Dual v1** is our own lightweight decision model. It runs locally alongside your chat model and helps Tater decide whether to answer directly, use one tool, or have Hydra plan a more complex task.
 
-**Tater Dual is enabled by default and currently supports English.** To use full planning for every request, turn it off under **Models & intelligence → Chat models & routing → Decision Router**. Full planning also remains available while Tater Dual downloads or is unavailable.
+- **Faster everyday requests.** The name “Dual” comes from two small models working together. When both agree, Tater can skip full planning for conversations and single-tool requests.
+- **Full planning when needed.** Hydra automatically uses its full planner for complex or uncertain requests, and while Tater Dual is downloading or unavailable.
+- **Better follow-ups.** Say “Turn the office lights green,” then “Turn them blue.” Tater can remember which lights you mean within the same conversation.
+- **More reliable action reports.** Hydra checks the results of each step so Tater can tell you what worked and what didn’t.
+- **Automatic setup.** On first startup, Tater downloads [Tater Dual v1 from Hugging Face](https://huggingface.co/TaterTotterson/Tater-Dual-v1) (about 108 MB) and verifies the files. It works on CPU-only computers and supported GPUs.
+- **Simpler settings.** Tater manages the model for you. We’ve removed separate decision model downloads from the Model Library.
+
+**Tater Dual is on by default and currently supports English.** If you usually speak another language, turn off **Use Tater Dual** under **Models & intelligence → Chat models & routing → Decision Router**. Hydra will use full planning for every request.
 
 ## Create music, images, and video
 
