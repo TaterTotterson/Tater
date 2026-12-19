@@ -180,12 +180,6 @@ class VoiceSessionRuntime:
     audio_buffer: bytearray = field(default_factory=bytearray)
     secondary_audio_buffer: bytearray = field(default_factory=bytearray)
     eou_engine: Any = None
-    speaker_focus: Any = None
-    speaker_focus_reason: str = ""
-    speaker_focus_ended: bool = False
-    speaker_focus_stt_bytes: int = 0
-    speaker_focus_unclear: bool = False
-    speaker_focus_audio: bytes = b""
     spud_link_stt_stream: Any = None
     spud_link_endpointing_requested: bool = False
     spud_link_endpointing_active: bool = False

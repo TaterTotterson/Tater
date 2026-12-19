@@ -23,6 +23,7 @@ from tater_voice.voice_pipeline import backends  # noqa: E402
 class _FakeRealtimeSocket:
     def __init__(self) -> None:
         self.sent: list[dict] = []
+        self.audio_sent = asyncio.Event()
         self.commit_sent = asyncio.Event()
         self.recv_count = 0
 
@@ -35,6 +36,8 @@ class _FakeRealtimeSocket:
     async def send(self, payload: str) -> None:
         event = json.loads(payload)
         self.sent.append(event)
+        if event.get("type") == "input_audio_buffer.append":
+            self.audio_sent.set()
         if event.get("type") == "input_audio_buffer.commit":
             self.commit_sent.set()
 
@@ -49,14 +52,15 @@ class _FakeRealtimeSocket:
             )
         if self.recv_count == 2:
             return json.dumps({"type": "session.updated"})
-        await self.commit_sent.wait()
         if self.recv_count == 3:
+            await self.audio_sent.wait()
             return json.dumps(
                 {
                     "type": "conversation.item.input_audio_transcription.delta",
                     "delta": "Turn on ",
                 }
             )
+        await self.commit_sent.wait()
         if self.recv_count == 4:
             return json.dumps(
                 {
@@ -213,11 +217,11 @@ class VoxtralRealtimeStreamingTests(unittest.IsolatedAsyncioTestCase):
         await backends._close_realtime_wake_verifier_backend("voxtral_realtime_llama_cpp")
         backends._REALTIME_WAKE_VERIFIER_CLIENTS.pop("voxtral_realtime_llama_cpp", None)
 
-    async def test_stream_sends_pcm_and_returns_final_transcript(self) -> None:
+    async def test_stream_displays_partial_before_commit_and_returns_final_transcript(self) -> None:
         socket = _FakeRealtimeSocket()
         queue: asyncio.Queue = asyncio.Queue()
         queue.put_nowait(b"\x00\x00" * 320)
-        queue.put_nowait(None)
+        display: asyncio.Queue = asyncio.Queue()
         session = backends.VoiceSessionRuntime(
             selector="native:test",
             session_id="turn-1",
@@ -226,6 +230,7 @@ class VoxtralRealtimeStreamingTests(unittest.IsolatedAsyncioTestCase):
             audio_format={"rate": 16000, "width": 2, "channels": 1},
             started_ts=0.0,
             startup_gate_until_ts=0.0,
+            conversation_display_callback=display.put_nowait,
         )
         with backends._VOXTRAL_REALTIME_LLAMA_CPP_PROCESS_LOCK:
             backends._VOXTRAL_REALTIME_LLAMA_CPP_STATE["api_key"] = "secret"
@@ -238,12 +243,21 @@ class VoxtralRealtimeStreamingTests(unittest.IsolatedAsyncioTestCase):
             ),
             mock.patch.object(backends, "websocket_connect", side_effect=lambda *_a, **_k: socket),
         ):
-            transcript = await backends._voxtral_realtime_transcribe_queue(
+            stream = asyncio.create_task(backends._voxtral_realtime_transcribe_queue(
                 queue=queue,
                 audio_format={"rate": 16000, "width": 2, "channels": 1},
                 language="en",
                 session_ref=session,
-            )
+            ))
+            try:
+                partial = await asyncio.wait_for(display.get(), timeout=2)
+                self.assertFalse(socket.commit_sent.is_set())
+                self.assertEqual(partial["phase"], "listening")
+                self.assertEqual(partial["user_text"], "Turn on")
+                self.assertFalse(partial["user_final"])
+            finally:
+                queue.put_nowait(None)
+                transcript = await asyncio.wait_for(stream, timeout=2)
 
         self.assertEqual(transcript, "Turn on the kitchen lights.")
         self.assertEqual(session.partial_transcript, "Turn on the kitchen lights")

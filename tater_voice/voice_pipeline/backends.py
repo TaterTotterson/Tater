@@ -2435,7 +2435,7 @@ async def _native_wyoming_stream_stt_task(
                 transcript = await asyncio.wait_for(result_future, timeout=timeout)
                 if transcript:
                     return
-                if isinstance(session_ref, VoiceSessionRuntime) and not session_ref.speaker_focus_stt_bytes:
+                if isinstance(session_ref, VoiceSessionRuntime):
                     fallback = vp._text(session_ref.partial_transcript)
                     if fallback:
                         session_ref.stt_transcript = fallback
@@ -2695,12 +2695,6 @@ async def _native_transcribe_session_audio_once(session: VoiceSessionRuntime) ->
             backend, _fallback_note = vp._resolve_stt_backend_selected(vp._selected_stt_backend())
             session.stt_backend_effective = backend
     if backend in {"wyoming", "voxtral_realtime_llama_cpp", "lfm3_audio_llama_cpp"}:
-        focus = session.speaker_focus
-        if session.stt_task is None and focus is not None and focus.extract:
-            # This turn had no reliable focus match, so its mixed audio wasn't streamed.
-            audio = vp._stt_audio_bytes_for_transcription(session)
-            session.stt_transcript = await vp._transcribe_captured_pcm(session, audio) if audio else ""
-            return session.stt_transcript
         if backend == "voxtral_realtime_llama_cpp":
             stream_label = "voxtral_realtime"
         elif backend == "lfm3_audio_llama_cpp":
@@ -2955,8 +2949,7 @@ async def _native_local_partial_stt_task(
                 backend = vp._normalize_stt_backend(vp._text(session.stt_backend_effective) or vp._text(session.stt_backend))
                 if backend in {"wyoming", "voxtral_realtime_llama_cpp", "lfm3_audio_llama_cpp"}:
                     return
-                focus = session.speaker_focus
-                audio_bytes = focus.live_audio(0) if focus is not None and focus.extract else bytes(session.audio_buffer)
+                audio_bytes = bytes(session.audio_buffer)
                 audio_format = dict(session.audio_format or {})
                 language = session.language
                 speech_s = float(session.speech_duration_s or 0.0)

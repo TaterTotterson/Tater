@@ -6014,8 +6014,6 @@ def _native_discard_wake_preroll(
     session.last_audio_ts = float(now_ts)
     session.wake_preroll_chunks += 1
     session.wake_preroll_bytes += len(audio_bytes or b"")
-    if session.speaker_focus is not None:
-        session.speaker_focus.add_wake_audio(audio_bytes)
 
 
 def _native_begin_command_audio(session: VoiceSessionRuntime, now_ts: float) -> None:
@@ -6062,8 +6060,6 @@ async def _native_mark_wake_preroll_complete(selector: str) -> bool:
         session.wake_preroll_boundary_received = True
         session.vad_startup_ignore_until_ts = 0.0
         _native_begin_command_audio(session, _now())
-        if session.speaker_focus is not None:
-            session.speaker_focus.finish_wake_audio()
         excluded_chunks = int(session.wake_preroll_chunks or 0)
         excluded_bytes = int(session.wake_preroll_bytes or 0)
         session_id = _text(session.session_id)
@@ -6156,123 +6152,6 @@ def _enqueue_stt_stream_item(
         return False
 
 
-def _feed_speaker_focus_stt(session: VoiceSessionRuntime) -> None:
-    focus = session.speaker_focus
-    if not focus.confirmed or session.stt_stream_unhealthy or session.stt_stream_stop_requested:
-        return
-    _start_voice_stt_stream(session)
-    if session.stt_queue is None:
-        return
-    audio = focus.live_audio(session.speaker_focus_stt_bytes)
-    if audio and _enqueue_stt_stream_item(session, audio, reason="speaker_focus_stt_queue_full"):
-        session.speaker_focus_stt_bytes += len(audio)
-
-
-async def _transcribe_captured_pcm(session: VoiceSessionRuntime, audio: bytes) -> str:
-    backend = _normalize_stt_backend(session.stt_backend_effective or session.stt_backend)
-    if backend == "wyoming" and not spud_link_should_use_hub("stt", redis_conn=redis_client):
-        return await _native_wyoming_transcribe_audio_bytes(audio, session.audio_format, session.language)
-    return await _native_transcribe_local_audio_bytes(
-        backend=backend,
-        audio_bytes=audio,
-        audio_format=session.audio_format,
-        language=session.language,
-        selector=session.selector,
-        session_id=session.session_id,
-        partial=False,
-    )
-
-
-async def _finish_speaker_focus_stt(session: VoiceSessionRuntime, audio: bytes) -> str:
-    task = session.stt_task
-    sent = session.speaker_focus_stt_bytes
-    if task is not None and sent and sent <= len(audio) and not session.stt_stream_unhealthy:
-        tail = audio[sent:]
-        # The queue holds isolated PCM only, including the first frames buffered before confirmation.
-        if (not tail or _enqueue_stt_stream_item(session, tail)) and _enqueue_stt_stream_item(session, None):
-            try:
-                await asyncio.wait_for(task, timeout=15.0)
-            except TimeoutError:
-                _mark_stt_stream_unhealthy(session, "speaker_focus_stt_result_timeout")
-            else:
-                if not session.stt_stream_unhealthy and _transcript_is_actionable(session.stt_transcript):
-                    return session.stt_transcript
-    if task is not None and not task.done():
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-    # If streaming failed, the same isolated PCM can still be transcribed in one batch.
-    return await _transcribe_captured_pcm(session, audio) if audio else ""
-
-
-async def _transcribe_with_speaker_focus(session: VoiceSessionRuntime) -> str:
-    from .. import speaker_focus
-
-    focus = session.speaker_focus
-    reason = session.speaker_focus_reason
-    satellite = _text(session.context.get("device_name")) or session.selector
-    if focus is None:
-        if reason:
-            speaker_focus.record_turn(satellite=satellite, reason=reason, ended=False, extracted=False, score=None)
-        return await _native_transcribe_session_audio(session)
-    extracted_used = False
-    try:
-        if focus.extract:
-            audio = await focus.extracted_audio(bytes(session.audio_buffer))
-        elif session.speaker_focus_ended:
-            audio = _stt_audio_bytes_for_transcription(session)
-            trailing_s = max(0.0, session.silence_duration_s - 0.18)
-            keep = len(session.audio_buffer) - _audio_bytes_for_seconds(session.audio_format, trailing_s)
-            if keep >= _audio_bytes_for_seconds(session.audio_format, 0.45):
-                audio = audio[:keep]
-        else:
-            audio = b""
-
-        if audio:
-            if focus.extract:
-                transcript = await _finish_speaker_focus_stt(session, audio)
-            else:
-                transcript = await _transcribe_captured_pcm(session, audio)
-            transcript = _sanitize_stt_transcript(transcript)
-            if _transcript_is_actionable(transcript):
-                if session.stt_task is not None and not session.stt_task.done():
-                    session.stt_task.cancel()
-                    await asyncio.gather(session.stt_task, return_exceptions=True)
-                session.stt_transcript = transcript
-                extracted_used = bool(focus.extract)
-                if extracted_used:
-                    session.speaker_focus_audio = audio
-                return transcript
-            reason = "transcription_fallback"
-    except Exception:
-        reason = "transcription_fallback"
-        logger.debug("[speaker-focus] focused transcription unavailable", exc_info=True)
-    finally:
-        if focus.extract and not extracted_used and (focus.confirmed or focus.wake_score is not None or focus.followup):
-            session.speaker_focus_unclear = True
-            session.stt_transcript = ""
-            if session.stt_task is not None and not session.stt_task.done():
-                session.stt_task.cancel()
-                await asyncio.gather(session.stt_task, return_exceptions=True)
-            reason = "speaker_focus_unclear"
-        outcome = reason or focus.reason or ("confirmed" if focus.confirmed else "voice_unconfirmed")
-        speaker_focus.record_turn(
-            satellite=satellite, reason=outcome,
-            ended=session.speaker_focus_ended, extracted=extracted_used, score=focus.score,
-            speaker_name=focus.speaker_name, selection_source=focus.selection_source, wake_score=focus.wake_score,
-        )
-        logger.info(
-            "[speaker-focus] selector=%s session_id=%s source=%s confirmed=%s extracted=%s ended=%s reason=%s score=%s wake_score=%s",
-            session.selector, session.session_id, focus.selection_source or "-", focus.confirmed,
-            extracted_used, session.speaker_focus_ended, outcome,
-            round(focus.score, 3) if focus.score is not None else "-",
-            round(focus.wake_score, 3) if focus.wake_score is not None else "-",
-        )
-        focus.close()
-    if session.speaker_focus_unclear:
-        return ""
-    return await _native_transcribe_session_audio(session)
-
-
 async def _process_voice_turn(session: VoiceSessionRuntime) -> Dict[str, Any]:
     from .. import speaker_id as esphome_speaker_id
 
@@ -6290,10 +6169,7 @@ async def _process_voice_turn(session: VoiceSessionRuntime) -> Dict[str, Any]:
             sample_count = int(enrollment.get("sample_count") or 0)
             return {
                 "transcript": "",
-                "response_text": (
-                    f"Saved a speaker sample for {speaker_name}. Total samples: {sample_count}."
-                    + (" Speaker Focus is ready for this voice." if enrollment.get("focus_voiceprint_saved") else "")
-                ),
+                "response_text": f"Saved a voice sample for {speaker_name}. That brings the total to {sample_count}.",
                 "speaker_id_enrollment": True,
             }
         except Exception as exc:
@@ -6323,13 +6199,11 @@ async def _process_voice_turn(session: VoiceSessionRuntime) -> Dict[str, Any]:
             audio_format=dict(session.audio_format or {}),
         )
 
-    if session.speaker_focus_unclear:
-        transcript = ""
-    elif bool(getattr(session, "no_speech_recovered_transcript", False)) and _text(session.stt_transcript):
+    if bool(getattr(session, "no_speech_recovered_transcript", False)) and _text(session.stt_transcript):
         transcript = _text(session.stt_transcript)
     else:
         stt_started = time.monotonic()
-        transcript = _text(await _transcribe_with_speaker_focus(session))
+        transcript = _text(await _native_transcribe_session_audio(session))
         session.stt_latency_ms = max(0.0, (time.monotonic() - stt_started) * 1000.0)
         if not bool(getattr(session, "stt_metric_recorded", False)):
             _voice_metrics_record_stt(
@@ -6338,8 +6212,6 @@ async def _process_voice_turn(session: VoiceSessionRuntime) -> Dict[str, Any]:
                 session.stt_latency_ms,
             )
             session.stt_metric_recorded = True
-    if session.speaker_focus_unclear:
-        return {"transcript": "", "no_op": True, "no_op_reason": "speaker_focus_unclear"}
     await _publish_conversation_display(
         session,
         phase="thinking",
@@ -6394,7 +6266,7 @@ async def _process_voice_turn(session: VoiceSessionRuntime) -> Dict[str, Any]:
     try:
         speaker_match = await run_speech(
             esphome_speaker_id.match_speaker_for_audio,
-            audio_bytes=session.speaker_focus_audio or bytes(session.audio_buffer),
+            audio_bytes=bytes(session.audio_buffer),
             audio_format=dict(session.audio_format or {}),
             speech_s=float(session.speech_duration_s or 0.0),
         )
@@ -6517,11 +6389,10 @@ async def _finalize_session(
             f"esphome startup preroll applied at finalize selector={token} session_id={session.session_id} "
             f"bytes={preroll_bytes} preroll_s={float(session.startup_preroll_s or 0.0):.2f}"
         )
-        focus = session.speaker_focus
-        if session.stt_queue is not None and (focus is None or not focus.extract):
+        if session.stt_queue is not None:
             _enqueue_stt_stream_item(session, bytes(session.audio_buffer[-preroll_bytes:]), reason="stt_stream_preroll_finalize")
 
-    if session.stt_queue is not None and (abort or not session.speaker_focus_stt_bytes):
+    if session.stt_queue is not None:
         _enqueue_stt_stream_item(session, None, reason="session_finalize")
     if session.partial_stt_task is not None:
         session.partial_stt_task.cancel()
@@ -6530,8 +6401,6 @@ async def _finalize_session(
         session.partial_stt_task = None
 
     if abort:
-        if session.speaker_focus is not None:
-            session.speaker_focus.close()
         if session.spud_link_stt_stream is not None:
             with contextlib.suppress(Exception):
                 await session.spud_link_stt_stream.close(abort=True)
@@ -6575,7 +6444,7 @@ async def _finalize_session(
         if (not seg_voice_seen) or seg_chunks <= 0 or seg_speech_s < 0.05:
             stt_started = time.monotonic()
             with contextlib.suppress(Exception):
-                await _transcribe_with_speaker_focus(session)
+                await _native_transcribe_session_audio(session)
                 session.stt_latency_ms = max(0.0, (time.monotonic() - stt_started) * 1000.0)
                 if not bool(session.stt_metric_recorded):
                     _voice_metrics_record_stt(
@@ -6601,7 +6470,7 @@ async def _finalize_session(
                     f"max_prob={session.max_probability:.3f} "
                     f"vad_peak_dbfs={recovery_audio_peak:.1f}"
                 )
-            elif not session.speaker_focus_unclear:
+            else:
                 outcome = _classify_no_op_outcome(
                     session,
                     reason=no_speech_reason,
@@ -6654,8 +6523,6 @@ async def _finalize_session(
                         session_id=session_id,
                         reason=no_speech_reason,
                     )
-                if session.speaker_focus is not None:
-                    session.speaker_focus.close()
                 return
 
     try:
@@ -6685,8 +6552,6 @@ async def _finalize_session(
             result = await asyncio.wait_for(_process_voice_turn(session), timeout=turn_timeout_s)
         finally:
             session.live_tool_progress_callback = None
-            if session.speaker_focus is not None:
-                session.speaker_focus.close()
         transcript = _text(result.get("transcript"))
         no_op = bool(result.get("no_op"))
         if no_op:
@@ -6694,7 +6559,7 @@ async def _finalize_session(
             outcome = _classify_no_op_outcome(session, reason=no_op_reason, transcript=transcript)
             session.turn_outcome = outcome
             await _esphome_send_event(client, module, ("VOICE_ASSISTANT_STT_END", "STT_END"), {"text": transcript})
-            if not session.speaker_focus_unclear and _session_has_speech_evidence(session):
+            if _session_has_speech_evidence(session):
                 with contextlib.suppress(Exception):
                     await _send_voice_no_text_recognized(client, module)
             logger.info(
@@ -6794,12 +6659,10 @@ async def _finalize_session(
             _voice_metrics_record_tts(token, tts_backend_used or session.tts_backend_effective or session.tts_backend, session.tts_latency_ms)
 
             if continue_conversation:
-                focus = session.speaker_focus
-                speaker_id = focus.speaker_id if focus is not None and session.speaker_focus_audio else ""
                 async with lock:
                     _arm_pending_followup(
                         runtime, _text(session.conversation_id) or _text(session.session_id),
-                        speaker_id=speaker_id, playback_s=_estimate_pcm_duration_s(tts_audio, tts_format),
+                        playback_s=_estimate_pcm_duration_s(tts_audio, tts_format),
                     )
                     pending_followup_until = _as_float(runtime.get("pending_followup_until_ts"), 0.0)
                 await _wake_arbitration_extend_room_claim_for_session(
@@ -7125,12 +6988,12 @@ async def _esphome_subscribe_voice_assistant(selector: str, client: Any, module:
             await _send_voice_run_end(client, module, selector=token, reason="legacy_wake_listen_unsupported")
             return None
 
-        followup_conv = followup_speaker_id = ""
+        followup_conv = ""
         async with lock:
             if wake_phrase:
                 _clear_pending_followup(runtime)
             else:
-                followup_conv, followup_speaker_id = _claim_pending_followup(runtime, explicit_conv)
+                followup_conv = _claim_pending_followup(runtime, explicit_conv)
         continued_chat_reopen = bool(followup_conv)
         conv = explicit_conv or followup_conv or sid
         if continued_chat_reopen:
@@ -7399,16 +7262,6 @@ async def _esphome_subscribe_voice_assistant(selector: str, client: Any, module:
             # Hub STT and endpointing can safely share the same command audio.
             spud_link_endpointing_reuse_stt=bool(hub_stt_routed),
         )
-        if (wake_phrase or followup_speaker_id) and isinstance(eou_engine, EouEngine) and not session.spud_link_endpointing_requested:
-            from .. import display_cameras, intercom, speaker_id
-
-            if not intercom.is_broadcast_wake_word(wake_phrase) and not display_cameras.is_talkback_wake_word(wake_phrase):
-                with contextlib.suppress(Exception):
-                    session.speaker_focus, session.speaker_focus_reason = speaker_id.new_speaker_focus_turn(
-                        token, fmt, wake_preroll_boundary=wake_preroll_boundary_expected,
-                        followup_speaker_id=followup_speaker_id,
-                    )
-
         send_conversation_display = getattr(client, "send_conversation_display", None)
         if callable(send_conversation_display):
             async def _conversation_display(payload: Dict[str, Any]) -> None:
@@ -7624,8 +7477,6 @@ async def _esphome_subscribe_voice_assistant(selector: str, client: Any, module:
                     active_session.wake_preroll_boundary_received = True
                     active_session.vad_startup_ignore_until_ts = 0.0
                     _native_begin_command_audio(active_session, now_ts)
-                    if active_session.speaker_focus is not None:
-                        active_session.speaker_focus.finish_wake_audio(complete=False)
                     wake_boundary_pending = False
                     logger.warning(
                         "[native-voice] wake pre-roll boundary timeout selector=%s session_id=%s — command VAD fail-open",
@@ -7893,9 +7744,7 @@ async def _esphome_subscribe_voice_assistant(selector: str, client: Any, module:
                         f"esphome startup preroll applied selector={token} session_id={session.session_id} "
                         f"bytes={preroll_bytes} preroll_s={float(session.startup_preroll_s or 0.0):.2f}"
                     )
-                focus = session.speaker_focus
-                if focus is None or not focus.extract:
-                    _start_voice_stt_stream(session)
+                _start_voice_stt_stream(session)
                 if session.stt_queue is None and _experimental_partial_stt_enabled():
                     session.partial_stt_task = asyncio.create_task(
                         _native_local_partial_stt_task(
@@ -7917,26 +7766,8 @@ async def _esphome_subscribe_voice_assistant(selector: str, client: Any, module:
                 session.audio_buffer.extend(audio_bytes)
                 session.audio_bytes += len(audio_bytes)
                 session.audio_chunks += 1
-                focus = session.speaker_focus
-                if session.stt_queue is not None and (focus is None or not focus.extract):
+                if session.stt_queue is not None:
                     _enqueue_stt_stream_item(session, audio_bytes, reason="stt_stream_queue_full")
-                if focus is not None and not vad_startup_ignored:
-                    focus.observe(session.audio_buffer)
-                    if focus.extract and not should_finalize:
-                        _feed_speaker_focus_stt(session)
-                    if not should_finalize:
-                        target_silence = focus.endpoint_silence(len(session.audio_buffer), eou_engine.segmenter.silence_s)
-                        if target_silence:
-                            should_finalize = True
-                            session.speaker_focus_ended = True
-                            session.silence_duration_s = target_silence
-                            metrics["silence_s"] = target_silence
-                        elif (
-                            focus.followup and not focus.confirmed
-                            and eou_engine.segmenter._elapsed_s >= eou_engine.segmenter.no_speech_timeout_s
-                        ):
-                            should_finalize = True
-                            session.speaker_focus_ended = True
             if secondary_audio_bytes and session.secondary_audio_bytes + len(secondary_audio_bytes) <= max_audio_bytes:
                 first_secondary_chunk = session.secondary_audio_chunks <= 0
                 session.secondary_audio_buffer.extend(secondary_audio_bytes)
@@ -8000,8 +7831,6 @@ async def _esphome_subscribe_voice_assistant(selector: str, client: Any, module:
                 if vad_error
                 else "spud_link_vad"
                 if bool(metrics.get("spud_link_endpointing"))
-                else "speaker_focus"
-                if session.speaker_focus_ended
                 else "server_vad"
             )
             if vad_error:

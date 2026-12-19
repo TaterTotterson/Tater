@@ -50,31 +50,6 @@ const pending = computed<JsonRow | null>(() => {
 });
 const availability = computed<JsonRow>(() => data.value.availability && typeof data.value.availability === "object" ? data.value.availability as JsonRow : {});
 const lastResult = computed<JsonRow>(() => data.value.last_result && typeof data.value.last_result === "object" ? data.value.last_result as JsonRow : {});
-const lastFocus = computed<JsonRow>(() => data.value.speaker_focus_last_turn as JsonRow || {});
-const focusStatus = computed(() => {
-  const turn = lastFocus.value;
-  if (turn.reason === "speaker_focus_unclear") return "Focused audio unclear · ended listening";
-  if (turn.ended && turn.extracted) return "Focused audio and ended listening";
-  if (turn.extracted) return "Focused audio used";
-  if (turn.ended) return "Ended listening";
-  const labels: Record<string, string> = {
-    confirmed: "Voice confirmed",
-    voice_unconfirmed: "Voice unconfirmed · regular listening",
-    ambiguous_voice: "Multiple voices matched · regular listening",
-    selection_timeout: "Speaker selection timed out · regular listening",
-    needs_enrollment: "Speaker Focus sample needed",
-    choose_speaker: "Choose a focus voice",
-    audio_format: "Regular listening for this audio format",
-    hub_speaker_id: "Speaker ID runs on the Hub",
-    model_missing: "Speaker Focus model unavailable",
-    turn_too_long: "Regular listening for this long turn",
-    diagnostic_timeout: "Speaker Focus timed out",
-    extractor_error: "Speaker Focus unavailable",
-    transcription_fallback: "Regular transcription used",
-  };
-  return labels[String(turn.reason || "")] || "Waiting for a voice turn";
-});
-const focusTarget = "VOICE_SPEAKER_FOCUS_TARGET";
 const runtimeFields = computed<Record<string, JsonRow>>(() => Object.fromEntries(sections.value.flatMap((section) => Array.isArray(section.fields) ? section.fields as JsonRow[] : []).map((field) => [String(field.key || ""), field]).filter(([key]) => key)));
 const enabledKey = computed(() => isSpeaker.value ? "VOICE_SPEAKER_ID_ENABLED" : "VOICE_EMOTION_ID_ENABLED");
 const enabled = computed(() => Boolean(values[enabledKey.value]));
@@ -343,42 +318,7 @@ defineExpose({ apply, refresh, hasSpeakerDrafts });
             <label class="tm-field"><span class="tm-field-label">Match threshold</span><input type="number" :value="values.VOICE_SPEAKER_ID_MATCH_THRESHOLD" min="0" max="1" step="0.01" :disabled="fieldDisabled('VOICE_SPEAKER_ID_MATCH_THRESHOLD')" @input="setSetting('VOICE_SPEAKER_ID_MATCH_THRESHOLD', targetValue($event))" /><small>{{ field('VOICE_SPEAKER_ID_MATCH_THRESHOLD').description }}</small></label>
             <label class="tm-field"><span class="tm-field-label">Runner-up margin</span><input type="number" :value="values.VOICE_SPEAKER_ID_MATCH_MARGIN" min="0" max="1" step="0.01" :disabled="fieldDisabled('VOICE_SPEAKER_ID_MATCH_MARGIN')" @input="setSetting('VOICE_SPEAKER_ID_MATCH_MARGIN', targetValue($event))" /><small>{{ field('VOICE_SPEAKER_ID_MATCH_MARGIN').description }}</small></label>
           </div>
-          <div v-else class="tm-identity-warning"><i>!</i><span><strong>Voice ID picks the closest speaker</strong><small>An unknown voice can be assigned to an enrolled speaker. Speaker Focus still requires a match score of at least {{ data.speaker_focus_best_match_minimum ?? "0.55" }}.</small></span></div>
-        </section>
-        <section class="tm-identity-section">
-          <div class="tm-speech-section-heading compact">
-            <div><h3>Speaker focus</h3><p>Use a saved voiceprint to listen for an enrolled speaker when other voices are already talking.</p></div>
-            <span>Experimental</span>
-          </div>
-          <div v-if="!data.speaker_focus_model_installed" class="tv-notice">The local speaker focus test model is required.</div>
-          <template v-else>
-            <div v-if="!Number(data.speaker_focus_ready_profiles || 0)" class="tv-notice">Capture a fresh voice sample in Profiles to set up Speaker Focus.</div>
-            <div class="tm-wake-feedback-grid">
-              <label v-for="key in ['VOICE_SPEAKER_FOCUS_ENDPOINTING', 'VOICE_SPEAKER_FOCUS_EXTRACTION']" :key="key" class="tm-wake-toggle-card tm-identity-option-card">
-                <span><strong>{{ field(key).label }}</strong><small>{{ field(key).description }}</small></span>
-                <input type="checkbox" :checked="Boolean(values[key] ?? field(key).value)" :disabled="fieldDisabled(key)" @change="setSetting(key, targetChecked($event))" />
-              </label>
-            </div>
-            <label v-if="Number(data.speaker_focus_ready_profiles || 0) > 0" class="tm-field">
-              <span class="tm-field-label">Focus voice</span>
-              <select :value="values[focusTarget] || ''" :disabled="fieldDisabled(focusTarget)" @change="setSetting(focusTarget, targetValue($event))">
-                <option v-for="option in field(focusTarget).options || []" :key="String(option.value)" :value="option.value">{{ option.label }}</option>
-              </select>
-            </label>
-            <div class="tv-notice" role="status">
-              <strong>Last turn</strong> · {{ focusStatus }}
-              <span v-if="lastFocus.satellite"> · {{ lastFocus.satellite }}</span>
-              <span v-if="lastFocus.speaker_name"> · {{ lastFocus.speaker_name }}</span>
-              <span v-if="lastFocus.speaker_name && lastFocus.selection_source === 'wake'"> · Matched from wake phrase</span>
-              <span v-if="lastFocus.speaker_name && lastFocus.selection_source === 'wake_command'"> · Matched from wake phrase and command</span>
-              <span v-if="lastFocus.speaker_name && lastFocus.selection_source === 'command'"> · Matched from command</span>
-              <span v-if="lastFocus.speaker_name && lastFocus.selection_source === 'continued_chat'"> · Focus voice from previous turn</span>
-              <span v-if="typeof lastFocus.wake_score === 'number'"> · Wake match {{ lastFocus.wake_score.toFixed(2) }}</span>
-              <span v-if="typeof lastFocus.score === 'number'"> · Voice match {{ lastFocus.score.toFixed(2) }}</span>
-              <span v-if="lastFocus.updated_at"> · {{ lastFocus.updated_at }}</span>
-              <span v-if="lastFocus.ended && lastFocus.reason === 'transcription_fallback'"> · Regular transcription used</span>
-            </div>
-          </template>
+          <div v-else class="tm-identity-warning"><i>!</i><span><strong>Voice ID picks the closest speaker</strong><small>An unknown voice can be assigned to an enrolled speaker, especially if only one profile has samples.</small></span></div>
         </section>
         <section class="tm-identity-section"><div class="tm-speech-section-heading compact"><div><h3>Voice length</h3><p>Skip clips that are too short for a reliable embedding.</p></div><span>Seconds</span></div><div class="tm-field-grid"><label class="tm-field"><span class="tm-field-label">Minimum for matching</span><input type="number" :value="values.VOICE_SPEAKER_ID_MIN_SPEECH_S" min="0.4" max="15" step="0.05" :disabled="fieldDisabled('VOICE_SPEAKER_ID_MIN_SPEECH_S')" @input="setSetting('VOICE_SPEAKER_ID_MIN_SPEECH_S', targetValue($event))" /><small>{{ field('VOICE_SPEAKER_ID_MIN_SPEECH_S').description }}</small></label><label class="tm-field"><span class="tm-field-label">Minimum for enrollment</span><input type="number" :value="values.VOICE_SPEAKER_ID_ENROLL_MIN_SPEECH_S" min="1" max="20" step="0.05" :disabled="fieldDisabled('VOICE_SPEAKER_ID_ENROLL_MIN_SPEECH_S')" @input="setSetting('VOICE_SPEAKER_ID_ENROLL_MIN_SPEECH_S', targetValue($event))" /><small>{{ field('VOICE_SPEAKER_ID_ENROLL_MIN_SPEECH_S').description }}</small></label></div></section>
       </template>
@@ -476,7 +416,6 @@ defineExpose({ apply, refresh, hasSpeakerDrafts });
               <div><dt>Saved samples</dt><dd>{{ selectedSpeaker.sample_count || 0 }}</dd></div>
               <div><dt>Updated</dt><dd>{{ selectedSpeaker.updated_at || '—' }}</dd></div>
             </dl>
-            <p v-if="data.speaker_focus_model_installed" class="tpa-muted">{{ selectedSpeaker.focus_voiceprint_ready ? 'Speaker Focus voiceprint saved.' : 'Capture a fresh sample to use this voice with Speaker Focus.' }}</p>
             <div class="tpa-actions tpa-detail-actions"><button class="tv-button primary" type="button" :disabled="Boolean(busy)" @click="captureSpeaker(selectedSpeaker)">Capture voice sample</button></div>
           </section>
         </template>
