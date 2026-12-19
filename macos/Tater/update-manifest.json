@@ -1,7 +1,7 @@
 {
-  "version": "3.1.0",
-  "build": 247,
-  "url": "https://github.com/TaterTotterson/Tater/releases/download/v3.1.0/Tater-v3.1.0.zip",
-  "sha256": "f6a5bfcb8c8a1409afb6b8e9940955d678c7a740379c63bb2afe0828fb47cbe6",
-  "notes": "Tater macOS update v3.1.0."
+  "version": "3.1.1",
+  "build": 248,
+  "url": "https://github.com/TaterTotterson/Tater/releases/download/v3.1.1/Tater-v3.1.1.zip",
+  "sha256": "99dde423489c884a22a4c05ae62511f024b3e50e6a418080f2db49a7c04cb4a4",
+  "notes": "Tater macOS update v3.1.1."
 }
