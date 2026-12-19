@@ -22,18 +22,24 @@ base_model:
 
 # Tater Dual v1
 
-Tater Dual is a lightweight English model that helps an assistant decide how to handle a request. It runs locally on a CPU and can choose between conversation, a single tool call, and planning a more complex task.
+Tater Dual is a lightweight decision model we built for [Tater](https://taterassistant.com), our local-first AI assistant. It works alongside the chat model and runs on your CPU or a supported GPU. Version 1 supports English.
 
-| Example | Suggested route |
+## How Hydra uses Tater Dual
+
+**Hydra** is the part of Tater that plans tasks and coordinates tools. Before building a plan, Hydra can ask Tater Dual whether a direct reply or a single tool is enough. Skipping that planning step can make everyday requests faster.
+
+| What you say | How Hydra can handle it |
 | --- | --- |
-| “How are you?” | Chat |
-| “Turn on the office lights.” | Use one tool |
-| “Make them blue.” | Reuse the same tool if the previous action succeeded and the target is clear |
-| “Turn on the lights, then play some jazz.” | Plan both steps |
+| “How are you?” | Send the message straight to the chat model. |
+| “Turn on the office lights.” | Use the lighting tool without building a full plan. |
+| “Make them blue.” | If the previous action succeeded and the target is clear, use the same tool for the office lights. |
+| “Turn on the lights, then play some jazz.” | Use the full planner to coordinate both actions in order. |
 
-Two text encoders, BGE Base and MiniLM, compare the request with the available tools. Small classifiers check whether a follow-up fits the previous action. Both encoders must agree before the assistant can skip planning.
+**Why “Dual”?** Two text encoders, BGE Base and MiniLM, compare the request with the tools available in Tater. Small classifiers also check whether a follow-up fits the last successful action in the same conversation. Hydra skips full planning only when both models agree and its confidence and context checks pass.
 
-Tater Dual suggests a route. The assistant handles permissions, runs tools, and writes replies.
+Tater Dual only recommends how to proceed. Tater checks permissions, prepares and runs tool calls, and writes the reply. If the request is complex, the models disagree, or Tater Dual is unavailable, Hydra uses its full planner.
+
+[Explore Tater on GitHub](https://github.com/TaterTotterson/Tater) · [View Hydra’s source code](https://github.com/TaterTotterson/Tater/tree/main/hydra)
 
 ## Credits
 
