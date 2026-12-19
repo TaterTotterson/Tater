@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, NamedTuple, Optional
 
 import requests
 
@@ -251,12 +251,26 @@ class _SharedMediaRelay:
             self.path.unlink()
 
 
+class _SharedFile(NamedTuple):
+    token: str
+    deadline: float
+    resolve: Callable[[], Path]
+    filename: str
+    media_type: str
+
+
 _registry_lock = threading.RLock()
 _relays: Dict[str, _SharedMediaRelay] = {}
+# Completed local files already have an owner. Hold only a short-lived lookup
+# for the shared GET/HEAD endpoint, never a second copy or a deletion handle.
+_files: dict[str, _SharedFile] = {}
 
 
 def _prune_relays_locked(*, now: Optional[float] = None) -> None:
     current = float(now if now is not None else time.time())
+    for key, entry in list(_files.items()):
+        if entry.deadline <= current:
+            _files.pop(key, None)
     stale: list[_SharedMediaRelay] = []
     for relay_id, relay in list(_relays.items()):
         with relay.condition:
@@ -337,7 +351,33 @@ def open_shared_media_relay(
     return relay.open(), relay.media_type, relay.filename
 
 
+def register_shared_media_file(resolve: Callable[[], Path], *, filename: str, media_type: str) -> dict[str, str]:
+    """Give a player two minutes to fetch an already saved file, including range requests."""
+    relay_id, token = uuid.uuid4().hex, secrets.token_urlsafe(32)
+    with _registry_lock:
+        _prune_relays_locked()
+        _files[relay_id] = _SharedFile(token, time.time() + 120, resolve, Path(filename).name, media_type)
+    return {"relay_id": relay_id, "token": token}
+
+
+def revoke_shared_media_file(relay_id: str) -> None:
+    with _registry_lock:
+        _files.pop(relay_id, None)
+
+
 def describe_shared_media_relay(relay_id: Any, token: Any) -> Dict[str, Any]:
+    with _registry_lock:
+        entry = _files.get(_text(relay_id))
+    if entry is not None:
+        supplied = _text(token)
+        if time.time() >= entry.deadline or not supplied.isascii() or not secrets.compare_digest(entry.token, supplied):
+            raise SharedMediaRelayError("The shared media file was not found or expired.")
+        try:
+            path = entry.resolve()
+            size = path.stat().st_size
+        except OSError as exc:
+            raise SharedMediaRelayError("The shared media file is no longer available.") from exc
+        return {"path": path, "filename": entry.filename, "media_type": entry.media_type, "complete": True, "bytes_written": size}
     return _authorized_relay(relay_id, token).describe()
 
 
@@ -358,6 +398,7 @@ def shutdown_shared_media_relays() -> None:
     with _registry_lock:
         relays = list(_relays.values())
         _relays.clear()
+        _files.clear()
     for relay in relays:
         relay.stop()
     for relay in relays:
@@ -370,5 +411,7 @@ __all__ = [
     "describe_shared_media_relay",
     "open_shared_media_relay",
     "register_shared_media_relay",
+    "register_shared_media_file",
+    "revoke_shared_media_file",
     "shutdown_shared_media_relays",
 ]

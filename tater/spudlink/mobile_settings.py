@@ -9,7 +9,7 @@ from tater.llm.model_inventory import is_decision_only
 
 ACCESS_KEY = "tater:spudlink:settings_access:v1"
 MODEL_VIEWS = ("picks", "trending", "downloads", "new")
-MODEL_TASKS = ("text-generation", "image-text-to-text", "audio-text-to-text", "video-text-to-text", "decision")
+MODEL_TASKS = ("text-generation", "image-text-to-text", "audio-text-to-text", "video-text-to-text")
 MEDIA_MODEL_ROLES = ("vision", "audio", "video")
 REPO_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
 SHARED_FIELDS = frozenset({"wake_sound_enabled", "wake_sound", "continued_chat", "barge_in_enabled"})
@@ -35,8 +35,6 @@ def string(value: Any, limit: int = 200) -> str:
 
 def model_roles(row: dict) -> list[str]:
     """Decision and draft GGUFs are specialized, even if their repo has media metadata."""
-    if row.get("supports_decisions"):
-        return ["decision"]
     if row.get("is_speculative_draft") or is_decision_only(row):
         return []
     return ["chat", *(role for role in MEDIA_MODEL_ROLES if row.get(f"supports_{role}"))]

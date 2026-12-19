@@ -27,6 +27,52 @@ private raw data stay out of summary previews. Existing visibility conditions ar
 honored. Source weather tables and generated charts remain accessible in
 disclosures when their readings also appear in the native overview.
 
+## Dashboard summaries
+
+The dashboard discovers installed, enabled Cores. **Controls → Sections** sets
+which ones appear on the shared dashboard and contribute to the Home Brief.
+Hiding a Core leaves its service and schedules running. A Core without a
+dashboard provider gets a basic status card. Tater includes adapters for the
+existing Shop Cores.
+
+New Cores can provide a synchronous `get_dashboard_data` function in the Core
+module. It runs during snapshot refreshes and can read the Core's cached
+state. Keep it quick and read-only. Leave network calls, model inference and
+device commands to the Core's regular worker.
+
+```python
+def get_dashboard_data(*, redis_client, core_key):
+    count = int(redis_client.hget("garden:status", "zones") or 0)
+    upcoming = redis_client.hget("garden:status", "next_watering")
+    return {
+        "summary": f"Watering zones ready: {count}.",
+        "subtitle": "Irrigation",
+        "tone": "normal",
+        "stats": [{"label": "Zones", "value": count}],
+        "items": [{"title": "Next watering", "subtitle": upcoming}] if upcoming else [],
+    }
+```
+
+Set `tone` to `warning` when something needs attention. Tater shows
+up to eight stats and six detail items from a provider. The configured
+Home Brief model can receive summaries, stats and recent examples from
+visible sections. These can include saved memories, radio messages,
+scheduled tasks and playback history. Use display-ready plain text and
+keep credentials, raw errors, identifiers and internal records out of it.
+
+The dashboard waits for startup before generating briefs. It checks the
+Meshtastic worker directly when the dashboard opens. The RSS Core collects
+dated headlines during normal polls, including when notification routes
+are off. The roundup uses a sample from each reporting feed for the local
+calendar day. Tater Tube shows distinct titles played today from the
+server's retained activity and labels recommendations as Tater Picks.
+
+Music shows what is playing, speaker names from local device records,
+the six most recent plays, and up to three recommended mixes. Daily totals
+count recorded starts since local midnight, including repeat plays. If
+today fills Music Core’s 300-entry history, the dashboard shows the count
+as a lower bound. Top artists and genres reflect the retained plays.
+
 ## Validation
 
 Run the Node workspace tests and the existing backend/UI regressions, then build

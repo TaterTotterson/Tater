@@ -6,7 +6,7 @@ from typing import Any
 
 
 DRAFT_METHODS = {"draft-mtp": ("MTP", 3), "draft-dflash": ("DFlash", 15), "draft-dspark": ("DSpark", 7)}
-_DECISION_NAME = re.compile(r"(?:^|[^a-z0-9])(?:decision|system[-_ ]?one|jev(?:k?\d+[a-z]?)?|d3[-_ ]?flash)(?=$|[^a-z0-9])")
+_DECISION_NAME = re.compile(r"(?:^|[^a-z0-9])(?:decision|system[-_ ]?one|jev(?:k?\d+[a-z]?)?|d3[-_ ]?flash|tater[-_ ]dual)(?=$|[^a-z0-9])")
 _DRAFT_WORDS = frozenset({"draft", "sidecar", "speculator", "speculative", "mtp", "dflash", "dspark", "multitoken",
                          "nothink", "imatrix", "ud"})
 _DRAFT_ALIASES = re.compile(r"(?<![a-z0-9])(?:multi[-_. ]token[-_. ]prediction|d[-_. ]flash|d[-_. ]spark)(?![a-z0-9])")
@@ -20,7 +20,7 @@ def is_decision_only(row: dict[str, Any]) -> bool:
         return True
     return any(
         _DECISION_NAME.search(str(row.get(key) or "").lower())
-        for key in ("model", "repo_id", "filename")
+        for key in ("model", "repo_id", "id", "filename")
     )
 
 

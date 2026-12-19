@@ -1705,22 +1705,47 @@ def _structured_output_matches_schema(value: Any, schema: Any) -> bool:
     return True
 
 
+class StructuredOutputError(ValueError):
+    """A native call failed validation. Keep model text and argument values private."""
+
+    def __init__(self, function_name: str, issue: str) -> None:
+        super().__init__(f"Native structured output for {function_name} did not match the supplied schema")
+        self.schema_issue = issue
+
+
+def _structured_output_issue(arguments: Dict[str, Any], schema: Dict[str, Any]) -> str:
+    # Only describe fields declared by the caller. Unknown keys can contain user data.
+    properties = schema.get("properties") or {}
+    for field in schema.get("required", []):
+        if field not in arguments:
+            return f"missing required field {field}"
+    for field, spec in properties.items():
+        if field in arguments and not _structured_output_matches_schema(arguments[field], spec):
+            return f"invalid field {field}"
+    if schema.get("additionalProperties") is False and any(key not in properties for key in arguments):
+        return "unexpected field"
+    return "invalid arguments"
+
+
 def _structured_output_from_response(
     response: Any,
     *,
     function_name: str,
     schema: Dict[str, Any],
-) -> Optional[Dict[str, Any]]:
+) -> Dict[str, Any]:
     response_map = _mapping_from_object(response)
     message = _mapping_from_object(response_map.get("message"))
-    for call in _normalize_native_tool_calls(message.get("tool_calls")):
+    calls = _normalize_native_tool_calls(message.get("tool_calls"))
+    issue = "unexpected function" if calls else "missing native tool call"
+    for call in calls:
         function = _mapping_from_object(call.get("function"))
         if str(function.get("name") or "") != function_name:
             continue
         arguments = _native_tool_arguments(function.get("arguments"))
         if _structured_output_matches_schema(arguments, schema):
             return arguments
-    return None
+        issue = _structured_output_issue(arguments, schema)
+    raise StructuredOutputError(function_name, issue)
 
 
 def _structured_chat_response(response: Any, value: Dict[str, Any], mode: str) -> Dict[str, Any]:
@@ -1827,10 +1852,6 @@ async def llm_structured_chat(
         function_name=safe_name,
         schema=output_schema,
     )
-    if native_value is None:
-        raise ValueError(
-            f"Native structured output for {safe_name} did not match the supplied schema"
-        )
     return _structured_chat_response(native_response, native_value, "native_tool")
 
 
@@ -6264,15 +6285,14 @@ def _llama_cpp_native_decision_server_command(
     or host-RAM prompt snapshots.
     """
     try:
-        configured_context = int(float(os.getenv("TATER_LLAMA_CPP_DECISION_CONTEXT_TOKENS") or "2048"))
+        configured_context = int(float(os.getenv("TATER_LLAMA_CPP_DECISION_CONTEXT_TOKENS") or "4096"))
     except Exception:
-        configured_context = 2048
+        configured_context = 4096
     n_ctx = max(512, min(8192, configured_context))
     # System One scores the full state and every option in one pass. Do not
     # inherit a small chat batch that can reject a normal tool catalog before
     # the model gets a chance to classify it.
-    n_batch = max(512, min(n_ctx, max(2048, _llama_cpp_n_batch(vision=False))))
-    n_ubatch = max(128, min(n_batch, _llama_cpp_n_ubatch(vision=False) or n_batch))
+    n_batch = n_ubatch = n_ctx
     n_gpu_layers = _llama_cpp_n_gpu_layers()
     cmd = [
         server_bin,

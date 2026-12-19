@@ -120,7 +120,7 @@ class MacOSLauncherShutdownTests(unittest.TestCase):
         self.assertNotIn('"transformers"', implementation)
         obsolete_start = implementation.index("let obsoletePackages = [")
         obsolete_end = implementation.index("]", obsolete_start)
-        for package in ("scikit-learn", "narwhals", "threadpoolctl"):
+        for package in ("scikit-learn", "narwhals", "threadpoolctl", "mlx", "mlx-metal"):
             self.assertNotIn(f'"{package}"', implementation[obsolete_start:obsolete_end])
         self.assertIn('appendingPathComponent("models/face-id/venv/pyvenv.cfg")', implementation)
         self.assertIn('runtimeDir.appendingPathComponent("mlx-engine", isDirectory: true)', implementation)

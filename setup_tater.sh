@@ -15,6 +15,7 @@ LLAMA_CPP_REPO="${TATER_LLAMA_CPP_REPO:-https://github.com/ggml-org/llama.cpp.gi
 LLAMA_CPP_REF="${TATER_LLAMA_CPP_REF:-master}"
 LLAMA_CPP_DIR="${TATER_LLAMA_CPP_DIR:-${RUNTIME_DIR}/llama.cpp}"
 LLAMA_CPP_SERVER_BIN="${TATER_LLAMA_CPP_SERVER_BIN:-${LLAMA_CPP_DIR}/build/bin/llama-server}"
+SD_CUDA_DIR="${RUNTIME_DIR}/sd-cuda"
 ROCM_LIBXML2_COMPAT_DIR="${TATER_ROCM_LIBXML2_COMPAT_DIR:-${RUNTIME_DIR}/rocm-libxml2-compat}"
 ROCM_LIBXML2_COMPAT_URL="https://launchpad.net/ubuntu/+archive/primary/+files/libxml2_2.12.7+dfsg+really2.9.14-0.4ubuntu0.4_amd64.deb"
 ROCM_LIBXML2_COMPAT_SHA256="685e94ff7fd7ad869894c2317ab9473075536a5c74c092ca5a9cd5876acaaf6c"
@@ -91,13 +92,13 @@ banner() {
 }
 
 usage() {
-  say "Usage: sh setup_tater.sh [cpu|macos|nvidia|rocm|jetson|thor|edge]"
+  say "Usage: sh setup_tater.sh [cpu|macos|nvidia|amd|rocm|jetson|thor|edge]"
   say ""
   say "Profiles:"
   say "  cpu     Local CPU-first install for most systems."
   say "  macos   Native Apple Silicon/macOS install with MPS where supported."
   say "  nvidia  Native desktop/server NVIDIA install for amd64 CUDA PCs."
-  say "  rocm    Native AMD ROCm install for Radeon / Strix Halo systems."
+  say "  amd     Radeon / Strix Halo: ROCm speech, Vulkan media, HIP or Vulkan llama.cpp (alias: rocm)."
   say "  jetson  Native Jetson install that uses JetPack/system AI packages."
   say "  thor    Native Jetson Thor install for JetPack 7 / CUDA 13 systems."
   say "  edge    Remote-only install for Pi-class and memory-constrained hosts."
@@ -117,10 +118,10 @@ choose_profile() {
   say "     Native Mac setup with PyTorch/MPS speech acceleration."
   say ""
   say "  3) NVIDIA desktop/server"
-  say "     Native amd64 CUDA setup for RTX/GTX machines."
+  say "     CUDA for language models, supported speech engines, images and video."
   say ""
   say "  4) AMD ROCm / Strix Halo"
-  say "     Native AMD GPU setup for ROCm-capable Linux systems."
+  say "     ROCm for supported speech engines, Vulkan for media, HIP or Vulkan for language models."
   say ""
   say "  5) Jetson"
   say "     Native ARM64 setup for Jetson Orin / JetPack systems."
@@ -421,7 +422,19 @@ rocm_torch_ready() {
 
 amd_rocm_gfx_target_from_tools() {
   detected_target=""
-  if command -v rocm_agent_enumerator >/dev/null 2>&1; then
+  # KFD exposes the target even before the optional ROCm SDK is installed.
+  # 110501 is gfx1151 and 90010 is gfx90a. A CPU node reports zero.
+  for properties in "${TATER_AMD_TOPOLOGY_PATH:-/sys/class/kfd/kfd/topology/nodes}"/*/properties; do
+    [ -r "${properties}" ] || continue
+    node_target="$(awk '$1 == "gfx_target_version" && $2 > 0 { printf "gfx%d%x%x", int($2/10000), int($2/100)%100, $2%100; exit }' "${properties}")"
+    [ -n "${node_target}" ] || continue
+    if [ -n "${detected_target}" ] && [ "${detected_target}" != "${node_target}" ]; then
+      printf '%s' all
+      return
+    fi
+    detected_target="${node_target}"
+  done
+  if [ -z "${detected_target}" ] && command -v rocm_agent_enumerator >/dev/null 2>&1; then
     detected_target="$(rocm_agent_enumerator 2>/dev/null | awk '/^gfx[0-9a-f]+$/ && $0 != "gfx000" { print; exit }')"
   fi
   if [ -z "${detected_target}" ] && command -v rocminfo >/dev/null 2>&1; then
@@ -434,7 +447,7 @@ validated_rocm_gfx_target() {
   requested_target="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   requested_target="${requested_target#device-}"
   case "${requested_target}" in
-    all|gfx908|gfx90a|gfx942|gfx950|gfx1030|gfx1100|gfx1101|gfx1102|gfx1103|gfx1150|gfx1151|gfx1152|gfx1153|gfx1200|gfx1201)
+    all|gfx908|gfx90a|gfx942|gfx950|gfx101[012]|gfx103[0123456]|gfx110[0123]|gfx115[0123]|gfx120[01]|gfx1250)
       printf '%s' "${requested_target}"
       ;;
     *)
@@ -464,7 +477,7 @@ amd_ryzen_ai_gfx_target() {
     return
   fi
 
-  warn "Could not determine the Ryzen AI GPU target; installing AMD's all-device ROCm package set" >&2
+  warn "Could not determine the GPU target. Installing AMD's all-device ROCm package set." >&2
   printf '%s' "all"
 }
 
@@ -520,6 +533,13 @@ ensure_amd_gpu_device_access() {
   if [ ! -r "${kfd_path}" ] || [ ! -w "${kfd_path}" ]; then
     ensure_amd_gpu_group_membership
   fi
+  for node in /dev/dri/renderD*; do
+    [ -e "${node}" ] || continue
+    vendor="/sys/class/drm/${node##*/}/device/vendor"
+    if [ -r "${vendor}" ] && [ "$(cat "${vendor}")" = "0x1002" ] && { [ ! -r "${node}" ] || [ ! -w "${node}" ]; }; then
+      ensure_amd_gpu_group_membership
+    fi
+  done
   ok "AMD GPU device access is ready"
 }
 
@@ -828,6 +848,53 @@ find_rocm_sdk_root() {
   return 0
 }
 
+ensure_linux_media_dependencies() {
+  [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ] || return 0
+  case "$1" in
+    rocm) ;;
+    *) return 0 ;;
+  esac
+  # The HIP SDK and Vulkan headers do not provide a Vulkan device driver.
+  if command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q libvulkan.so.1 \
+      && ldconfig -p 2>/dev/null | grep -q libgomp.so.1; then
+    for driver in /usr/share/vulkan/icd.d/*radeon*.json /usr/share/vulkan/icd.d/*amd*.json; do
+      if [ -r "${driver}" ]; then return 0; fi
+    done
+  fi
+  if ! truthy_env "${TATER_SETUP_INSTALL_SYSTEM_DEPS:-1}"; then
+    warn "AMD image and video acceleration needs a Vulkan driver, loader and OpenMP. Automatic package installation is disabled."
+    return 0
+  fi
+  info "Preparing AMD Vulkan and OpenMP for local image and video generation"
+  if command -v apt-get >/dev/null 2>&1; then
+    run_privileged apt-get update && run_privileged apt-get install -y libvulkan1 mesa-vulkan-drivers libgomp1
+  elif command -v dnf >/dev/null 2>&1; then
+    run_privileged dnf install -y vulkan-loader mesa-vulkan-drivers libgomp
+  elif command -v yum >/dev/null 2>&1; then
+    run_privileged yum install -y vulkan-loader mesa-vulkan-drivers libgomp
+  elif command -v pacman >/dev/null 2>&1; then
+    run_privileged pacman -S --needed --noconfirm vulkan-icd-loader vulkan-radeon gcc-libs
+  elif command -v zypper >/dev/null 2>&1; then
+    run_privileged zypper --non-interactive install -y libvulkan1 libvulkan_radeon libgomp1
+  else
+    warn "Install an AMD Vulkan driver, libvulkan and OpenMP for image and video acceleration."
+  fi
+}
+
+install_nvidia_media_engine() {
+  [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ] || return 0
+  [ -z "${TATER_SD_CUDA_BIN:-}" ] || return 0
+  truthy_env "${TATER_SETUP_SD_CUDA:-1}" || return 0
+  if ! command -v nvcc >/dev/null 2>&1 || ! command -v cmake >/dev/null 2>&1; then
+    warn "CUDA media compilation needs nvcc and CMake. Tater will try Vulkan or CPU for images and video."
+    return 0
+  fi
+  info "Preparing the CUDA image and video engine"
+  TATER_CUDA_STUB_DIR="$(llama_cpp_cuda_stub_dir nvidia)" \
+    sh "${SCRIPT_DIR}/scripts/build_sd_cuda.sh" "${SD_CUDA_DIR}" || \
+      warn "Could not build the CUDA renderer. Tater will try an available renderer for images and video."
+}
+
 vulkan_build_dependencies_ready() {
   command -v glslc >/dev/null 2>&1 || return 1
   [ -f /usr/include/vulkan/vulkan.h ] || return 1
@@ -1096,10 +1163,8 @@ cleanup_legacy_runtime() {
     redislite \
     diskcache \
     aioesphomeapi \
-    mlx \
     mlx-audio \
     mlx-lm \
-    mlx-metal \
     mlx-vlm \
     mlx-whisper \
     nanowakeword \
@@ -1491,6 +1556,7 @@ install_nvidia() {
   info "Installing Tater dependencies"
   pip_install_requirements "${venv_python}" "${tmp_req}"
   install_llama_cpp_native nvidia
+  install_nvidia_media_engine
   info "Switching ONNX Runtime to GPU build"
   "${venv_python}" -m pip uninstall -y onnxruntime >/dev/null 2>&1 || true
   "${venv_python}" -m pip install "onnxruntime-gpu[cuda,cudnn]<1.27"
@@ -1507,11 +1573,10 @@ install_rocm() {
   warn "AMD ROCm support is Linux-only and depends on the ROCm runtime installed for your GPU/APU."
   if rocm_torch_ready "${venv_python}" && ! truthy_env "${TATER_SETUP_UPGRADE_ROCM:-}"; then
     ok "Using the existing working PyTorch ROCm installation"
-  elif [ -z "${TATER_ROCM_PYTORCH_INDEX_URL:-}" ] && is_amd_ryzen_ai_host && [ "$(python_version "${venv_python}")" = "3.12" ]; then
+  elif [ -z "${TATER_ROCM_PYTORCH_INDEX_URL:-}" ] && [ "$(python_version "${venv_python}")" = "3.12" ]; then
     install_amd_ryzen_ai_pytorch "${venv_python}"
   else
-    rocm_index="${TATER_ROCM_PYTORCH_INDEX_URL:-https://download.pytorch.org/whl/rocm6.4}"
-    warn "Generic AMD systems use the PyTorch ROCm 6.4 index by default; override TATER_ROCM_PYTORCH_INDEX_URL when the installed ROCm stack requires another version."
+    rocm_index="${TATER_ROCM_PYTORCH_INDEX_URL:?The default AMD packages require Python 3.12}"
     info "Installing AMD ROCm PyTorch wheels from ${rocm_index}"
     "${venv_python}" -m pip install --index-url "${rocm_index}" torch torchaudio
   fi
@@ -1544,6 +1609,7 @@ write_profile_env() {
   mkdir -p "${RUNTIME_DIR}"
 
   speech_acceleration="cpu"
+  media_backend=""
   compute_type="auto"
   torch_mps_fallback=""
   nvidia_site_packages=""
@@ -1556,6 +1622,7 @@ write_profile_env() {
       ;;
     cpu)
       speech_acceleration="cpu"
+      media_backend="cpu"
       ;;
     macos)
       speech_acceleration="auto"
@@ -1563,10 +1630,12 @@ write_profile_env() {
       ;;
     nvidia|jetson|thor)
       speech_acceleration="auto"
+      if [ "${profile}" = nvidia ]; then media_backend="cuda"; fi
       ;;
     rocm)
       speech_acceleration="rocm"
-      if is_amd_ryzen_ai_host; then
+      media_backend="vulkan"
+      if [ -z "${TATER_ROCM_PYTORCH_INDEX_URL:-}" ] || is_amd_ryzen_ai_host; then
         rocm_gfx_target="$(amd_ryzen_ai_gfx_target)"
       else
         rocm_gfx_target="${TATER_ROCM_GFX_TARGET:-}"
@@ -1585,6 +1654,9 @@ write_profile_env() {
     say "# Generated by setup_tater.sh"
     say "export TATER_SETUP_PROFILE=\"\${TATER_SETUP_PROFILE:-${profile}}\""
     say "export TATER_SPEECH_ACCELERATION=\"\${TATER_SPEECH_ACCELERATION:-${speech_acceleration}}\""
+    if [ "${media_backend}" ]; then
+      say "export TATER_MEDIA_BACKEND=\"\${TATER_MEDIA_BACKEND:-${media_backend}}\""
+    fi
     say "export TATER_FASTER_WHISPER_COMPUTE_TYPE=\"\${TATER_FASTER_WHISPER_COMPUTE_TYPE:-${compute_type}}\""
     say "export TATER_KOKORO_ENGINE=\"\${TATER_KOKORO_ENGINE:-auto}\""
     say "export TATER_LLAMA_CPP_SERVER_BIN=\"\${TATER_LLAMA_CPP_SERVER_BIN:-${LLAMA_CPP_SERVER_BIN}}\""
@@ -1612,6 +1684,8 @@ write_profile_env() {
       say "export PYTORCH_ENABLE_MPS_FALLBACK=\"\${PYTORCH_ENABLE_MPS_FALLBACK:-${torch_mps_fallback}}\""
     fi
     if [ "${profile}" = "nvidia" ]; then
+      say "export TATER_LLAMA_CPP_GPU_BACKEND=\"\${TATER_LLAMA_CPP_GPU_BACKEND:-cuda}\""
+      say "export TATER_SD_CUDA_BIN=\"\${TATER_SD_CUDA_BIN:-${TATER_SD_CUDA_BIN:-${SD_CUDA_DIR}/sd-cli}}\""
       say "export TATER_LLAMA_CPP_N_GPU_LAYERS=\"\${TATER_LLAMA_CPP_N_GPU_LAYERS:-auto}\""
       if [ "${nvidia_site_packages}" ]; then
         say "export LD_LIBRARY_PATH=\"${nvidia_site_packages}/nvidia/cublas/lib:${nvidia_site_packages}/nvidia/cuda_runtime/lib:${nvidia_site_packages}/nvidia/cuda_nvrtc/lib:${nvidia_site_packages}/nvidia/cudnn/lib:${nvidia_site_packages}/nvidia/curand/lib:${nvidia_site_packages}/nvidia/cusolver/lib:${nvidia_site_packages}/nvidia/cusparse/lib:${nvidia_site_packages}/nvidia/nvjitlink/lib:\${LD_LIBRARY_PATH:-}\""
@@ -1628,7 +1702,7 @@ write_profile_env() {
   } > "${PROFILE_ENV}"
 
   if [ "${strix_halo_full_offload}" = "1" ]; then
-    ok "Detected Strix Halo; llama.cpp target and draft models will fully offload to ROCm VRAM"
+    ok "Detected Strix Halo; llama.cpp target and draft models will fully offload to the GPU"
   fi
 
   printf '%s\n' "${profile}" > "${PROFILE_FILE}"
@@ -1645,6 +1719,7 @@ verify_install() {
     remote_only_default="1"
   fi
   TATER_LLAMA_CPP_SERVER_BIN="${LLAMA_CPP_SERVER_BIN}" \
+  TATER_LLAMA_CPP_GPU_BACKEND="${TATER_LLAMA_CPP_GPU_BACKEND:-${TATER_LLAMA_CPP_ROCM_BACKEND_SELECTED:-}}" \
   TATER_SETUP_PROFILE="${profile}" \
   TATER_SETUP_REQUIRE_LOCAL_LLM="${TATER_SETUP_REQUIRE_LOCAL_LLM:-${require_local_llm_default}}" \
   TATER_REMOTE_ONLY="${TATER_REMOTE_ONLY:-${remote_only_default}}" \
@@ -1655,6 +1730,7 @@ verify_install() {
   "${venv_python}" - <<'PY'
 import importlib.util
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -1735,7 +1811,23 @@ try:
 except Exception as exc:
     print(f"torch unavailable: {exc}")
 
-if setup_profile == "rocm" and not (cuda and hip):
+vulkan = False
+if setup_profile == "rocm" and os.getenv("TATER_LLAMA_CPP_GPU_BACKEND") == "vulkan":
+    try:
+        devices = subprocess.run([os.environ["TATER_LLAMA_CPP_SERVER_BIN"], "--list-devices"],
+                                 text=True, capture_output=True, timeout=20, check=True)
+        for row in (devices.stdout + "\n" + devices.stderr).splitlines():
+            if re.match(r"\s*Vulkan\d+:", row) and not re.search(r"llvmpipe|lavapipe|swiftshader|softpipe", row, re.I):
+                print(f"llama_server_gpu={row.strip()}")
+                vulkan = True
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Could not check Vulkan devices: {exc}")
+    if not vulkan:
+        print("WARNING No Vulkan GPU detected. Check the Vulkan driver and /dev/dri permissions.")
+
+if setup_profile == "rocm" and vulkan and not (cuda and hip):
+    print("WARNING PyTorch cannot access ROCm. PyTorch speech features will use CPU. Vulkan is available for llama.cpp.")
+elif setup_profile == "rocm" and not (cuda and hip):
     raise SystemExit(
         "The AMD profile installed, but PyTorch cannot access the GPU. Verify that the installed "
         "ROCm version supports this processor, that /dev/kfd is available, and that the current "
@@ -1821,10 +1913,10 @@ main() {
   info "Selected profile: ${BOLD}${profile}${RESET}"
 
   required_python_minor=""
-  if [ "${profile}" = "rocm" ] && [ -z "${TATER_ROCM_PYTORCH_INDEX_URL:-}" ] && is_amd_ryzen_ai_host && ! existing_rocm_environment_ready; then
+  if [ "${profile}" = "rocm" ] && [ -z "${TATER_ROCM_PYTORCH_INDEX_URL:-}" ] && ! existing_rocm_environment_ready; then
     required_python_minor="3.12"
-    info "Ryzen AI ROCm setup uses AMD's ROCm ${AMD_RYZEN_AI_ROCM_VERSION} package set with Python 3.12"
-    warn_if_unvalidated_ryzen_ai_os
+    info "AMD setup uses ROCm ${AMD_RYZEN_AI_ROCM_VERSION} with Python 3.12"
+    if is_amd_ryzen_ai_host; then warn_if_unvalidated_ryzen_ai_os; fi
   fi
   if [ "${profile}" = "rocm" ] && existing_rocm_environment_ready; then
     detected_python="${VENV_DIR}/bin/python"
@@ -1852,6 +1944,7 @@ main() {
     ensure_amd_gpu_device_access
   fi
   ensure_linux_build_tools "${profile}"
+  ensure_linux_media_dependencies "${profile}" || warn "Install the Vulkan runtime manually to enable AMD media acceleration."
   ensure_venv "${profile}" "${python_bin}" "${required_python_minor}"
   venv_python="${VENV_DIR}/bin/python"
   install_base "${venv_python}"

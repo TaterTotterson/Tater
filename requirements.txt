@@ -50,6 +50,8 @@ webrtcvad-wheels
 onnxruntime
 onnx-asr[hub]>=0.10.0
 torch
+# FastWan uses MLX on Apple Silicon starting with macOS 26 (Darwin 25).
+mlx==0.32.5 ; sys_platform == "darwin" and platform_machine == "arm64" and platform_release >= "25"
 torchinfo
 matplotlib
 psutil

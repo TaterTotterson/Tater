@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import ast
 import json
+from pathlib import Path
 import time
+from types import SimpleNamespace
+from typing import Any, Dict
 import unittest
 from unittest import mock
 
 from notify import core as notify_core
-from tater_voice import display_bus, display_feed, firmware, native_satellite
+from tater_voice import display_bus, display_feed, firmware, home, native_satellite
 
 
 class FakeRedis:
@@ -60,6 +64,76 @@ def weather_snapshot(**overrides):
 
 
 class DisplayWeatherTests(unittest.TestCase):
+    def test_crown_sensor_save_reloads_saved_selections_before_the_snapshot_rebuild(self) -> None:
+        selector = "native:crown-kitchen"
+        target = "native_crown_kitchen"
+        old_temp = "environment:ecowitt:old:tempf"
+        new_temp = "environment:ecowitt:new:tempf"
+        profile = {
+            "target": target,
+            "selector": selector,
+            "updated_at": 1,
+            "fields": [
+                {"key": "temp_out", "type": "select", "value": old_temp, "options": [{"value": new_temp}]},
+                {"key": "temp_in", "type": "select", "value": old_temp},
+                {"key": "room_temp_1", "type": "select", "value": ""},
+                {"key": "thermostat", "type": "select", "value": ""},
+            ],
+        }
+        cached = {
+            "ui": {"item_forms": [{"id": selector, "group": "satellite"}]},
+            "display_sensors": {"ready": True, "profiles": [profile]},
+        }
+        cache_meta = {"stale": False}
+        client = FakeRedis()
+        scheduler = mock.Mock()
+        action = "voice_display_sensors_save"
+        request = SimpleNamespace(action=action, payload={
+            "target": target,
+            "selector": selector,
+            "profile_kind": "native_screen",
+            "screen_target": "crown",
+            "slots": {"temp_out": new_temp, "temp_in": "", "room_temp_1": new_temp, "thermostat": "__none__"},
+        })
+        path = Path(__file__).resolve().parents[1] / "tater/web/application.py"
+        endpoints = [node for node in ast.parse(path.read_text()).body
+                     if isinstance(node, ast.FunctionDef)
+                     and node.name in {"run_voice_runtime_action", "get_voice_runtime_payload"}]
+        for endpoint in endpoints:
+            endpoint.decorator_list = []
+        namespace = {
+            "Any": Any, "Dict": Dict, "CoreTabActionRequest": SimpleNamespace, "HTTPException": RuntimeError,
+            "esphome_home_module": home, "redis_client": client, "system_task_manager": scheduler,
+            "_esphome_platform_tab_spec": dict, "_voice_satellite_snapshot_load": lambda: (cached, cache_meta),
+            "_voice_satellite_snapshot_invalidate": lambda: cache_meta.update(stale=True),
+            "VOICE_SATELLITE_SNAPSHOT_INTERVAL_SECONDS": 300,
+            "VOICE_SATELLITE_SNAPSHOT_DEBOUNCE_SECONDS": 1,
+        }
+        exec(compile(ast.Module(body=endpoints, type_ignores=[]), str(path), "exec"), namespace)
+
+        with (
+            mock.patch.object(firmware, "redis_client", client),
+            mock.patch.object(firmware, "_tater_display_base_url_for_selector", return_value=""),
+            mock.patch.object(firmware.display_bus, "request_display_refresh"),
+            mock.patch.object(home.native_satellite, "send_command", new=mock.Mock()),
+            mock.patch.object(home.native_satellite, "run_on_runtime_loop"),
+            mock.patch.object(home.native_satellite, "status_snapshot_sync", return_value={"clients": {}}),
+            mock.patch("tater_voice.display_climate.build_climate_summary", return_value={}),
+            mock.patch.object(display_feed, "build_weather_summary", return_value={}),
+            mock.patch.object(firmware, "_tater_sensor_select_state", side_effect=AssertionError("discovery ran")),
+        ):
+            self.assertTrue(namespace["run_voice_runtime_action"](request)["ok"])
+            self.assertTrue(cache_meta["stale"])
+            refreshed = namespace["get_voice_runtime_payload"]("satellites")["payload"]
+
+        scheduler.request_run_debounced.assert_called_once_with(
+            "satellite_ui_snapshot", reason=f"{action}-action", delay_seconds=1,
+        )
+        fields = refreshed["display_sensors"]["profiles"][0]["fields"]
+        self.assertEqual({field["key"]: field["value"] for field in fields}, request.payload["slots"])
+        self.assertEqual(fields[0]["options"], profile["fields"][0]["options"])
+        self.assertEqual(profile["fields"][0]["value"], old_temp)
+
     def test_native_screen_weather_carries_assistant_first_name(self) -> None:
         client = FakeRedis({"tater:first_name": "Jarvis"})
         with mock.patch.object(display_feed, "redis_client", client), mock.patch.object(
@@ -101,6 +175,67 @@ class DisplayWeatherTests(unittest.TestCase):
         self.assertGreater(result["clock_unix_ms"], 0)
         self.assertIsInstance(result["utc_offset_seconds"], int)
         self.assertTrue(result["timezone"])
+
+    def test_crown_uses_weather_underground_when_another_provider_updates_last(self) -> None:
+        selector = "native:crown-kitchen"
+        target = "native_crown_kitchen"
+        station = {
+            "provider": "wunderground",
+            "source_id": "wunderground:sensors",
+            "received_at": time.time(),
+            "readings": [
+                {"key": "temperature", "label": "Temperature", "category": "temperature", "value": 48.4, "unit": "F"},
+                {"key": "humidity", "label": "Humidity", "category": "humidity", "value": 80, "unit": "%"},
+                {"key": "wind_speed", "label": "Wind speed", "category": "wind_speed", "value": 3, "unit": "mph"},
+                {"key": "precipitation_rate", "label": "Rain rate", "category": "rain_rate", "value": 0, "unit": "in/h"},
+            ],
+        }
+        forecast = weather_snapshot()
+        saved_slots = {
+            slot: f"environment:wunderground:wunderground:sensors:{reading}"
+            for slot, reading in {
+                "temp_out": "temperature",
+                "humidity_out": "humidity",
+                "wind_speed": "wind_speed",
+                "rain_rate": "precipitation_rate",
+            }.items()
+        }
+        client = FakeRedis({
+            "environment:latest": forecast,
+            "environment:latest:weather_api": forecast,
+            "environment:latest:wunderground": station,
+        })
+        with (
+            mock.patch.object(firmware, "redis_client", client),
+            mock.patch.object(display_feed, "redis_client", client),
+            mock.patch.object(display_feed, "_environment_core_installed", return_value=True),
+            mock.patch.object(firmware, "_tater_display_base_url_for_selector", return_value=""),
+            mock.patch.object(display_bus, "request_display_refresh"),
+            mock.patch.object(native_satellite, "send_command", new=mock.Mock()),
+            mock.patch.object(native_satellite, "run_on_runtime_loop"),
+            mock.patch("tater_voice.display_climate.build_climate_summary", return_value={}),
+        ):
+            options = firmware._environment_sensor_options_from_core()
+            for source in saved_slots.values():
+                self.assertIn("Weather Underground", options[source]["label"])
+            result = firmware._save_display_sensor_profile({
+                "target": target,
+                "selector": selector,
+                "screen_target": "crown",
+                "slots": saved_slots,
+            })
+            self.assertTrue(result["ok"])
+            saved = json.loads(client.hget(firmware.DISPLAY_PROFILE_HASH_KEY, target))
+            self.assertEqual(saved_slots, saved["slots"])
+            weather_call, _ = native_satellite.send_command.call_args_list
+
+        device, command, weather = weather_call.args
+        self.assertEqual((selector, "display.weather"), (device, command))
+        self.assertEqual("48°", weather["temperature_text"])
+        self.assertEqual("80%", weather["humidity_text"])
+        self.assertEqual("3 mph", weather["wind_text"])
+        self.assertEqual("0 in/h", weather["rain_text"])
+        self.assertEqual("Partly cloudy", weather["condition"])
 
     def test_environment_weather_prefers_provider_daylight_flag(self) -> None:
         snapshot = weather_snapshot()
@@ -484,6 +619,8 @@ class DisplayWeatherTests(unittest.TestCase):
             firmware, "_apply_s3box_display_target"
         ) as apply_target, mock.patch.object(
             display_feed, "build_weather_summary", return_value={"available": True}
+        ), mock.patch(
+            "tater_voice.display_climate.build_climate_summary", return_value={"available": True}
         ), mock.patch.object(
             firmware.display_bus, "request_display_refresh", return_value={"ok": True}
         ), mock.patch.object(

@@ -58,6 +58,7 @@ export interface AppShellMountOptions {
   authenticate: (request: AppShellAuthRequest) => Promise<AppShellAuthState>;
   runtimeOptions: RuntimeStatusMountOptions;
   modelWarmupEndpoint?: string;
+  updatesEndpoint?: string;
   loadView: (view: AppView, options?: { refresh?: boolean }) => Promise<ShellViewDescriptor>;
   onViewChange?: (view: AppView) => void;
   onSidebarChange?: (collapsed: boolean) => void;

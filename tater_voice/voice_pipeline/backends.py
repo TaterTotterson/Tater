@@ -452,19 +452,27 @@ def _qwen3_asr_llama_cpp_drain_stream(stream: Any, target: List[str]) -> None:
         return
 
 
-def _qwen3_asr_llama_cpp_gpu_layers() -> int:
+def _llama_cpp_speech_gpu_layers(variable: str, *, native_detection: bool = False) -> int:
     vp = _vp()
-    selected = vp.normalize_speech_acceleration(
-        vp._voice_settings_with_shared_speech().get("VOICE_ACCELERATION")
-    )
-    if selected == "cpu":
+    # llama.cpp can use Vulkan even if the PyTorch ROCm runtime cannot load.
+    # Preserve the user's CPU choice and the per-model layer overrides.
+    if native_detection or os.getenv("TATER_LLAMA_CPP_GPU_BACKEND", "").strip().lower() == "vulkan":
+        selected = vp.normalize_speech_acceleration(
+            vp._voice_settings_with_shared_speech().get("VOICE_ACCELERATION")
+        )
+        if selected == "auto":
+            selected = vp.normalize_speech_acceleration(
+                os.getenv("TATER_SPEECH_ACCELERATION") or os.getenv("TATER_VOICE_ACCELERATION")
+            )
+        if selected == "cpu":
+            return 0
+    elif vp._effective_speech_acceleration() == "cpu":
         return 0
-    return vp._as_int(
-        os.getenv("TATER_QWEN3_ASR_LLAMA_CPP_N_GPU_LAYERS"),
-        999,
-        minimum=0,
-        maximum=999,
-    )
+    return vp._as_int(os.getenv(variable), 999, minimum=0, maximum=999)
+
+
+def _qwen3_asr_llama_cpp_gpu_layers() -> int:
+    return _llama_cpp_speech_gpu_layers("TATER_QWEN3_ASR_LLAMA_CPP_N_GPU_LAYERS", native_detection=True)
 
 
 def _qwen3_asr_llama_cpp_server_command(
@@ -742,15 +750,7 @@ def _voxtral_realtime_llama_cpp_runtime_snapshot() -> Dict[str, Any]:
 
 
 def _voxtral_realtime_llama_cpp_gpu_layers() -> int:
-    vp = _vp()
-    if vp._effective_speech_acceleration() == "cpu":
-        return 0
-    return vp._as_int(
-        os.getenv("TATER_VOXTRAL_REALTIME_LLAMA_CPP_N_GPU_LAYERS"),
-        999,
-        minimum=0,
-        maximum=999,
-    )
+    return _llama_cpp_speech_gpu_layers("TATER_VOXTRAL_REALTIME_LLAMA_CPP_N_GPU_LAYERS")
 
 
 def _voxtral_realtime_llama_cpp_server_command(
@@ -1018,15 +1018,7 @@ def _lfm3_audio_llama_cpp_runtime_snapshot() -> Dict[str, Any]:
 
 
 def _lfm3_audio_llama_cpp_gpu_layers() -> int:
-    vp = _vp()
-    if vp._effective_speech_acceleration() == "cpu":
-        return 0
-    return vp._as_int(
-        os.getenv("TATER_LFM3_AUDIO_LLAMA_CPP_N_GPU_LAYERS"),
-        999,
-        minimum=0,
-        maximum=999,
-    )
+    return _llama_cpp_speech_gpu_layers("TATER_LFM3_AUDIO_LLAMA_CPP_N_GPU_LAYERS")
 
 
 def _lfm3_audio_llama_cpp_server_command(

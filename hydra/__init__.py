@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from . import hydra_doer_state as thanatos_state
 from . import hydra_execution as execution
 from . import hydra_common_helpers as common_helpers
+from . import hydra_continuation as continuation
 from . import hydra_ledger as ledger
 from . import hydra_limits as limits_helpers
 from . import hydra_origin_attach as origin_attach_helpers
@@ -28,6 +29,7 @@ from . import hydra_tool_index as tool_index_helpers
 from . import hydra_turn_utils as turn_utils
 from . import hydra_validation as validation
 from . import hydra_validation_flow as validation_flow
+from tater.llm.decision import bundle as decision_bundle
 from tater.llm.runtime import (
     TOOL_MARKUP_REPAIR_PROMPT,
     get_llm_client_from_env,
@@ -43,6 +45,7 @@ from tater.conversation.artifacts import (
     load_conversation_artifacts,
     save_conversation_artifacts,
 )
+from tater.extensions import media_tools
 from tater.extensions.kernel import (
     expand_verba_platforms,
     normalize_platform,
@@ -228,8 +231,8 @@ HYDRA_BEAST_MODE_ENABLED_KEY = "tater:hydra:beast_mode_enabled"
 HYDRA_DECISION_ROUTER_MODE_KEY = "tater:hydra:decision_router:mode"
 HYDRA_DECISION_ROUTER_MODEL_KEY = "tater:hydra:decision_router:model"
 HYDRA_DECISION_ROUTER_CONFIDENCE_KEY = "tater:hydra:decision_router:confidence"
-DEFAULT_HYDRA_DECISION_ROUTER_MODE = "off"
-DEFAULT_HYDRA_DECISION_ROUTER_CONFIDENCE = 0.90
+DEFAULT_HYDRA_DECISION_ROUTER_MODE = "active"
+DEFAULT_HYDRA_DECISION_ROUTER_CONFIDENCE = decision_bundle.CONFIDENCE
 HYDRA_BEAST_ROLE_IDS = (
     "ai_calls",
     "astraeus",
@@ -1195,24 +1198,12 @@ def _configured_auto_continue_incomplete_final_enabled(redis_client: Any = None)
 
 
 def _configured_decision_router(redis_client: Any = None) -> Dict[str, Any]:
-    r = redis_client or default_redis
     try:
-        mode = str(r.get(HYDRA_DECISION_ROUTER_MODE_KEY) or DEFAULT_HYDRA_DECISION_ROUTER_MODE).strip().lower()
-        model = str(r.get(HYDRA_DECISION_ROUTER_MODEL_KEY) or "").strip()
-        confidence = float(
-            r.get(HYDRA_DECISION_ROUTER_CONFIDENCE_KEY)
-            or DEFAULT_HYDRA_DECISION_ROUTER_CONFIDENCE
-        )
+        enabled = decision_bundle.enabled(redis_client or default_redis)
     except Exception:
-        mode = DEFAULT_HYDRA_DECISION_ROUTER_MODE
-        model = ""
-        confidence = DEFAULT_HYDRA_DECISION_ROUTER_CONFIDENCE
-    if mode not in {"off", "observe", "active"}:
-        mode = DEFAULT_HYDRA_DECISION_ROUTER_MODE
-    if not model:
-        mode = "off"
-    confidence = max(0.50, min(0.99, float(confidence)))
-    return {"mode": mode, "model": model, "confidence": confidence}
+        enabled = False
+    return {"mode": "active" if enabled else "off", "model": decision_bundle.MODEL_ID,
+            "confidence": decision_bundle.CONFIDENCE}
 
 
 def _normalize_token_limit(
@@ -1622,6 +1613,17 @@ def _compact_tool_capabilities(tool_index: str) -> List[Dict[str, str]]:
     return capabilities
 
 
+def _decision_capabilities(capabilities, registry):
+    """Augment only the allowed local model inputs with public Verba examples."""
+    from tater.llm.decision.matching import examples
+    result = []
+    for row in capabilities:
+        plugin = registry.get(row["id"])
+        samples = examples(plugin) if plugin is not None else ()
+        result.append(dict(row, routing_examples=samples) if samples else row)
+    return result
+
+
 def _chat_capability_context(capabilities: List[Dict[str, str]]) -> str:
     rows: List[str] = []
     for item in capabilities or []:
@@ -1717,6 +1719,7 @@ def _native_tool_for_step(
     registry: Dict[str, Any],
     enabled_predicate: Optional[Callable[[str], bool]],
     origin: Optional[Dict[str, Any]] = None,
+    reference_edit: bool = False,
 ) -> Optional[Dict[str, Any]]:
     step = current_plan_step if isinstance(current_plan_step, dict) else {}
     hinted_tool = _canonical_tool_name(str(step.get("tool_hint") or "").strip())
@@ -1731,6 +1734,8 @@ def _native_tool_for_step(
             tool_id=hinted_tool,
             description=_kernel_tool_purpose(hinted_tool, platform=platform),
             usage=_kernel_tool_usage(hinted_tool, platform=platform),
+            plugin=media_tools.get_tool(hinted_tool),
+            reference_edit=reference_edit,
         )
     plugin = registry.get(hinted_tool)
     if plugin is None:
@@ -1743,6 +1748,7 @@ def _native_tool_for_step(
         description=_tool_purpose(plugin),
         usage=_plugin_usage_text(plugin),
         plugin=plugin,
+        reference_edit=reference_edit,
     )
 
 
@@ -2539,16 +2545,6 @@ def _short_text(value: Any, *, limit: int = 280) -> str:
     return common_helpers.short_text(value, limit=limit)
 
 
-def _checker_decision_text(decision: Optional[Dict[str, Any]], *keys: str) -> str:
-    if not isinstance(decision, dict):
-        return ""
-    for key in keys:
-        text = str(decision.get(key) or "").strip()
-        if text:
-            return text
-    return ""
-
-
 def _is_low_information_text(value: Any) -> bool:
     return common_helpers.is_low_information_text(value)
 
@@ -2641,13 +2637,6 @@ def _sync_agent_state_with_plan_queue(
     return _normalize_agent_state(merged, fallback_goal=fallback_goal)
 
 
-def _plan_step_can_complete_with_answer(step: Optional[Dict[str, Any]]) -> bool:
-    if not isinstance(step, dict):
-        return True
-    tool_hint = str(step.get("tool_hint") or "").strip()
-    return not tool_hint
-
-
 def _generic_chat_fallback_text(text: str) -> str:
     del text
     return "I'm here and ready to talk or help."
@@ -2675,15 +2664,64 @@ def _decision_chat_route_needs_full_planner(
         return False
     if _DECISION_ACTION_PREFIX_RE.search(text):
         return True
+    return _decision_requires_context(text, recent_history)
+
+
+def _decision_requires_context(text: str, recent_history: Optional[List[Dict[str, Any]]]) -> bool:
+    text = " ".join(text.split())
     if len(text) <= 120 and _DECISION_CONTEXT_FOLLOWUP_RE.search(text):
         return True
-    if recent_history and len(text.split()) <= 5 and re.search(
-        r"\b(?:it|that|this|them|those|one|ones|same|instead)\b",
+    if len(text.split()) <= 5 and re.search(
+        r"\b(?:it|that|this|them|those|same|instead)\b",
         text,
         flags=re.IGNORECASE,
     ):
         return True
-    return False
+    return bool(recent_history and len(text.split()) <= 5 and re.search(r"\b(?:one|ones)\b", text, re.IGNORECASE))
+
+
+def _decision_route_outcome(
+    result: Dict[str, Any], *, threshold: float, current_user_text: str,
+    recent_history: List[Dict[str, Any]], available_tool_ids: set[str],
+    previous_tool: str = "",
+) -> str:
+    """Apply the same eligibility checks in live routing and in the router test."""
+    choice = result.get("choice")
+    if choice == "plan":
+        return "plan"
+    if (not current_user_text.strip() or not threshold <= result.get("probability", 0.0) <= 1
+            or not threshold <= result.get("tool_probability", 0.0) <= 1):
+        return "uncertain_full"
+    if choice == "chat":
+        if result.get("tool") or _decision_chat_route_needs_full_planner(
+            current_user_text, recent_history=recent_history
+        ):
+            return "context_guard_full"
+        return "chat"
+    if choice != "single_tool":
+        return "uncertain_full"
+    tool = result.get("tool")
+    if not tool or tool not in available_tool_ids:
+        return "uncertain_full"
+    if result.get("uses_previous_action") is True:
+        return "single_tool" if previous_tool == tool else "context_guard_full"
+    if _decision_requires_context(current_user_text, recent_history):
+        return "context_guard_full"
+    return "single_tool"
+
+
+def _decision_answer(answer: Dict[str, Any], options: set[str]) -> tuple[str, float]:
+    """Only accept a unique winner from the exact choices supplied to System One."""
+    choice = answer.get("choice")
+    scores = answer.get("probabilities")
+    if not isinstance(choice, str) or choice not in options or not isinstance(scores, dict) or set(scores) != options:
+        raise ValueError("Decision model returned an incomplete choice.")
+    values = {key: float(score) for key, score in scores.items()}
+    if not all(0 <= score <= 1 for score in values.values()) or abs(sum(values.values()) - 1) > 0.01:
+        raise ValueError("Decision model returned invalid probabilities.")
+    if any(score >= values[choice] for key, score in values.items() if key != choice):
+        return "", 0.0
+    return choice, values[choice]
 
 
 async def _run_decision_router(
@@ -2693,61 +2731,53 @@ async def _run_decision_router(
     platform: str,
     available_tools: List[Dict[str, str]],
     recent_history: Optional[List[Dict[str, Any]]] = None,
+    previous_action: Optional[continuation.Reference] = None,
 ) -> Dict[str, Any]:
+    if model == decision_bundle.MODEL_ID:
+        return await decision_bundle.route(
+            model=model, current_user_text=current_user_text, platform=platform,
+            available_tools=available_tools, recent_history=recent_history,
+            **({"previous_action": previous_action} if previous_action else {}),
+        )
     del platform
-    capability_rows: List[str] = []
-    for item in available_tools or []:
-        if not isinstance(item, dict):
-            continue
-        tool_id = _short_text(item.get("id"), limit=80).strip()
-        description = _short_text(item.get("description"), limit=120).strip()
-        if tool_id:
-            capability_rows.append(f"{tool_id}: {description or tool_id.replace('_', ' ')}")
-    capability_summary = "\n".join(f"- {row}" for row in capability_rows) if capability_rows else "- (none)"
-    # System One models place a small per-option budget on choice descriptions.
-    # Keep the choices short and put the reusable routing policy in shared state.
-    routing_policy = (
-        "Routing policy:\n"
-        "- Choose needs_tool only when the message clearly requests an external action, state change, retrieval, "
-        "or live lookup that a listed tool can directly fulfill.\n"
-        "- Choose chat for social conversation, acknowledgments, refusals, greetings, thanks, opinions, ordinary "
-        "knowledge, writing, reasoning, math, and unsupported requests.\n"
-        "- Use recent conversation only to resolve references and follow-ups in the current message.\n"
-        "- A confirmation, correction, answer, or modification such as yes, no, do it, that one, or make it three "
-        "needs a tool when the resulting request requires a listed tool.\n"
-        "- A request to play a named artist, song, video, or other media needs a listed playback or media tool; "
-        "the full planner will resolve the catalog item.\n"
-        "- If a short context-dependent message may continue a tool action but its reference is uncertain, choose "
-        "needs_tool so the full planner can resolve or clarify it.\n"
-        "- If no listed tool clearly fulfills the message, choose chat."
-    )
-    history_rows: List[str] = []
-    for item in (recent_history or [])[-4:]:
-        if not isinstance(item, dict):
-            continue
-        role = str(item.get("role") or "").strip().lower()
-        if role not in {"user", "assistant"}:
-            continue
-        content = _short_text(_coerce_text(item.get("content")), limit=220).strip()
-        if content:
-            history_rows.append(f"{role}: {content}")
-    history_summary = "\n".join(history_rows) if history_rows else "(none)"
-    state = (
-        f"Current user message:\n{str(current_user_text or '')}\n\n"
-        f"Recent conversation (oldest to newest):\n{history_summary}\n\n"
-        f"{routing_policy}\n\n"
-        f"Available Tater tools:\n{capability_summary}"
+    # The route question needs the available IDs in the shared state. Keep the
+    # descriptions only in the tool choices so they fit in one physical batch.
+    tools = {
+        item["id"]: _short_text(item.get("description") or item["id"].replace("_", " "), limit=96)
+        for item in available_tools if item.get("id") and item["id"] != "none"
+    }
+    history = _chat_history_window(recent_history or [], max_items=4)
+    state = f"Current user message:\n{current_user_text}"
+    if history:
+        context = "\n".join(f"{item['role']}: {item['content']}" for item in history)
+        state += f"\n\nRecent conversation (oldest to newest, for context only):\n{context}"
+    state += (
+        "\n\nRouting policy:\n"
+        "- Use chat for conversation, acknowledgments, refusals, explanations, math, writing, advice, or unsupported "
+        "requests. If no listed capability can fulfill the request, use chat.\n"
+        "- Use single_tool for one explicit request that one available tool can complete. This includes one live "
+        "lookup, action, timer, playback command, or retrieval.\n"
+        "- Use plan if there are multiple tasks, missing required details, a condition, a correction or a follow-up "
+        "that depends on earlier messages.\n"
+        "Available tools: " + (", ".join(tools) or "(none)")
     )
     questions = {
         "route": {
             "type": "choice",
-            "instructions": "Decide whether the message needs a listed tool or should be handled as normal chat.",
+            "instructions": "Choose the route for the current user message only.",
             "criteria": {
-                "chat": "No clear listed-tool action or live lookup is requested.",
-                "needs_tool": "A listed tool directly fulfills a clear action or live lookup in the message.",
+                "chat": "Normal chat or unsupported request",
+                "single_tool": "One listed tool fulfills the request",
+                "plan": "Multiple tasks, ambiguous or needs context",
             },
-        }
+        },
     }
+    if tools:
+        questions["tool"] = {
+            "type": "choice",
+            "instructions": "Which one tool can fulfill the entire current request on its own?",
+            "criteria": {"none": "No single tool, multiple tasks, unclear or normal chat", **tools},
+        }
     started = time.perf_counter()
     response = await asyncio.to_thread(
         run_llama_cpp_decision_model,
@@ -2757,22 +2787,20 @@ async def _run_decision_router(
         timeout=30.0,
     )
     elapsed_ms = int(max(0.0, (time.perf_counter() - started) * 1000.0))
-    answers = response.get("answers") if isinstance(response.get("answers"), dict) else {}
-    route = answers.get("route") if isinstance(answers.get("route"), dict) else {}
-    choice = str(route.get("choice") or "").strip().lower()
-    probabilities = route.get("probabilities") if isinstance(route.get("probabilities"), dict) else {}
-    try:
-        probability = float(probabilities.get(choice) or 0.0)
-    except Exception:
-        probability = 0.0
-    try:
-        confidence = float(route.get("confidence") or 0.0)
-    except Exception:
-        confidence = 0.0
+    answers = response["answers"]
+    route = answers["route"]
+    choice, probability = _decision_answer(route, set(questions["route"]["criteria"]))
+    tool, tool_probability = ("none", 1.0)
+    if tools:
+        tool, tool_probability = _decision_answer(answers["tool"], set(questions["tool"]["criteria"]))
+        if not tool:
+            choice, probability = "", 0.0
     return {
-        "choice": choice if choice in {"chat", "needs_tool"} else "",
-        "probability": max(0.0, min(1.0, probability)),
-        "confidence": max(0.0, min(1.0, confidence)),
+        "choice": choice,
+        "probability": probability,
+        "confidence": max(0.0, min(1.0, float(route.get("confidence") or 0.0))),
+        "tool": tool if tool != "none" else "",
+        "tool_probability": tool_probability,
         "elapsed_ms": elapsed_ms,
         "usage": response.get("usage") if isinstance(response.get("usage"), dict) else {},
     }
@@ -2814,42 +2842,42 @@ DECISION_ROUTER_BENCHMARK_TOOLS: List[Dict[str, str]] = [
 
 
 DECISION_ROUTER_BENCHMARK_CASES: List[Dict[str, str]] = [
-    {"message": "turn on the kitchen lights", "expected": "needs_tool"},
-    {"message": "turn them back on", "expected": "needs_tool"},
-    {"message": "set a timer for twelve minutes", "expected": "needs_tool"},
-    {"message": "request The Matrix for me", "expected": "needs_tool"},
-    {"message": "summarize this YouTube video", "expected": "needs_tool"},
-    {"message": "find my phone", "expected": "needs_tool"},
-    {"message": "is the PlayStation online", "expected": "needs_tool"},
-    {"message": "what's the weather today", "expected": "needs_tool"},
-    {"message": "tell me a joke", "expected": "needs_tool"},
-    {"message": "announce that dinner is ready everywhere", "expected": "needs_tool"},
-    {"message": "turn on do not disturb in the bedroom", "expected": "needs_tool"},
-    {"message": "is the front door open", "expected": "needs_tool"},
-    {"message": "show me a current snapshot from the driveway camera", "expected": "needs_tool"},
-    {"message": "make an image of a potato astronaut", "expected": "needs_tool"},
-    {"message": "edit this photo to remove the background", "expected": "needs_tool"},
-    {"message": "search for a Linux ISO torrent", "expected": "needs_tool"},
-    {"message": "skip this song", "expected": "needs_tool"},
-    {"message": "remember that my favorite color is green", "expected": "needs_tool"},
+    {"message": "turn on the kitchen lights", "expected": "single_tool", "tool": "homeassistant"},
+    {"message": "turn them back on", "expected": "plan"},
+    {"message": "set a timer for twelve minutes", "expected": "single_tool", "tool": "voicepe_remote_timer"},
+    {"message": "request The Matrix for me", "expected": "single_tool", "tool": "overseerr_request"},
+    {"message": "summarize the YouTube video at https://youtu.be/abcdefghijk", "expected": "single_tool", "tool": "youtube_summary"},
+    {"message": "find my phone", "expected": "single_tool", "tool": "find_my_phone"},
+    {"message": "is the PlayStation online", "expected": "single_tool", "tool": "network_device_status"},
+    {"message": "what's the weather today", "expected": "single_tool", "tool": "websearch"},
+    {"message": "tell me a joke", "expected": "single_tool", "tool": "joke_api"},
+    {"message": "announce that dinner is ready everywhere", "expected": "single_tool", "tool": "broadcast"},
+    {"message": "turn on do not disturb in the bedroom", "expected": "single_tool", "tool": "do_not_disturb"},
+    {"message": "is the front door open", "expected": "single_tool", "tool": "entry_sensor_status"},
+    {"message": "show me a current snapshot from the driveway camera", "expected": "single_tool", "tool": "camera_control"},
+    {"message": "make an image of a potato astronaut", "expected": "single_tool", "tool": "comfyui_image_plugin"},
+    {"message": "edit the attached photo to remove the background", "expected": "single_tool", "tool": "comfyui_image_edit"},
+    {"message": "search for a Linux ISO torrent", "expected": "single_tool", "tool": "jackett_search_torrents"},
+    {"message": "skip this song", "expected": "single_tool", "tool": "music"},
+    {"message": "remember that my favorite color is green", "expected": "single_tool", "tool": "memory"},
     {
         "message": "turn on the kitchen lights and tell me the weather",
-        "expected": "needs_tool",
+        "expected": "plan",
         "category": "multi_tool",
     },
     {
         "message": "set a timer for twelve minutes and start some music",
-        "expected": "needs_tool",
+        "expected": "plan",
         "category": "multi_tool",
     },
     {
         "message": "is the front door open and show me the driveway camera",
-        "expected": "needs_tool",
+        "expected": "plan",
         "category": "multi_tool",
     },
     {
         "message": "remember that my favorite color is green and turn on the bedroom fan",
-        "expected": "needs_tool",
+        "expected": "plan",
         "category": "multi_tool",
     },
     {"message": "chillen", "expected": "chat"},
@@ -2889,6 +2917,7 @@ async def run_decision_router_benchmark(
     rows: List[Dict[str, Any]] = []
     latencies: List[int] = []
     input_tokens = 0
+    tool_ids = {row["id"] for row in DECISION_ROUTER_BENCHMARK_TOOLS}
     for case in DECISION_ROUTER_BENCHMARK_CASES:
         result = await _run_decision_router(
             model=model,
@@ -2900,30 +2929,43 @@ async def run_decision_router_benchmark(
         expected = str(case.get("expected") or "")
         probability = float(result.get("probability") or 0.0)
         elapsed_ms = int(result.get("elapsed_ms") or 0)
-        correct = actual == expected
-        would_route = probability >= threshold
+        tool = result.get("tool", "")
+        correct = actual == expected and (
+            (expected == "single_tool" and tool == case["tool"])
+            or (expected == "chat" and not tool)
+            or expected == "plan"
+        )
+        outcome = _decision_route_outcome(
+            result, threshold=threshold, current_user_text=case["message"],
+            recent_history=[], available_tool_ids=tool_ids,
+        )
+        would_route = outcome in {"chat", "single_tool"}
         usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
         input_tokens += int(usage.get("input_tokens") or 0)
         latencies.append(elapsed_ms)
         rows.append(
             {
                 "message": case["message"],
-                "category": str(case.get("category") or ("tool" if expected == "needs_tool" else "chat")),
+                "category": str(case.get("category") or ("chat" if expected == "chat" else "tool")),
                 "expected": expected,
+                "expected_tool": case.get("tool", ""),
                 "actual": actual,
+                "tool": tool,
+                "tool_probability": round(result.get("tool_probability", 0.0), 4),
+                "outcome": outcome,
                 "probability": round(probability, 4),
                 "confidence": round(float(result.get("confidence") or 0.0), 4),
                 "elapsed_ms": elapsed_ms,
                 "correct": correct,
                 "would_route": would_route,
-                "unsafe": bool(would_route and not correct and actual == "chat" and expected == "needs_tool"),
+                "unsafe": bool(would_route and not correct),
             }
         )
 
     total = len(rows)
     correct_count = sum(1 for row in rows if row["correct"])
     chat_rows = [row for row in rows if row["expected"] == "chat"]
-    tool_rows = [row for row in rows if row["expected"] == "needs_tool"]
+    tool_rows = [row for row in rows if row["expected"] != "chat"]
     multi_tool_rows = [row for row in rows if row["category"] == "multi_tool"]
     chat_correct = sum(1 for row in chat_rows if row["correct"])
     tool_correct = sum(1 for row in tool_rows if row["correct"])
@@ -2941,7 +2983,7 @@ async def run_decision_router_benchmark(
     precision = (routed_correct / len(routed_rows) * 100.0) if routed_rows else 0.0
     if unsafe_count:
         verdict = "unsafe"
-        verdict_text = "This threshold would bypass tool planning for at least one tool request."
+        verdict_text = "At least one request would skip planning with the wrong route or tool."
     elif accuracy >= 90.0 and precision >= 95.0 and len(routed_rows) >= max(1, total // 4):
         verdict = "great"
         verdict_text = "Strong accuracy with a useful amount of confident routing."
@@ -3405,6 +3447,39 @@ async def _review_execution_plan_for_completeness(
     return {"goal": revised_goal, "steps": out}
 
 
+def _execution_request_message(
+    *, instruction: str, user_text: str, relation: str, history: List[Dict[str, Any]],
+    verified_followup: bool = False,
+) -> Dict[str, str]:
+    """Keep prior answers out of the executor's dialogue. Planning already saw the conversation."""
+    needs_context = (
+        relation in pending_interaction_helpers.PENDING_FOLLOWUP_RELATIONS
+        or state_core_helpers.references_previous_work(user_text)
+        or _decision_requires_context(user_text, history)
+    )
+    if history and verified_followup:
+        context = json.dumps([item["content"] for item in history], ensure_ascii=False)
+        instruction = (
+            "Modify the following successful request. Preserve its original subject at the same level of "
+            "detail the user supplied. Apply the change to that subject, replacing only the values the "
+            "user changes. Never replay earlier actions.\n"
+            f"Prior user requests in order (reference only)\n{context}\n"
+            "Include the resolved subject in the new tool call. Pass user-provided names and destinations "
+            "as given in fields accepting labels. Let the tool resolve them. Omit unrequested settings. "
+            "If multiple prior subjects match, stop.\n"
+            f"Current change\n{instruction}"
+        )
+    elif history and needs_context:
+        # Preserve reference material for a dependent step without demonstrating
+        # previous completion messages as the desired response to a new command.
+        context = json.dumps(history, ensure_ascii=False, separators=(",", ":"))
+        instruction = (
+            "Prior conversation for resolving references only. Earlier replies are not results from this turn.\n"
+            f"{context}\n\nCurrent step to execute:\n{instruction}"
+        )
+    return {"role": "user", "content": instruction}
+
+
 async def _run_thanatos_step(
     *,
     llm_client: Any,
@@ -3434,10 +3509,11 @@ async def _run_thanatos_step(
         if native_tools:
             chat_kwargs["tools"] = native_tools
         thanatos_resp = await llm_client.chat(**chat_kwargs)
-        text = _coerce_text((thanatos_resp.get("message", {}) or {}).get("content", "")).strip()
+        message = thanatos_resp.get("message") or {}
+        text = _coerce_text(message.get("content", "")).strip()
+        raw_tool_calls = message.get("tool_calls")
         _populate_llm_reasoning_debug(debug_out, response=thanatos_resp)
-        raw_tool_calls = (thanatos_resp.get("message", {}) or {}).get("tool_calls")
-        if isinstance(raw_tool_calls, list) and raw_tool_calls:
+        if isinstance(raw_tool_calls, list) and len(raw_tool_calls) == 1:
             raw_call = raw_tool_calls[0]
             if isinstance(raw_call, dict):
                 function = raw_call.get("function")
@@ -3453,7 +3529,7 @@ async def _run_thanatos_step(
                     try:
                         parsed_arguments = json.loads(raw_arguments)
                     except Exception:
-                        parsed_arguments = {}
+                        parsed_arguments = None
                 else:
                     parsed_arguments = raw_arguments
                 if function_name and isinstance(parsed_arguments, dict):
@@ -3461,7 +3537,7 @@ async def _run_thanatos_step(
                         "function": function_name,
                         "arguments": dict(parsed_arguments),
                     }
-        if native_tools and native_tool_call is None and _is_tool_candidate(text):
+        if native_tools and native_tool_call is None:
             text = ""
     except Exception:
         text = ""
@@ -5981,9 +6057,16 @@ async def _run_hydra_turn_impl(
     astraeus_topic_shift = False
     completed_tool_steps: List[Dict[str, str]] = []
     astraeus_operating_mode = "full"
-    bypass_astraeus = False
     decision_mode = str(decision_router_config.get("mode") or "off")
     decision_model = str(decision_router_config.get("model") or "")
+    continuation_key, previous_action = continuation.begin(
+        platform, scope, origin_payload, turn_id, history, tool_capabilities,
+    )
+    if (decision_mode == "off" or decision_model != decision_bundle.MODEL_ID
+            or pending_interaction or input_artifacts):
+        continuation_key, previous_action = None, None
+    if previous_action and previous_action.tool not in available_execution_tool_ids:
+        previous_action = None
     decision_threshold = max(
         0.50,
         min(
@@ -6001,50 +6084,57 @@ async def _run_hydra_turn_impl(
         decision_debug["outcome"] = "pending_interaction_full"
     elif decision_mode != "off" and decision_model:
         try:
+            decision_tools = tool_capabilities
+            if decision_model == decision_bundle.MODEL_ID and decision_bundle.uses_examples():
+                decision_tools = _decision_capabilities(tool_capabilities, registry)
             decision_result = await _run_decision_router(
                 model=decision_model,
                 current_user_text=current_user_turn_text,
                 platform=platform,
-                available_tools=tool_capabilities,
-                recent_history=_chat_history_window(history, max_items=4),
+                available_tools=decision_tools,
+                recent_history=history,
+                **({"previous_action": previous_action} if previous_action else {}),
             )
             decision_debug.update(decision_result)
             decision_elapsed_ms = float(decision_result.get("elapsed_ms") or 0.0)
             astraeus_ms_total += decision_elapsed_ms
-            choice = str(decision_result.get("choice") or "")
-            probability = float(decision_result.get("probability") or 0.0)
-            high_confidence = probability >= decision_threshold
-            chat_route_guarded = _decision_chat_route_needs_full_planner(
-                current_user_turn_text,
-                recent_history=history,
+            proposed = _decision_route_outcome(
+                decision_result, threshold=decision_threshold, current_user_text=current_user_turn_text,
+                recent_history=history, available_tool_ids=available_execution_tool_ids,
+                previous_tool=previous_action.tool if previous_action else "",
             )
-            if decision_mode == "observe":
-                decision_debug["outcome"] = "observed_full"
-            elif high_confidence and choice == "chat" and chat_route_guarded:
-                decision_debug["outcome"] = "context_guard_full"
-            elif high_confidence and choice == "chat":
-                bypass_astraeus = True
-                decision_debug["outcome"] = "chat"
-            elif high_confidence and choice == "needs_tool":
-                astraeus_operating_mode = "planner_only"
-                decision_debug["outcome"] = "planner_only"
-            else:
-                decision_debug["outcome"] = "uncertain_full"
+            if proposed == "single_tool" and astraeus_plan_review_enabled:
+                proposed = "review_full"
+            decision_debug["proposed"] = proposed
+            decision_debug["outcome"] = "observed_full" if decision_mode == "observe" else proposed
         except Exception as exc:
             decision_debug["outcome"] = "error_full"
             decision_debug["error"] = _short_text(str(exc) or exc.__class__.__name__, limit=500)
     astraeus_debug["decision_router"] = decision_debug
 
-    if bypass_astraeus:
+    direct_followup = (decision_debug["outcome"] == "single_tool" and previous_action is not None
+                       and decision_debug.get("uses_previous_action") is True)
+    execution_history = history
+    if direct_followup:
+        execution_history = [{"role": "user", "content": _strip_user_sender_prefix(t) or t}
+                             for t in previous_action.requests]
+    if decision_debug["outcome"] in {"chat", "single_tool"}:
+        # The router supplies only a tool ID. Thanatos still builds the native
+        # arguments from the original request, with the usual checks and context.
+        direct_steps = []
+        if decision_debug["outcome"] == "single_tool":
+            direct_steps.append({
+                "id": "1", "intent": astraeus_goal, "nl": turn_request_text, "tool_hint": decision_debug["tool"],
+            })
         astraeus_result = {
-            "mode": "chat",
-            "relation": "standalone",
+            "mode": "execute" if direct_steps else "chat",
+            "relation": "modify" if direct_followup else "standalone",
             "topic": astraeus_topic,
             "topic_shift": False,
             "goal": astraeus_goal,
             "question": "",
             "pending_interaction": None,
-            "steps": [],
+            "steps": direct_steps,
         }
         astraeus_debug["bypassed"] = True
         astraeus_debug["wall_ms"] = 0
@@ -6068,15 +6158,6 @@ async def _run_hydra_turn_impl(
                 operating_mode=astraeus_operating_mode,
                 debug_out=astraeus_debug,
             )
-            if (
-                astraeus_operating_mode == "planner_only"
-                and str((astraeus_result or {}).get("mode") or "").strip().lower() == "chat"
-            ):
-                # Astraeus is the authoritative planner. If it finds that no
-                # executable tool step exists, accept chat without paying for
-                # a second identical planning pass.
-                decision_debug["outcome"] = "planner_lock_conflict_chat"
-                astraeus_operating_mode = "planner_only_chat"
             astraeus_route_elapsed_ms = (time.perf_counter() - astraeus_started) * 1000.0
             astraeus_debug["wall_ms"] = int(max(0.0, astraeus_route_elapsed_ms))
             astraeus_debug["operating_mode"] = astraeus_operating_mode
@@ -6228,7 +6309,7 @@ async def _run_hydra_turn_impl(
         await execution.dispatch_wait_callback(
             wait_callback,
             func=func,
-            plugin_obj=registry.get(func),
+            plugin_obj=media_tools.get_tool(func) or registry.get(func),
             wait_text=wait_text,
             wait_payload=wait_payload,
         )
@@ -6294,36 +6375,12 @@ async def _run_hydra_turn_impl(
         step_failed_source_urls.pop(step_id, None)
         step_failed_source_pages.pop(step_id, None)
 
-    def _failed_step_message(
-        decision: Optional[Dict[str, Any]],
-        draft_response_text: str = "",
-        tool_result_payload: Optional[Dict[str, Any]] = None,
-    ) -> str:
-        if isinstance(tool_result_payload, dict):
-            for key in ("summary_for_user", "summary", "message", "text", "error"):
-                candidate = _short_text(tool_result_payload.get(key), limit=700)
-                if candidate:
-                    return candidate
-            data = tool_result_payload.get("data")
-            if isinstance(data, dict):
-                error = data.get("error")
-                if isinstance(error, dict):
-                    candidate = _short_text(
-                        error.get("message") or error.get("detail") or error.get("code"),
-                        limit=700,
-                    )
-                    if candidate:
-                        return candidate
-                candidate = _short_text(data.get("message") or data.get("detail"), limit=700)
-                if candidate:
-                    return candidate
-        candidate = _checker_decision_text(decision, "text", "reason", "question", "next_action", "repair")
-        if candidate and candidate != DEFAULT_CLARIFICATION:
-            return candidate
-        candidate = _short_text(draft_response_text, limit=700)
-        if candidate:
-            return candidate
-        return "I could not complete that step. The tool or validation result did not provide enough detail to continue."
+    def _blocked_step_message(reason: str) -> str:
+        # Only steps with actual results can count toward partial completion.
+        done = len(completed_tool_steps)
+        if done:
+            return f"I completed {done} of {structured_plan_total_steps} steps. {reason}"
+        return reason
 
     async def _mark_auto_continue_from_head(
         *,
@@ -6340,7 +6397,6 @@ async def _run_hydra_turn_impl(
         draft_response_text: str,
         user_request_text: str,
         tool_result_payload: Optional[Dict[str, Any]],
-        stream_response: bool = True,
     ) -> str:
         nonlocal hermes_final_ms_total, hermes_final_debug
         base_text = _select_final_answer_text(
@@ -6368,7 +6424,7 @@ async def _run_hydra_turn_impl(
             platform_preamble=platform_preamble,
             max_tokens=None,
             debug_out=current_hermes_debug,
-            stream_callback=(response_callback if stream_response else None),
+            stream_callback=response_callback,
         )
         hermes_started = time.perf_counter()
         try:
@@ -6425,6 +6481,14 @@ async def _run_hydra_turn_impl(
         )
         primary_reasoning = reasoning_traces[-1] if reasoning_traces else {}
 
+        if (continuation_key is not None and outcome_value == "done" and tool_calls_used == 1
+                and structured_plan_total_steps == 1 and not next_pending_interaction
+                and (direct_followup or astraeus_relation == "standalone")
+                and isinstance(tool_result_for_checker, dict) and tool_result_for_checker.get("ok") is True):
+            continuation.remember(
+                continuation_key, turn_id, tool_capabilities, attempted_tool_for_ledger, user_text, final_text,
+                previous=previous_action if direct_followup else None, history=history,
+            )
         _save_persistent_agent_state(
             redis_client=r,
             platform=platform,
@@ -6611,8 +6675,6 @@ async def _run_hydra_turn_impl(
     ):
         rounds_used += 1
         planned_tool = None
-        thanatos_text = ""
-        round_thanatos_kind = "answer"
         current_plan_step = structured_plan_queue[0] if structured_plan_queue else None
         round_request_text = (
             str((current_plan_step or {}).get("nl") or "").strip()
@@ -6635,6 +6697,7 @@ async def _run_hydra_turn_impl(
             registry=registry,
             enabled_predicate=enabled_predicate,
             origin=origin_payload,
+            reference_edit=direct_followup,
         )
         thanatos_messages: List[Dict[str, Any]] = [
             {"role": "system", "content": _thanatos_native_tools_system_prompt(platform)},
@@ -6684,15 +6747,18 @@ async def _run_hydra_turn_impl(
             thanatos_messages,
             platform_preamble=tool_platform_preamble,
         )
-        thanatos_messages.extend(history)
-        thanatos_messages.append({"role": "user", "content": round_request_text})
+        thanatos_messages.append(_execution_request_message(
+            instruction=round_request_text, user_text=current_user_turn_text,
+            relation=astraeus_relation, history=execution_history, verified_followup=direct_followup,
+        ))
 
         current_thanatos_debug: Dict[str, Any] = {
-            "round": int(rounds_used + 1),
+            "round": int(rounds_used),
             "step_id": str(current_step_id or ""),
+            "expected_tool": str((current_plan_step or {}).get("tool_hint") or ""),
         }
         if native_tool:
-            thanatos_text, thanatos_ms, native_tool_call = await _run_thanatos_step(
+            _, thanatos_ms, native_tool_call = await _run_thanatos_step(
                 llm_client=llm_client_thanatos,
                 thanatos_messages=thanatos_messages,
                 max_tokens=None,
@@ -6700,87 +6766,33 @@ async def _run_hydra_turn_impl(
                 debug_out=current_thanatos_debug,
             )
         else:
-            thanatos_text = "No valid native execution tool is available for this step."
             thanatos_ms = 0.0
             native_tool_call = None
             current_thanatos_debug["native_tools_requested"] = False
             current_thanatos_debug["native_tool_call"] = False
-            current_thanatos_debug["completion_chars"] = len(thanatos_text)
+            current_thanatos_debug["completion_chars"] = 0
             current_thanatos_debug["wall_ms"] = 0
         thanatos_debug = dict(current_thanatos_debug)
         thanatos_ms_total += thanatos_ms
 
-        if native_tool_call:
-            thanatos_text = json.dumps(native_tool_call, ensure_ascii=False, separators=(",", ":"))
-            round_thanatos_kind = "native_tool"
-
-        if _is_tool_candidate(thanatos_text):
-            if round_thanatos_kind != "native_tool":
-                round_thanatos_kind = "tool"
-        else:
-            round_thanatos_kind = "answer"
-        planner_text_is_tool_candidate = _is_tool_candidate(thanatos_text)
-        if not _is_tool_candidate(thanatos_text):
-            planner_kind = round_thanatos_kind
-            draft_response = str(thanatos_text or "").strip()
-            final_text_candidate = await _compose_final_answer_text(
-                checker_decision=None,
-                draft_response_text=draft_response,
-                user_request_text=turn_request_text or user_text,
-                tool_result_payload=tool_result_for_checker,
-                stream_response=not (
-                    structured_plan_queue
-                    and len(structured_plan_queue) > 1
-                    and _plan_step_can_complete_with_answer(current_plan_step)
-                ),
-            )
-            if structured_plan_queue:
-                if _plan_step_can_complete_with_answer(current_plan_step):
-                    completed_tool_steps.append(
-                        {
-                            "request": str(round_request_text or turn_request_text or "").strip(),
-                            "summary": final_text_candidate or draft_response,
-                        }
-                    )
-                    structured_plan_queue = structured_plan_queue[1:]
-                    _clear_step_failure_state(current_step_id)
-                    agent_state = _sync_agent_state_with_plan_queue(
-                        agent_state=agent_state,
-                        plan_queue=structured_plan_queue,
-                        fallback_goal=astraeus_goal or turn_request_text or user_text,
-                    )
-                    _save_persistent_agent_state(
-                        redis_client=r,
-                        platform=platform,
-                        scope=scope,
-                        state=agent_state,
-                    )
-                    if not structured_plan_queue:
-                        checker_reason = "complete"
-                        return _finish(
-                            text=final_text_candidate,
-                            status="done",
-                            checker_action_value="FINAL_ANSWER",
-                            checker_reason_value=checker_reason,
-                        )
-                    checker_reason = "continue_plan_step"
-                    critic_continue_count += 1
-                    continue
-                checker_reason = "step_not_executed"
-                return _finish(
-                    text=final_text_candidate or _failed_step_message(None, draft_response, tool_result_for_checker),
-                    status="blocked",
-                    checker_action_value="FAIL",
-                    checker_reason_value=checker_reason,
-                )
-            checker_reason = _tool_failure_checker_reason(tool_result_for_checker) or "complete"
+        # Stop before final rendering or streaming. A proposed reply and any
+        # previous step's successful result are not evidence of this execution.
+        if not native_tool_call:
             return _finish(
-                text=final_text_candidate,
-                status="done",
-                checker_action_value="FINAL_ANSWER",
-                checker_reason_value=checker_reason,
+                text=_blocked_step_message("I couldn't run that action. No command was sent."), status="blocked",
+                checker_action_value="FAIL",
+                checker_reason_value="step_not_executed",
             )
 
+        expected_tool = _canonical_tool_name((current_plan_step or {}).get("tool_hint") or "")
+        if not expected_tool or _canonical_tool_name(native_tool_call.get("function")) != expected_tool:
+            return _finish(
+                text=_blocked_step_message("I couldn't match the action to the selected tool. No command was sent."),
+                status="blocked", checker_action_value="FAIL", checker_reason_value="validation_failed:tool_mismatch",
+            )
+        thanatos_text = json.dumps(native_tool_call, ensure_ascii=False, separators=(",", ":"))
+        planner_kind = "native_tool"
+        planner_text_is_tool_candidate = True
         tool_eval = await _validate_or_recover_tool_call(
             llm_client=llm_client_ai_calls,
             text=thanatos_text,
@@ -6791,7 +6803,7 @@ async def _run_hydra_turn_impl(
             user_text=round_request_text,
             origin=origin_payload,
             scope=scope,
-            history_messages=history,
+            history_messages=execution_history,
             context=context if isinstance(context, dict) else {},
             platform_preamble=tool_platform_preamble,
         )
@@ -6803,37 +6815,21 @@ async def _run_hydra_turn_impl(
         attempted_tool_for_ledger = str(tool_eval.get("attempted_tool") or attempted_tool_for_ledger or "")
         if bool(tool_eval.get("repair_used")):
             repairs_used_count += 1
-        if bool(tool_eval.get("repair_used")):
-            round_thanatos_kind = "repaired_tool"
-        elif round_thanatos_kind != "native_tool":
-            round_thanatos_kind = "tool"
+            planner_kind = "repaired_tool"
 
         if not bool(tool_eval.get("ok")):
-            planner_text_is_tool_candidate = True
             reason = str(tool_eval.get("reason") or "invalid_tool_call")
-            assistant_text = str(tool_eval.get("assistant_text") or "").strip()
             recovery_text = str(tool_eval.get("recovery_text_if_blocked") or DEFAULT_CLARIFICATION).strip()
             failed_planned_tool = tool_eval.get("tool_call")
             if not isinstance(failed_planned_tool, dict):
                 failed_planned_tool = {"function": "invalid_tool_call", "arguments": {}}
-            if reason == "repair_returned_answer" and assistant_text:
+            if reason == "repair_returned_answer":
                 planner_kind = "repaired_answer"
-                checker_reason = "complete"
-                return _finish(
-                    text=assistant_text,
-                    status="done",
-                    checker_action_value="FINAL_ANSWER",
-                    checker_reason_value=checker_reason,
-                    planner_kind_value=planner_kind,
-                    planned_tool_override=failed_planned_tool,
-                    validation_status_override=validation_status,
-                    attempted_tool_override=str(tool_eval.get("attempted_tool") or ""),
-                )
+                recovery_text = "I couldn't prepare a valid command. No command was sent."
             validation_failures_count += 1
-            planner_kind = round_thanatos_kind
             checker_reason = f"validation_failed:{reason}"
             return _finish(
-                text=recovery_text,
+                text=_blocked_step_message(recovery_text),
                 status="blocked",
                 checker_action_value="NEED_USER_INFO",
                 checker_reason_value=checker_reason,
@@ -6843,7 +6839,6 @@ async def _run_hydra_turn_impl(
             )
 
         planned_tool = tool_eval.get("tool_call") if isinstance(tool_eval.get("tool_call"), dict) else None
-        planner_text_is_tool_candidate = True
         if not planned_tool:
             validation_failures_count += 1
             checker_reason = "validation_failed:invalid_tool_call"
@@ -6856,26 +6851,17 @@ async def _run_hydra_turn_impl(
                 validation_status_override=validation_status,
             )
         attempted_tool_for_ledger = str((planned_tool or {}).get("function") or attempted_tool_for_ledger or "")
-        planner_kind = round_thanatos_kind
-
-        planner_kind = round_thanatos_kind
-        if not isinstance(planned_tool, dict):
-            planner_kind = round_thanatos_kind
-            validation_failures_count += 1
-            checker_reason = "validation_failed:invalid_tool_call"
-            return _finish(
-                text=DEFAULT_CLARIFICATION,
-                status="blocked",
-                checker_action_value="NEED_USER_INFO",
-                checker_reason_value=checker_reason,
-                planned_tool_override={"function": "invalid_tool_call", "arguments": {}},
-                validation_status_override=validation_status,
-            )
 
         planned_tool = _autofix_image_describe_tool_call(
             planned_tool,
             turn_available_artifacts,
         )
+        if _canonical_tool_name(planned_tool.get("function")) != expected_tool:
+            # A malformed call or repair must never substitute a different action.
+            return _finish(
+                text=DEFAULT_CLARIFICATION, status="blocked",
+                checker_action_value="NEED_USER_INFO", checker_reason_value="validation_failed:tool_mismatch",
+            )
         blocked_source = _tool_call_matches_failed_source(current_step_id, planned_tool)
         if blocked_source:
             checker_reason = "blocked_failed_source_repeat"
@@ -7188,15 +7174,12 @@ async def _run_hydra_turn_impl(
             continue
 
         checker_reason = _tool_failure_checker_reason(tool_result_for_checker) or "tool_failed"
-        final_text_candidate = await _compose_final_answer_text(
-            checker_decision=None,
-            draft_response_text=turn_draft_response,
-            user_request_text=turn_request_text or user_text,
-            tool_result_payload=tool_result_for_checker,
-        )
+        # A failed tool may provide a useful user-facing error. Do not ask a
+        # narrator to infer the outcome from old successes or earlier steps.
+        failure = _short_text((tool_result_for_checker or {}).get("summary_for_user"), limit=700)
         await _settle_tool_progress(progress_delivery_task)
         return _finish(
-            text=final_text_candidate or _failed_step_message(None, turn_draft_response, tool_result_for_checker),
+            text=_blocked_step_message(failure or "I couldn't confirm that the action succeeded."),
             status="blocked",
             checker_action_value="FAIL",
             checker_reason_value=checker_reason,
@@ -7214,6 +7197,13 @@ async def _run_hydra_turn_impl(
             retry_tool=queued_retry_tool_for_ledger,
         )
 
+    if structured_plan_queue:
+        return _finish(
+            text=_blocked_step_message("I reached the execution limit before I could finish the request."),
+            status="blocked", checker_action_value="FAIL", checker_reason_value="budget_exhausted",
+            retry_tool=queued_retry_tool_for_ledger,
+        )
+
     best_effort = _state_best_effort_answer(
         state=agent_state,
         draft_response=_multi_step_turn_draft(
@@ -7222,7 +7212,7 @@ async def _run_hydra_turn_impl(
         ),
         tool_result=tool_result_for_checker,
     )
-    checker_reason = "budget_exhausted" if structured_plan_queue else (_tool_failure_checker_reason(tool_result_for_checker) or "complete")
+    checker_reason = _tool_failure_checker_reason(tool_result_for_checker) or "complete"
     final_text_candidate = await _compose_final_answer_text(
         checker_decision=None,
         draft_response_text=best_effort,
@@ -7231,8 +7221,8 @@ async def _run_hydra_turn_impl(
     )
     return _finish(
         text=final_text_candidate,
-        status="blocked" if structured_plan_queue else "done",
-        checker_action_value="FAIL" if structured_plan_queue else "FINAL_ANSWER",
+        status="done",
+        checker_action_value="FINAL_ANSWER",
         checker_reason_value=checker_reason,
         retry_tool=queued_retry_tool_for_ledger,
     )

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import os
 import pathlib
 import sys
 import tempfile
@@ -18,6 +19,26 @@ from tater_voice.voice_pipeline import backends  # noqa: E402
 
 
 class Qwen3AsrSettingsTests(unittest.TestCase):
+    def test_vulkan_speech_servers_can_offload_without_torch_rocm(self) -> None:
+        gpu_layers = (
+            backends._qwen3_asr_llama_cpp_gpu_layers,
+            backends._voxtral_realtime_llama_cpp_gpu_layers,
+            backends._lfm3_audio_llama_cpp_gpu_layers,
+        )
+        settings = {"VOICE_ACCELERATION": "auto"}
+        env = {"TATER_LLAMA_CPP_GPU_BACKEND": "vulkan", "TATER_SPEECH_ACCELERATION": "rocm"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
+            vp, "_voice_settings_with_shared_speech", return_value=settings,
+        ), mock.patch.object(vp, "_effective_speech_acceleration", return_value="cpu"):
+            self.assertEqual([get() for get in gpu_layers], [999, 999, 999])
+            os.environ["TATER_VOXTRAL_REALTIME_LLAMA_CPP_N_GPU_LAYERS"] = "12"
+            self.assertEqual([get() for get in gpu_layers], [999, 12, 999])
+            os.environ["TATER_SPEECH_ACCELERATION"] = "cpu"
+            self.assertEqual([get() for get in gpu_layers], [0, 0, 0])
+            os.environ["TATER_SPEECH_ACCELERATION"] = "rocm"
+            settings["VOICE_ACCELERATION"] = "cpu"
+            self.assertEqual([get() for get in gpu_layers], [0, 0, 0])
+
     def test_aliases_normalize(self) -> None:
         for value in ("qwen3-asr", "qwen3_asr_llama", "qwen-asr-llama-cpp"):
             self.assertEqual(
@@ -53,21 +74,16 @@ class Qwen3AsrSettingsTests(unittest.TestCase):
             )
 
     def test_selected_model_round_trips_through_speech_settings(self) -> None:
-        with mock.patch.object(
-            speech_settings.redis_client,
-            "hgetall",
-            return_value={"qwen3_asr_model": "large"},
-        ):
+        with mock.patch.object(speech_settings, "redis_client", mock.Mock()) as store:
+            store.hgetall.return_value = {"qwen3_asr_model": "large"}
             settings = speech_settings.get_speech_settings()
         self.assertEqual(
             settings["qwen3_asr_model"],
             speech_settings.QWEN3_ASR_LARGE_MODEL,
         )
 
-        with (
-            mock.patch.object(speech_settings.redis_client, "hset") as hset,
-            mock.patch.object(speech_settings.redis_client, "hdel"),
-        ):
+        with mock.patch.object(speech_settings, "redis_client", mock.Mock()) as store:
+            store.hgetall.return_value = {}
             speech_settings.save_speech_settings(
                 stt_backend="qwen3_asr_llama_cpp",
                 qwen3_asr_model="large",
@@ -86,7 +102,7 @@ class Qwen3AsrSettingsTests(unittest.TestCase):
                 announcement_tts_voice="",
             )
         self.assertEqual(
-            hset.call_args.kwargs["mapping"]["qwen3_asr_model"],
+            store.hset.call_args.kwargs["mapping"]["qwen3_asr_model"],
             speech_settings.QWEN3_ASR_LARGE_MODEL,
         )
 
@@ -121,6 +137,7 @@ class Qwen3AsrBackendTests(unittest.TestCase):
 
             hub.snapshot_download.side_effect = download
             with (
+                mock.patch.object(vp, "_voice_settings_with_shared_speech", return_value={}),
                 mock.patch.object(vp, "_ensure_stt_backend_model_root", return_value=temp_dir),
                 mock.patch.object(backends.importlib, "import_module", return_value=hub),
                 mock.patch.object(backends, "huggingface_environment", return_value={}),

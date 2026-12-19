@@ -2380,6 +2380,17 @@ async def enter_setup_mode_and_forget(selector: str) -> Dict[str, Any]:
     }
 
 
+async def client_service_base_url(selector: str) -> str:
+    """Return the Tater address reachable over this satellite's connection."""
+    token = _canonical_selector(selector)
+    async with _clients_lock:
+        row = _clients.get(token)
+        if not row or not row.get("connected"):
+            return ""
+        host = _text(row.get("client_host"))
+    return await asyncio.to_thread(_vp()._service_base_url_for_peer, host)
+
+
 async def client_has_capability(selector: str, capability: str) -> bool:
     token = _canonical_selector(selector)
     cap = _text(capability)

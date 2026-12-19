@@ -4,7 +4,24 @@
 # Use the official Python runtime directly because the prior public ECR mirror
 # exhausted its shared data allowance during the v1.9.0 release.
 ARG PYTHON_BASE_IMAGE=docker.io/library/python:3.11-slim
-FROM ${PYTHON_BASE_IMAGE}
+ARG TATER_ACCELERATOR=cpu
+FROM ${PYTHON_BASE_IMAGE} AS base-cpu
+ENV TATER_MEDIA_BACKEND=cpu
+
+# Use AMD's CPython 3.12 wheels, including the Strix Halo device libraries.
+# Only the AMD target needs Mesa, Vulkan and ROCm. The CPU build stays multi-arch.
+FROM docker.io/library/python:3.12-slim-trixie AS base-amd
+ENV TATER_MEDIA_BACKEND=vulkan \
+    TATER_SPEECH_ACCELERATION=rocm \
+    TATER_SETUP_PROFILE=rocm \
+    TATER_LLAMA_CPP_GPU_BACKEND=vulkan
+RUN test "$(dpkg --print-architecture)" = amd64 \
+ && apt-get update && apt-get install -y --no-install-recommends \
+    libvulkan-dev mesa-vulkan-drivers glslc spirv-headers libdrm-amdgpu1 libnuma1 libgomp1 \
+ && rm -rf /var/lib/apt/lists/*
+
+FROM base-${TATER_ACCELERATOR}
+ARG TATER_ACCELERATOR
 
 # Prevent some pip noise & keep Python stdout unbuffered
 ENV PIP_NO_CACHE_DIR=1 \
@@ -31,6 +48,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     build-essential \
     git \
+    libgomp1 \
     libpq-dev \
     wget \
     ffmpeg \
@@ -93,19 +111,35 @@ RUN set -eu; \
 COPY requirements.txt requirements-security.txt ./
 COPY vendor/wheels/common/ ./vendor/wheels/common/
 
-# Upgrade pip and install Python dependencies.
+# A local build can target one GPU. The published image includes every device
+# group in separate layers so neither pip nor the registry needs one giant layer.
+ARG TATER_ROCM_GFX_TARGET=all
 RUN python -m pip install --upgrade pip \
- && python -m pip install -c requirements-security.txt --extra-index-url https://download.pytorch.org/whl/cpu "torch==2.13.0+cpu" "torchaudio==2.11.1+cpu" \
- && python -m pip install -r requirements.txt \
+ && if [ "$TATER_ACCELERATOR" = amd ]; then \
+      python -m pip install -c requirements-security.txt filelock fsspec setuptools \
+      && python -m pip install -c requirements-security.txt --index-url https://stable.repo.amd.com/rocm/whl-next/ \
+         "torch==2.13.0+rocm10.0.0" "torchaudio==2.11.0.2+rocm10.0.0"; \
+    else \
+      python -m pip install -c requirements-security.txt --extra-index-url https://download.pytorch.org/whl/cpu "torch==2.13.0+cpu" "torchaudio==2.11.1+cpu"; \
+    fi
+
+COPY scripts/install_amd_devices.py /tmp/install_amd_devices.py
+RUN if [ "$TATER_ACCELERATOR" = amd ]; then python /tmp/install_amd_devices.py gfx11; fi
+RUN if [ "$TATER_ACCELERATOR" = amd ]; then python /tmp/install_amd_devices.py gfx12; fi
+RUN if [ "$TATER_ACCELERATOR" = amd ]; then python /tmp/install_amd_devices.py gfx10; fi
+RUN if [ "$TATER_ACCELERATOR" = amd ]; then python /tmp/install_amd_devices.py gfx9; fi
+
+RUN python -m pip install -r requirements.txt \
  && python -c "import importlib.util; required=('cv2','numpy','torch','transformers','huggingface_hub','pychromecast'); missing=[name for name in required if importlib.util.find_spec(name) is None]; assert not missing, missing" \
  && python -c "import cv2, numpy; assert callable(cv2.FaceDetectorYN.create) and callable(cv2.FaceRecognizerSF.create); print('Face ID ready: YuNet + SFace, OpenCV ' + cv2.__version__)" \
- && python -c "import torch, torchaudio; assert torch.version.cuda is None; assert torchaudio.functional.resample(torch.zeros(160), 16000, 8000).numel() == 80; print('CPU audio ready:', torch.__version__, torchaudio.__version__)" \
+ && python -c "import os, torch, torchaudio; assert torch.version.cuda is None; assert bool(torch.version.hip) == (os.environ['TATER_ACCELERATOR'] == 'amd'); assert torchaudio.functional.resample(torch.zeros(160), 16000, 8000).numel() == 80; print('Audio ready:', torch.__version__, torchaudio.__version__)" \
  && python -c "import onnx_asr, onnxruntime as ort; providers=ort.get_available_providers(); assert 'CPUExecutionProvider' in providers, providers; print('onnx-asr ready providers=' + ','.join(providers))"
 
 RUN git clone --depth 1 --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp.git /opt/llama.cpp \
  && git -C /opt/llama.cpp fetch --depth 1 origin "${LLAMA_CPP_REF}" \
  && git -C /opt/llama.cpp checkout --detach FETCH_HEAD \
- && cmake -S /opt/llama.cpp -B /opt/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+ && if [ "$TATER_ACCELERATOR" = amd ]; then vulkan=ON; else vulkan=OFF; fi \
+ && cmake -S /opt/llama.cpp -B /opt/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_VULKAN="$vulkan" \
  && cmake --build /opt/llama.cpp/build --config Release --target llama-server -j 4 \
  && "$TATER_LLAMA_CPP_SERVER_BIN" --version
 

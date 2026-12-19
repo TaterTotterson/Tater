@@ -9,6 +9,7 @@ import PortalsApp from "../portals/PortalsApp.vue";
 import RuntimeStatus from "../runtime/RuntimeStatus.vue";
 import type { RuntimeStatusState } from "../runtime/types";
 import { getJson } from "../shared/api";
+import { provideUpdateSummary } from "../shared/shopUpdates";
 import SettingsApp from "../settings/SettingsApp.vue";
 import LocalModelApplyProgress from "../settings/components/models/LocalModelApplyProgress.vue";
 import SpudexApp from "../spudex/SpudexApp.vue";
@@ -63,6 +64,12 @@ const runtimeState = reactive<RuntimeStatusState>({
   tone: props.options.initialRuntimeState?.tone || "normal",
 });
 const authState = reactive<AppShellAuthState>({ ...props.options.initialAuthState });
+const canCheckUpdates = computed(() => Boolean(authState.isAdmin && authState.authenticated && !authState.required));
+const updateSummary = provideUpdateSummary(canCheckUpdates, props.options.updatesEndpoint, () => loadedViews.dashboard?.state.payload);
+function pendingUpdates(view: AppView): number {
+  if (!canCheckUpdates.value) return 0;
+  return Number(updateSummary.groups[view === "settings" ? "firmware" : view]?.count || 0);
+}
 const visibleViews = computed(() => authState.isAdmin ? viewSpecs : viewSpecs.filter(view => view.id === "chat" || view.id === "settings"));
 const sidebarCollapsed = ref(Boolean(props.options.initialSidebarCollapsed));
 const sidebarPhase = ref<"" | "collapsing" | "expanding">("");
@@ -207,6 +214,7 @@ function updateAuth(next: Partial<AppShellAuthState>) {
   if ((next.personId !== undefined && next.personId !== authState.personId) || (next.isAdmin !== undefined && next.isAdmin !== authState.isAdmin)) {
     requestSequence += 1;
     Object.keys(loadedViews).forEach(key => delete loadedViews[key as AppView]);
+    updateSummary.reset();
   }
   Object.assign(authState, next || {});
 }
@@ -214,6 +222,7 @@ function requireAuth(next: Partial<AppShellAuthState>, message = "Session expire
   requestSequence += 1;
   loadingView.value = "";
   Object.assign(authState, next || {}, { required: true, authenticated: false, message });
+  updateSummary.reset();
 }
 async function handleAuthenticated(next: AppShellAuthState) {
   updateAuth({ ...next, required: false, authenticated: true, message: "" });
@@ -306,7 +315,7 @@ async function pollStartupModelWarmup() {
   const timeout = window.setTimeout(() => request.abort(), 4000);
   try {
     const snapshot = await getJson<ShellJson>(endpoint, { signal: request.signal });
-    if (startupModelDisposed || authState.required) return;
+    if (startupModelDisposed || authState.required || !authState.isAdmin) return;
     startupModelWarmup.value = snapshot;
     startupModelPollError.value = "";
     const bootstrapPending = Boolean(snapshot.startup_bootstrap_pending);
@@ -370,7 +379,13 @@ onBeforeUnmount(() => {
     </header>
     <aside id="app-sidebar" class="sidebar">
       <div class="sidebar-controls"><span id="brand-subtitle" class="workspace-nav-label">Workspace</span><button id="sidebar-collapse-btn" class="inline-btn sidebar-toggle-btn" type="button" :disabled="Boolean(sidebarPhase)" :aria-label="sidebarCollapsed ? 'Show menu' : 'Hide menu'" @click="setSidebarCollapsed(!sidebarCollapsed)"><UiIcon :name="sidebarCollapsed ? 'plus' : 'close'" /></button></div>
-      <nav class="nav-stack" aria-label="Primary"><button v-for="view in visibleViews" :key="view.id" class="nav-btn" :class="{ active: activeView === view.id }" :aria-current="activeView === view.id ? 'page' : undefined" :data-view="view.id" type="button" @click="navigate(view.id)"><UiIcon :name="viewIcons[view.id]" /><span>{{ view.label }}</span></button></nav>
+      <nav class="nav-stack" aria-label="Primary">
+        <button v-for="view in visibleViews" :key="view.id" class="nav-btn" :class="{ active: activeView === view.id }" :aria-current="activeView === view.id ? 'page' : undefined" :data-view="view.id" type="button" @click="navigate(view.id)">
+          <UiIcon :name="viewIcons[view.id]" /><span>{{ view.label }}</span>
+          <span v-if="pendingUpdates(view.id)" class="nav-update-count" :title="view.id === 'settings' ? 'Satellite firmware updates' : 'Updates available'"
+            :aria-label="pendingUpdates(view.id) + (view.id === 'settings' ? ' satellite firmware updates' : ' updates available')">{{ pendingUpdates(view.id) }}</span>
+        </button>
+      </nav>
       <div id="terminal-task-sidebar" v-show="activeView === 'spudex'" />
       <button v-if="authState.isAdmin" type="button" class="workspace-services" :class="runtimeState.tone" @click="openRuntime"><UiIcon name="check" /><span>{{ runtimeState.tone === 'offline' ? 'Backend offline' : runtimeState.tone === 'degraded' ? 'Services need attention' : runtimeState.health ? 'Services connected' : 'Checking services…' }}</span></button>
       <footer class="sidebar-brand">
@@ -394,6 +409,6 @@ onBeforeUnmount(() => {
   </div>
   <button id="sidebar-expand-btn" class="sidebar-expand-fab" type="button" aria-label="Show menu" title="Show menu" :disabled="Boolean(sidebarPhase)" @click="setSidebarCollapsed(false)">{{ sidebarPhase ? '⋯' : '☰' }}</button>
   <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="false"><PopupToast v-for="item in toasts" :key="item.id" :open="!item.closing" :message="item.message" :tone="item.tone" @close="dismissToast(item.id)" @dismissed="removeToast(item.id)" /></div>
-  <LocalModelApplyProgress v-if="!authState.required" :open="startupModelOpen" :snapshot="startupModelWarmup" :poll-error="startupModelPollError" startup @close="closeStartupModelProgress" @reopen="startupModelOpen = true" />
+  <LocalModelApplyProgress v-if="authState.isAdmin && !authState.required" :open="startupModelOpen" :snapshot="startupModelWarmup" :poll-error="startupModelPollError" startup @close="closeStartupModelProgress" @reopen="startupModelOpen = true" />
   <AuthGate :state="authState" :authenticate="options.authenticate" @authenticated="handleAuthenticated" />
 </template>

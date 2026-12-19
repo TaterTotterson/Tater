@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from "vue";
-import { postJson } from "../../shared/api";
+import { computed, onMounted, reactive, ref, watch } from "vue";
+import { getJson, postJson } from "../../shared/api";
 import FocusedWorkspace from "./FocusedWorkspace.vue";
 import SettingsListRow from "./PeopleSettingsRow.vue";
 import type { AdvancedSettings, JsonRow } from "../types";
@@ -107,6 +107,7 @@ function closeEditor(navigation = false) {
 }
 
 function toolLabel(id: string) {
+  if (id === "ace_music") return "ACE Music";
   const name = id.replace(/[_-]+/g, " ");
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
@@ -168,6 +169,17 @@ async function clearChat() {
   }
 }
 
+// Available media tools can change while the Settings workspace is open.
+onMounted(async () => {
+  if (props.section !== "tool-permissions" || !props.endpoint) return;
+  try {
+    const current = await getJson<AdvancedSettings>(props.endpoint);
+    if (!dirty.value && !saving.value) emit("saved", current);
+  } catch {
+    error.value = "Couldn’t refresh tool permissions. Reopen this section to try again.";
+  }
+});
+
 watch(
   () => props.settings,
   (settings) => {
@@ -188,18 +200,18 @@ defineExpose({ hasUnsavedChanges: () => dirty.value });
       <header class="tpa-heading">
         <div>
           <h2>Administrator-only tools</h2>
-          <p>Limit selected Verbas to linked People marked as administrators.</p>
+          <p>Limit selected Verbas and built-in media tools to linked People marked as administrators.</p>
         </div>
         <button class="tv-button" type="button" :disabled="saving || !adminOptions.length" @click="useAdminDefaults">Reset to defaults</button>
       </header>
       <fieldset class="tpa-box tsys-tool-list" :disabled="saving">
-        <legend class="visually-hidden">Administrator-only Verbas</legend>
+        <legend class="visually-hidden">Administrator-only tools</legend>
         <label v-for="plugin in adminOptions" :key="plugin" class="tsys-tool">
           <span><strong>{{ toolLabel(plugin) }}</strong><small>{{ plugin }}</small></span>
           <input v-model="selectedAdmins" :value="plugin" class="tv-checkbox" type="checkbox" @change="markDirty" />
         </label>
-        <p v-if="!adminOptions.length" class="tpa-muted">No Verbas are installed.</p>
-        <p class="tpa-muted">Kernel tools require an administrator whenever at least one Person is marked as an administrator.</p>
+        <p v-if="!adminOptions.length" class="tpa-muted">No Verbas are installed or media models enabled.</p>
+        <p class="tpa-muted">Other kernel tools require administrator access.</p>
       </fieldset>
       <footer class="tpa-actions tsys-save">
         <button class="tv-button primary" type="button" :disabled="saving || !dirty" @click="save('tools')">

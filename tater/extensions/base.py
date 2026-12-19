@@ -15,6 +15,8 @@ class ToolVerba:
     how_to_use = ""
     common_needs = []
     example_calls = []
+    # Optional short, synthetic user requests for local capability matching.
+    routing_examples = ()
     missing_info_prompts = []
     settings_category = None
     required_settings = {}

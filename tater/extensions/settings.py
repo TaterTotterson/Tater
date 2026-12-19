@@ -10,13 +10,15 @@ VERBA_ENABLED_HASH = "verba_enabled"
 VERBA_SETTINGS_PREFIX = "verba_settings:"
 
 
-def _to_bool(value: str) -> bool:
+def enabled_value(value: str | bytes | None) -> bool:
+    if isinstance(value, bytes):
+        value = value.decode(errors="replace")
     return str(value or "").strip().lower() in {"1", "true", "yes", "on", "enabled"}
 
 
 def get_verba_enabled(verba_name: str) -> bool:
     value = redis_client.hget(VERBA_ENABLED_HASH, verba_name)
-    return _to_bool(str(value or ""))
+    return enabled_value(value)
 
 
 def set_verba_enabled(verba_name: str, enabled: bool) -> None:

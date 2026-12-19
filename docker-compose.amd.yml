@@ -1,0 +1,13 @@
+services:
+  tater:
+    build:
+      args:
+        TATER_ACCELERATOR: amd
+        TATER_ROCM_GFX_TARGET: ${TATER_ROCM_GFX_TARGET:-all}
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    environment:
+      TATER_SPEECH_ACCELERATION: ${TATER_SPEECH_ACCELERATION:-rocm}
+      TATER_LLAMA_CPP_N_GPU_LAYERS: ${TATER_LLAMA_CPP_N_GPU_LAYERS:-}
+      TATER_MEDIA_BACKEND: ${TATER_MEDIA_BACKEND:-vulkan}

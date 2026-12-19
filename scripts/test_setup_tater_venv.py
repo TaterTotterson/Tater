@@ -81,10 +81,8 @@ class SetupTaterVenvTests(unittest.TestCase):
 
             self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
             for package in (
-                "mlx",
                 "mlx-audio",
                 "mlx-lm",
-                "mlx-metal",
                 "mlx-vlm",
                 "mlx-whisper",
                 "outlines",
@@ -92,7 +90,7 @@ class SetupTaterVenvTests(unittest.TestCase):
             ):
                 self.assertIn(package, uninstall_command)
             self.assertNotIn("transformers", uninstall_command)
-            for package in ("scikit-learn", "narwhals", "threadpoolctl"):
+            for package in ("scikit-learn", "narwhals", "threadpoolctl", "mlx", "mlx-metal"):
                 self.assertNotIn(package, uninstall_command.split())
             self.assertFalse(mlx_engine.exists())
             self.assertFalse(chatterbox_runtime.exists())
@@ -267,6 +265,24 @@ class SetupTaterVenvTests(unittest.TestCase):
 
         self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
 
+    def test_amd_detects_gpu_before_installing_an_sdk(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            for node, version in enumerate([0, 110501, 110501]):
+                directory = Path(root, str(node))
+                directory.mkdir()
+                (directory / "properties").write_text(f"gfx_target_version {version}\n")
+            completed = run_setup_functions(
+                r"""
+                test "$(amd_rocm_gfx_target_from_tools)" = gfx1151
+                echo 'gfx_target_version 90010' > "$TATER_AMD_TOPOLOGY_PATH/2/properties"
+                test "$(amd_rocm_gfx_target_from_tools)" = all
+                echo 'gfx_target_version 0' > "$TATER_AMD_TOPOLOGY_PATH/1/properties"
+                test "$(amd_rocm_gfx_target_from_tools)" = gfx90a
+                """,
+                environ={"TATER_AMD_TOPOLOGY_PATH": root},
+            )
+        self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+
     def test_rocm_profile_records_llama_backend_and_gpu_target(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             runtime_dir = Path(temp_dir) / "runtime"
@@ -288,6 +304,45 @@ class SetupTaterVenvTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
         self.assertIn('TATER_ROCM_GFX_TARGET:-gfx1150', profile_env)
         self.assertIn('TATER_LLAMA_CPP_GPU_BACKEND:-vulkan', profile_env)
+        self.assertIn('TATER_MEDIA_BACKEND:-vulkan', profile_env)
+        self.assertIn('TATER_SPEECH_ACCELERATION:-rocm', profile_env)
+
+    def test_media_profiles_do_not_force_speech_or_llama_to_use_vulkan(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            completed = run_setup_functions(
+                r"""
+                is_amd_ryzen_ai_host() { return 1; }
+                is_strix_halo_host() { return 1; }
+                TATER_LLAMA_CPP_ROCM_BACKEND_SELECTED=hip
+                write_profile_env "$(normalize_profile amd)"
+                ( . "$PROFILE_ENV"; test "$TATER_LLAMA_CPP_GPU_BACKEND:$TATER_MEDIA_BACKEND:$TATER_SPEECH_ACCELERATION" = hip:vulkan:rocm )
+                write_profile_env nvidia
+                ( . "$PROFILE_ENV"; test "$TATER_LLAMA_CPP_GPU_BACKEND:$TATER_MEDIA_BACKEND:$TATER_SPEECH_ACCELERATION" = cuda:cuda:auto
+                  test "$TATER_SD_CUDA_BIN" = "$RUNTIME_DIR/sd-cuda/sd-cli" )
+                ( TATER_MEDIA_BACKEND=cpu; . "$PROFILE_ENV"; test "$TATER_MEDIA_BACKEND" = cpu )
+                write_profile_env cpu
+                ( . "$PROFILE_ENV"; test "$TATER_MEDIA_BACKEND" = cpu )
+                write_profile_env macos
+                ! grep -q TATER_MEDIA_BACKEND "$PROFILE_ENV"
+                """,
+                environ={"TATER_RUNTIME_DIR": temp_dir},
+            )
+        self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+
+    def test_media_installer_honors_disabled_package_installs(self) -> None:
+        completed = run_setup_functions(
+            r"""
+            uname() { if [ "$1" = -m ]; then echo x86_64; else echo Linux; fi; }
+            ldconfig() { return 1; }
+            run_privileged() { exit 45; }
+            TATER_SETUP_INSTALL_SYSTEM_DEPS=0
+            ensure_linux_media_dependencies rocm
+            TATER_SETUP_SD_CUDA=0
+            install_nvidia_media_engine
+            """,
+            environ={},
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
 
     def test_rocm_upgrade_request_does_not_reuse_old_healthy_environment(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

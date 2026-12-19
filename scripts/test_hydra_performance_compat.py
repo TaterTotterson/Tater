@@ -141,6 +141,32 @@ class StructuredChatCompatibilityTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(client.call_count, 1)
 
+    async def test_schema_diagnostics_only_identify_declared_fields(self):
+        schema = {
+            "type": "object",
+            "properties": {"count": {"type": "integer"}},
+            "required": ["count"],
+            "additionalProperties": False,
+        }
+        for name, args, issue in (
+            (None, {}, "missing native tool call"),
+            ("private-name", {}, "unexpected function"),
+            ("submit_count", {}, "missing required field count"),
+            ("submit_count", {"count": "private-value"}, "invalid field count"),
+            ("submit_count", {"count": 1, "private-key": 2}, "unexpected field"),
+        ):
+            with self.subTest(issue=issue):
+                calls = [{"function": {"name": name, "arguments": args}}] if name else []
+                client = mock.AsyncMock()
+                client.chat.return_value = {"message": {"content": "private-text", "tool_calls": calls}}
+                with self.assertRaises(helpers.StructuredOutputError) as caught:
+                    await helpers.llm_structured_chat(
+                        client, messages=[], schema=schema, function_name="submit_count",
+                    )
+                self.assertEqual(caught.exception.schema_issue, issue)
+                self.assertNotIn("private", str(caught.exception))
+                client.chat.assert_awaited_once()
+
     def test_schema_validator_supports_nullable_and_any_of_types(self):
         schema = {
             "type": "object",

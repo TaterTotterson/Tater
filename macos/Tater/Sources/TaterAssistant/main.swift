@@ -860,14 +860,13 @@ private final class BackendManager {
         }
         // FunASR needs scikit-learn and its helper packages through librosa.
         // They are current model dependencies, not retired Face ID leftovers.
+        // FastWan uses mlx and mlx-metal independently of the retired MLX model packages.
         let obsoletePackages = [
             "redislite",
             "diskcache",
             "aioesphomeapi",
-            "mlx",
             "mlx-audio",
             "mlx-lm",
-            "mlx-metal",
             "mlx-vlm",
             "mlx-whisper",
             "nanowakeword",

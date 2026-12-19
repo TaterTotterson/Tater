@@ -130,7 +130,8 @@ def _schema_property_for_example(value: Any) -> Dict[str, Any]:
     return item
 
 
-def tool_parameters_schema(*, plugin: Any = None, usage: Any = "") -> Dict[str, Any]:
+def tool_parameters_schema(*, plugin: Any = None, usage: Any = "",
+                           reference_edit: bool = False) -> Dict[str, Any]:
     """Return the canonical JSON Schema used by native tool-capable providers."""
     explicit = getattr(plugin, "argument_schema", None) if plugin is not None else None
     if isinstance(explicit, dict):
@@ -146,6 +147,12 @@ def tool_parameters_schema(*, plugin: Any = None, usage: Any = "") -> Dict[str, 
     for raw_key, value in arguments.items():
         key = str(raw_key or "").strip()
         if not key or key == "origin":
+            continue
+        # On a natural-language edit the query carries the requested change.
+        # Literal numbers and switches in examples are not user-supplied
+        # settings. Keep named selectors and respect explicit schemas above.
+        if (reference_edit and isinstance(arguments.get("query"), str)
+                and isinstance(value, (bool, int, float))):
             continue
         properties[key] = _schema_property_for_example(value)
         if not (isinstance(value, str) and "optional" in value.lower()):
@@ -163,6 +170,7 @@ def native_function_tool(
     description: str,
     usage: Any = "",
     plugin: Any = None,
+    reference_edit: bool = False,
 ) -> Dict[str, Any]:
     """Build an OpenAI-compatible function definition shared by all adapters."""
     return {
@@ -170,7 +178,7 @@ def native_function_tool(
         "function": {
             "name": str(tool_id or "").strip(),
             "description": " ".join(str(description or "").split()).strip() or "Execute this tool.",
-            "parameters": tool_parameters_schema(plugin=plugin, usage=usage),
+            "parameters": tool_parameters_schema(plugin=plugin, usage=usage, reference_edit=reference_edit),
         },
     }
 

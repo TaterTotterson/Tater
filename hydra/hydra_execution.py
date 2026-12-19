@@ -1,6 +1,8 @@
 import asyncio
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
+from tater.extensions import media_tools
+
 
 def _is_awaitable(value: Any) -> bool:
     return hasattr(value, "__await__")
@@ -173,8 +175,13 @@ async def execute_tool_call(
 ) -> Dict[str, Any]:
     raw_func = str(tool_call.get("function") or "").strip()
     func = canonical_tool_name_fn(raw_func) or raw_func
-    plugin_obj = registry.get(func)
+    plugin_obj = media_tools.get_tool(func) or registry.get(func)
     args = dict(tool_call.get("arguments") or {})
+    if func in media_tools.TOOL_IDS:
+        args.pop("origin", None)
+        origin = dict(origin or {})
+        if isinstance(context, dict) and context.get("satellite_selector"):
+            origin.setdefault("satellite_selector", context["satellite_selector"])
     args = attach_origin_fn(
         args,
         origin=origin,

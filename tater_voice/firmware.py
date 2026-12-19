@@ -25,7 +25,7 @@ from urllib import parse as urllib_parse, request as urllib_request
 from tater.llm.runtime import redis_client
 from tater.runtime.paths import agent_lab_path
 
-from . import display_bus
+from . import display_bus, display_feed
 from . import runtime as esphome_runtime
 from . import ui_helpers as esphome_ui_helpers
 
@@ -298,14 +298,7 @@ _INTEGRATION_SOURCE_LABELS: Dict[str, str] = {
     "hue": "Philips Hue",
     "ecobee_homekit": "Ecobee HomeKit",
     "weather_api": "WeatherAPI.com",
-}
-_ENVIRONMENT_PROVIDER_LATEST_KEYS: Dict[str, str] = {
-    "ecowitt": "environment:latest:ecowitt",
-    "unifi_protect": "environment:latest:unifi_protect",
-    "ecobee_homekit": "environment:latest:ecobee_homekit",
-    "hue": "environment:latest:hue",
-    "homeassistant": "environment:latest:homeassistant",
-    "weather_api": "environment:latest:weather_api",
+    "wunderground": "Weather Underground",
 }
 _ENVIRONMENT_SELECTED_SENSORS_KEY = "environment:selected_sensors"
 _ENVIRONMENT_DISPLAY_SENSOR_CATEGORIES = {
@@ -760,19 +753,6 @@ def _environment_core_installed() -> bool:
         return False
 
 
-def _environment_provider_snapshots() -> Dict[str, Dict[str, Any]]:
-    snapshots: Dict[str, Dict[str, Any]] = {}
-    for provider, key in _ENVIRONMENT_PROVIDER_LATEST_KEYS.items():
-        snapshot = _json_from_redis_key(key, {})
-        if isinstance(snapshot, dict) and snapshot:
-            snapshots[provider] = snapshot
-    latest = _json_from_redis_key("environment:latest", {})
-    if isinstance(latest, dict) and latest:
-        provider = _lower(latest.get("provider")) or "environment"
-        snapshots.setdefault(provider, latest)
-    return snapshots
-
-
 def _environment_combined_readings(provider_snapshots: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     readings: List[Dict[str, Any]] = []
     for provider, snapshot in provider_snapshots.items():
@@ -824,7 +804,7 @@ def _environment_reading_state_id(row: Dict[str, Any]) -> str:
 
 def _environment_sensor_options_from_core() -> Dict[str, Dict[str, str]]:
     options: Dict[str, Dict[str, str]] = {}
-    provider_snapshots = _environment_provider_snapshots()
+    provider_snapshots = display_feed.environment_provider_snapshots(redis_client)
     selected = _environment_selected_sensor_labels()
     for row in _environment_combined_readings(provider_snapshots):
         category = _lower(row.get("category")) or "other"
@@ -2354,6 +2334,42 @@ def _display_sensor_slots_from_context(
     return {alias: "" for alias in visible_aliases}
 
 
+def refresh_saved_display_sensor_profiles(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Read saved selections without rebuilding the cached sensor options."""
+    profiles = payload.get("profiles")
+    if not isinstance(profiles, list) or not profiles:
+        return payload
+
+    saved_profiles = _display_profile_rows_from_store()
+    refreshed = []
+    for profile in profiles:
+        if not isinstance(profile, dict) or not isinstance(profile.get("fields"), list):
+            refreshed.append(profile)
+            continue
+
+        target = _text(profile.get("target"))
+        selector = _text(profile.get("selector"))
+        saved, _ = _saved_display_profile_for_context(target, selector, {}, saved_profiles)
+        if not saved:
+            refreshed.append(profile)
+            continue
+
+        slots = saved.get("slots") if isinstance(saved.get("slots"), dict) else {}
+        selections = {
+            key: _text(slots.get(key))
+            for key in (*_S3BOX_DISPLAY_SLOT_KEYS, *_DISPLAY_ROOM_TEMPERATURE_SLOT_KEYS)
+        }
+        selections["thermostat"] = _text(saved.get("thermostat"))
+        fields = [
+            {**field, "value": selections[field["key"]]}
+            if isinstance(field, dict) and field.get("key") in selections else field
+            for field in profile["fields"]
+        ]
+        refreshed.append({**profile, "fields": fields, "updated_at": saved.get("updated_at")})
+
+    return {**payload, "profiles": refreshed}
+
+
 def _display_sensor_profile_from_context(
     selector: str,
     context: Dict[str, Any],
@@ -2714,7 +2730,7 @@ def _save_display_sensor_profile(payload: Dict[str, Any]) -> Dict[str, Any]:
         display_bus.request_display_refresh(target, reason="sensor_profile")
     if profile_kind == "native_screen":
         with contextlib.suppress(Exception):
-            from . import display_climate, display_feed, native_satellite
+            from . import display_climate, native_satellite
 
             weather = display_feed.build_weather_summary(selector=selector)
             native_satellite.run_on_runtime_loop(

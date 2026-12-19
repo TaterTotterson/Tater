@@ -10,10 +10,11 @@ on:
       target:
         description: Image target to publish
         required: true
-        default: both
+        default: all
         type: choice
         options:
-          - both
+          - all
+          - amd
           - cpu
           - nvidia
       image_tag:
@@ -51,7 +52,7 @@ jobs:
   cpu:
     name: CPU image
     needs: dependency-contract
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'cpu' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'both' || inputs.target == 'cpu' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -96,12 +97,27 @@ jobs:
           cache-from: type=gha,scope=tater-cpu
           cache-to: type=gha,mode=max,scope=tater-cpu,ignore-error=true
 
-  nvidia:
-    name: NVIDIA image
+  gpu:
+    name: ${{ matrix.gpu }} image
     needs: dependency-contract
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'nvidia' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target != 'cpu' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        gpu: >-
+          ${{ fromJSON(inputs.target == 'amd' && '["amd"]' ||
+                      (inputs.target == 'nvidia' || inputs.target == 'both') && '["nvidia"]' ||
+                      '["amd","nvidia"]') }}
     runs-on: ubuntu-latest
     steps:
+      # The published AMD image includes all device families. Reclaim unused
+      # preinstalled SDKs only on GitHub's disposable Ubuntu build VM.
+      - name: Make room for ROCm device libraries
+        if: matrix.gpu == 'amd' && runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/share/swift
+          df -h /
+
       - name: Check out repository
         uses: actions/checkout@v4
 
@@ -123,20 +139,21 @@ jobs:
           flavor: |
             latest=false
           tags: |
-            type=raw,value=nvidia
-            type=ref,event=tag,suffix=-nvidia
-            type=raw,value=${{ inputs.image_tag }}-nvidia,enable=${{ github.event_name == 'workflow_dispatch' && inputs.image_tag != '' }}
+            type=raw,value=${{ matrix.gpu }}
+            type=ref,event=tag,suffix=-${{ matrix.gpu }}
+            type=raw,value=${{ inputs.image_tag }}-${{ matrix.gpu }},enable=${{ github.event_name == 'workflow_dispatch' && inputs.image_tag != '' }}
 
-      - name: Build and push NVIDIA image
+      - name: Build and push ${{ matrix.gpu }} image
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: Dockerfile.nvidia
+          file: ${{ matrix.gpu == 'amd' && 'Dockerfile' || 'Dockerfile.nvidia' }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             LLAMA_CPP_REF=${{ inputs.llama_cpp_ref || 'master' }}
-          cache-from: type=gha,scope=tater-nvidia
-          cache-to: type=gha,mode=max,scope=tater-nvidia,ignore-error=true
+            ${{ matrix.gpu == 'amd' && 'TATER_ACCELERATOR=amd' || '' }}
+          cache-from: type=gha,scope=tater-${{ matrix.gpu }}
+          cache-to: type=gha,mode=max,scope=tater-${{ matrix.gpu }},ignore-error=true

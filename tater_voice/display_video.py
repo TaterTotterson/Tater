@@ -451,9 +451,22 @@ async def play(
     media_type: Any = "",
     provider: Any = "",
     provider_data: Dict[str, Any] | None = None,
+    requesting_screen_only: bool = False,
 ) -> Dict[str, Any]:
-    token = resolve_target(selector)
-    target = _target_row(token)
+    if requesting_screen_only:
+        # A delayed voice result belongs to the exact requesting screen. Never
+        # match by name or switch to a nearby TV if it has disconnected.
+        from . import native_satellite
+
+        token = _canonical_selector(selector)
+        if not token.startswith(("native:", "host:")) or not await native_satellite.client_has_capability(
+            token, _SCREEN_VIDEO_CAPABILITY
+        ):
+            raise ValueError("The requesting screen is unavailable for video.")
+        target = {"kind": "native"}
+    else:
+        token = resolve_target(selector)
+        target = _target_row(token)
     url = _validated_url(video_url)
     payload: Dict[str, Any] = {
         "active": True,
@@ -475,6 +488,8 @@ async def play(
         "updated_at": time.time(),
     }
     with _lock:
+        if requesting_screen_only and _sessions.get(token, {}).get("active"):
+            raise ValueError("The requesting screen is already playing a video.")
         _sessions[token] = payload
     try:
         if payload["target_kind"] == "native":

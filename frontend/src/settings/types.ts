@@ -177,9 +177,12 @@ export interface SettingsMountOptions {
     modelsHfWarmupCancel: string;
     modelsRemoteLlm: string;
     modelsContextEstimate: string;
-    modelsDecisionBenchmark: string;
-    modelsDecisionResults: string;
+    modelsDecisionStatus: string;
+    modelsDecisionEnabled: string;
     modelsFaceStatus: string;
+    modelsMusicGeneration: string;
+    modelsImageGeneration: string;
+    modelsVideoGeneration: string;
     modelsSpeechPreview: string;
     modelsWyomingVoices: string;
     modelsOpenAiVoices: string;

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { getJson, postJson } from "../shared/api";
+import { useShopRefresh } from "../shared/shopUpdates";
 import CatalogToolbar from "../shared/CatalogToolbar.vue";
 import UiIcon from "../shared/UiIcon.vue";
 import { catalogMatches } from "../shared/catalogSearch";
@@ -37,6 +38,7 @@ let settingsLoadSequence = 0;
 
 const runtime = computed(() => props.state.payload?.runtime || {});
 const shop = computed(() => props.state.payload?.shop || {});
+const updateWarning = useShopRefresh("portals", props.options.endpoints.shop, shop, busy, () => activeTab.value);
 const runtimeItems = computed(() => Array.isArray(runtime.value.items) ? runtime.value.items : []);
 const installed = computed(() => Array.isArray(shop.value.installed) ? shop.value.installed : []);
 const catalog = computed(() => Array.isArray(shop.value.catalog) ? shop.value.catalog : []);
@@ -294,6 +296,7 @@ defineExpose({ select: selectTab });
     </div>
     <div v-if="status || error" class="tv-notice" :class="{ error: Boolean(error) }">{{ error || status }}</div>
     <div v-if="shop.errors?.length" class="tv-notice error">{{ shop.errors.join(' • ') }}</div>
+    <div v-if="updateWarning" class="tv-notice" role="status">{{ updateWarning }}</div>
 
     <nav class="tv-tabs tp-tabs" aria-label="Portal sections">
       <button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: activeTab === tab.id }" @click="selectTab(tab.id)">{{ tab.label }}<span v-if="tab.id === 'manage' && updates.length">{{ updates.length }}</span></button>

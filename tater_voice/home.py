@@ -1939,7 +1939,11 @@ def refresh_satellite_runtime_payload(
         if isinstance(metric, dict) and metric.get("label") == "Connected" else metric
         for metric in metrics
     ]
-    return {**payload, "ui": {**ui, "item_forms": refreshed}, "header_stats": header_stats}
+    result = {**payload, "ui": {**ui, "item_forms": refreshed}, "header_stats": header_stats}
+    display_sensors = payload.get("display_sensors")
+    if refresh_settings and isinstance(display_sensors, dict):
+        result["display_sensors"] = esphome_firmware.refresh_saved_display_sensor_profiles(display_sensors)
+    return result
 
 
 def get_runtime_payload(

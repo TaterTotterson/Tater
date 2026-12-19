@@ -205,8 +205,17 @@ class DashboardBriefRefreshRequest(BaseModel):
 
 class DashboardSettingsRequest(BaseModel):
     personal_person_id: Optional[str] = None
+    hidden_sections: List[str] = Field(default_factory=list, max_length=256)
     refresh_interval_seconds: Optional[int] = None
     brief_refresh_interval_seconds: Optional[int] = None
+
+    @field_validator("hidden_sections")
+    @classmethod
+    def valid_sections(cls, values):
+        for value in values:
+            if len(value) > 128 or not value.isascii() or not value.replace("_", "").isalnum():
+                raise ValueError("Invalid dashboard section")
+        return values
 
 
 class SpudexSettingsRequest(BaseModel):
@@ -288,11 +297,6 @@ class LlamaCppRemoteModelsRequest(BaseModel):
     host: Optional[str] = None
     port: Optional[str] = None
     api_key: Optional[str] = None
-
-
-class DecisionRouterBenchmarkRequest(BaseModel):
-    model: Optional[str] = None
-    threshold: Optional[float] = None
 
 
 class HfLlmWarmupCancelRequest(BaseModel):
@@ -432,9 +436,6 @@ class AppSettingsRequest(BaseModel):
     hydra_base_servers: Optional[List[Dict[str, Any]]] = None
     hydra_local_model_load_targets: Optional[List[Dict[str, Any]]] = None
     hydra_beast_mode_enabled: Optional[bool] = None
-    hydra_decision_router_mode: Optional[str] = None
-    hydra_decision_router_model: Optional[str] = None
-    hydra_decision_router_confidence: Optional[float] = None
     hydra_llm_astraeus_provider: Optional[str] = None
     hydra_llm_astraeus_host: Optional[str] = None
     hydra_llm_astraeus_port: Optional[str] = None

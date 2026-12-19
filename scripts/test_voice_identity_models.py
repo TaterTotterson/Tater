@@ -159,6 +159,33 @@ class EmotionTests(unittest.TestCase):
         self.assertFalse(self.classify({"sad": 0.4, "neutral": 0.3, "unknown": 0.3})["prompt_hint_enabled"])
         self.assertFalse(self.classify({"neutral": 0.9, "sad": 0.1}, neutral=False)["prompt_hint_enabled"])
 
+    def test_only_non_neutral_hints_allow_an_occasional_acknowledgment(self):
+        happy = self.classify({"happy": 0.8, "neutral": 0.2})
+        neutral = self.classify({"neutral": 0.8, "happy": 0.2})
+        self.assertIn("may briefly acknowledge the tone when it fits", happy["prompt_hint"])
+        self.assertIn("repeat a recent acknowledgment", happy["prompt_hint"])
+        self.assertIn("do not mention the tone", neutral["prompt_hint"])
+
+    def test_hub_classification_uses_the_local_reply_prompt(self):
+        hub_result = {
+            "detected": True,
+            "reason": "detected",
+            "emotion": "happy",
+            "score": 0.8,
+            "prompt_hint_enabled": True,
+            "prompt_hint": "Earlier prompt wording.",
+            "model_source": identity_backends.EMOTION_MODEL,
+            "model_revision": identity_backends.EMOTION_REVISION,
+        }
+        with (
+            mock.patch.object(emotion_id, "spud_link_should_use_hub", return_value=True),
+            mock.patch.object(emotion_id, "spud_link_request_json", return_value={"result": hub_result}),
+            mock.patch.object(emotion_id, "_vp", return_value=VoicePipeline),
+        ):
+            result = emotion_id.classify_emotion_for_audio(audio_bytes=b"pcm", audio_format={}, speech_s=2)
+        self.assertEqual(result["routed_via"], "spud_link")
+        self.assertIn("may briefly acknowledge the tone when it fits", result["prompt_hint"])
+
     def test_old_hub_emotion_results_require_a_hub_update(self):
         with mock.patch.object(emotion_id, "spud_link_should_use_hub", return_value=True), \
                 mock.patch.object(emotion_id, "spud_link_allow_local_fallback", return_value=False), \

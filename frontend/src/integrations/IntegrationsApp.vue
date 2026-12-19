@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { getJson, postJson } from "../shared/api";
+import { useShopRefresh } from "../shared/shopUpdates";
 import CatalogToolbar from "../shared/CatalogToolbar.vue";
 import UiIcon from "../shared/UiIcon.vue";
 import { catalogMatches } from "../shared/catalogSearch";
@@ -62,6 +63,7 @@ let disposed = false;
 const settings = computed(() => props.state.settings || {});
 const integrations = computed(() => (Array.isArray(settings.value.integrations) ? settings.value.integrations : []));
 const shop = computed(() => settings.value.integration_shop || {});
+const updateWarning = useShopRefresh("integrations", props.options.endpoints.shop, shop, busy, () => activeTab.value === "manager" ? shopTab.value : "");
 const installed = computed(() => (Array.isArray(shop.value.installed) ? shop.value.installed : []));
 const available = computed(() => (Array.isArray(shop.value.catalog) ? shop.value.catalog.filter((row: JsonRow) => !row.installed) : []));
 const updates = computed(() => installed.value.filter((row: JsonRow) => row.update_available));
@@ -569,9 +571,10 @@ async function refreshActivity(quiet = false) {
   finally { if (!quiet) busy.value = ""; }
 }
 
-function selectTab(tab: string) {
+function selectTab(tab: string, childTab = "") {
   if (showingSettings.value) closeSettings(false);
   activeTab.value = tab; props.options.onTabChange?.(tab);
+  if (tab === "manager" && shopTabs.some(row => row.id === childTab)) selectShopTab(childTab);
 }
 
 function selectShopTab(tab: string) {
@@ -646,6 +649,7 @@ draftRepos.value = Array.isArray(shop.value.repos?.additional) ? shop.value.repo
           </button>
         </nav>
         <div v-if="shop.errors?.length" class="tv-notice error" role="alert">{{ shop.errors.join(' • ') }}</div>
+        <div v-if="updateWarning" class="tv-notice" role="status">{{ updateWarning }}</div>
 
         <template v-if="shopTab === 'installed'">
           <header class="ti-toolbar">

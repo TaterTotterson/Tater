@@ -24,7 +24,7 @@ test("settings sidebar can return to a remembered Vue page after visiting anothe
   const visited = new Map();
   const context = vm.createContext({
     availablePages: { value: pages }, activePage, visited,
-    activePanel: { value: null }, pendingNavigation: ref(null), searchQuery: ref(""),
+    activePanel: { value: null }, pendingNavigation: ref(null), peopleDestination: ref(null), searchQuery: ref(""),
     focusedWorkspace: { close: { value: null } }, props: { options: {} },
   });
   vm.runInContext(declarations(settingsSource, new Set(["selectPage", "commitPage", "selectCategory"])), context);
@@ -158,6 +158,27 @@ function pollingContext(getJson) {
   return { context, timers, run: code => vm.runInContext(code, context) };
 }
 const snapshot = { reason: "startup", running: true, startup_bootstrap_pending: true };
+
+test("startup follows background downloads past bootstrap and keeps failures visible", async () => {
+  const state = { ...snapshot, startup_bootstrap_pending: false };
+  const { context, timers } = pollingContext(async () => ({ ...state }));
+  await context.pollStartupModelWarmup();
+  assert.equal(context.progressState().open, true);
+  state.running = false;
+  state.errors = ["Image generation failed"];
+  await [...timers.values()].find(timer => timer.delay === 650).callback();
+  assert.equal(context.progressState().open, true);
+  assert.equal(timers.size, 0);
+});
+
+test("member accounts do not poll administrator startup details", async () => {
+  let calls = 0;
+  const { context, timers } = pollingContext(async () => { calls++; return snapshot; });
+  context.authState.isAdmin = false;
+  await context.pollStartupModelWarmup();
+  assert.equal(calls, 0);
+  assert.equal(timers.size, 0);
+});
 
 test("the first unavailable progress request retries and opens the loader on recovery", async () => {
   let calls = 0;

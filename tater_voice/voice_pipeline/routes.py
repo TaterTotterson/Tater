@@ -236,7 +236,9 @@ def _prepare_startup_models(vp: Any) -> None:
     if tts_backend_note:
         vp.logger.warning("[native-voice] tts backend note: %s", tts_backend_note)
 
+    vp.SileroVadBackend.startup_status = ""
     if local_vad_backend in {"silero", "auto"}:
+        vp.SileroVadBackend.startup_status = "loading"
         try:
             vp.SileroVadBackend._ensure_shared()
             if vp.SileroVadBackend._shared_ready:
@@ -259,9 +261,12 @@ def _prepare_startup_models(vp: Any) -> None:
                     "[native-voice] silero VAD model pre-loaded successfully owners=%s",
                     preloaded,
                 )
+                vp.SileroVadBackend.startup_status = "loaded" if preloaded else "error"
             else:
+                vp.SileroVadBackend.startup_status = "error"
                 vp.logger.warning("[native-voice] silero VAD model pre-load failed: %s", vp.SileroVadBackend._shared_error)
         except Exception as exc:
+            vp.SileroVadBackend.startup_status = "error"
             vp.logger.warning("[native-voice] silero VAD model pre-load error: %s", exc)
     if local_vad_backend in {"webrtc", "auto"}:
         try:

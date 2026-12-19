@@ -5,6 +5,7 @@ import inspect
 import json
 from typing import Any, Callable, Dict, Optional
 
+from tater.extensions import media_tools
 from tater.extensions.base import ToolVerba
 from tater.extensions.kernel import (
     get_verba_help,
@@ -154,6 +155,11 @@ def _kernel_tool_rows(
             }
         )
 
+    for tool_id in sorted(media_tools.enabled_ids(default_redis)):
+        tool = media_tools.get_tool(tool_id)
+        if verba_supports_platform(tool, platform):
+            rows.append({"id": tool_id, "description": tool.when_to_use, "usage": tool.usage})
+
     spudex_rows = spudex_hydra_tool_rows(
         platform=platform,
         origin=origin,
@@ -222,6 +228,8 @@ def kernel_tool_purpose_hint(*, tool_id: str, platform: str) -> str:
     key = str(tool_id or "").strip()
     if not key:
         return ""
+    if key in media_tools.TOOL_IDS:
+        return media_tools.get_tool(key).when_to_use
     direct = str(_KERNEL_TOOL_PURPOSE_HINTS.get(key) or "").strip()
     if direct:
         return direct
@@ -242,6 +250,8 @@ def kernel_tool_usage_hint(*, tool_id: str, platform: str) -> str:
     key = str(tool_id or "").strip()
     if not key:
         return ""
+    if key in media_tools.TOOL_IDS:
+        return media_tools.get_tool(key).usage
     direct = str(_KERNEL_TOOL_USAGE_HINTS.get(key) or "").strip()
     if direct:
         return direct
@@ -316,8 +326,8 @@ def _admin_gate_blocks_kernel(*, platform: str, origin: Optional[Dict[str, Any]]
     if _origin_disables_kernel_tools(origin):
         return action_failure(
             code="kernel_tools_disabled",
-            message="Kernel tools are disabled for this Little Spud connection.",
-            say_hint="Explain that tools must be enabled for Little Spud in Tater's Spud Link settings.",
+            message="Kernel tools are disabled for this connection.",
+            say_hint="Explain that tools must be enabled for this connection in Tater settings.",
         )
     if not admin_gate_enabled(default_redis):
         return None
@@ -332,7 +342,7 @@ def is_meta_tool(name: Optional[str]) -> bool:
     token = str(name or "").strip()
     if not token:
         return False
-    if token in META_TOOLS:
+    if token in META_TOOLS or token in media_tools.TOOL_IDS:
         return True
     if token in {"search_web", "research_web", "web_search", "web_research", "deep_search", "google_search", "google_cse_search"}:
         return True
@@ -617,6 +627,25 @@ async def run_meta_tool(
     progress_callback: Optional[Callable[..., Any]] = None,
     task_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    if func in media_tools.TOOL_IDS:
+        # Keep per-tool administration, platform checks and attachment delivery.
+        # Only the portal can supply identity, conversation images and playback target.
+        trusted = dict(origin or {})
+        if _origin_disables_kernel_tools(trusted):
+            return _admin_gate_blocks_kernel(platform=platform, origin=trusted)
+        if func not in media_tools.enabled_ids(default_redis):
+            return action_failure(code="media_disabled", message="Enable a model for this task in Models & intelligence.")
+        tool = media_tools.get_tool(func)
+        response = await execute_plugin_call(
+            func=func, args={k: v for k, v in args.items() if k in tool.argument_schema["properties"]},
+            platform=platform, registry={func: tool}, enabled_predicate=lambda name: name == func,
+            llm_client=llm_client, context={
+                "origin": trusted, "request_text": trusted.get("request_text"),
+                "satellite_selector": _voice_core_selector_from_origin(trusted),
+            },
+        )
+        return response["result"]
+
     effective_origin = _origin_payload(args, origin)
     gate_result = _admin_gate_blocks_kernel(platform=platform, origin=effective_origin)
     if gate_result:

@@ -31,11 +31,12 @@ export async function responseJson<T>(response: Response): Promise<T> {
   throw new Error(detail);
 }
 
-export async function getJson<T>(endpoint: string, options: { signal?: AbortSignal } = {}): Promise<T> {
+export async function getJson<T>(endpoint: string, options: { signal?: AbortSignal; cache?: RequestCache } = {}): Promise<T> {
   return responseJson<T>(
     await fetch(endpoint, {
       credentials: "same-origin",
       signal: options.signal,
+      cache: options.cache,
       headers: { Accept: "application/json" },
     }),
   );

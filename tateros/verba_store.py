@@ -7,7 +7,7 @@ from urllib.parse import unquote, urljoin, urlparse
 
 import requests
 
-from tater.extensions import verbas as verba_registry_mod
+from tater.extensions import media_tools, verbas as verba_registry_mod
 from tater.llm.runtime import redis_client
 from tater.extensions.kernel import expand_verba_platforms
 
@@ -21,6 +21,7 @@ SHOP_MANIFEST_URLS_KEY = "tater:shop_manifest_urls"
 LEGACY_SHOP_MANIFEST_URL_KEY = "tater:shop_manifest_url"
 DEFAULT_SHOP_LABEL = "Tater Shop"
 RETIRED_PLUGIN_IDS = {
+    *media_tools.TOOL_IDS,
     "web_search",
     "send_message",
     "notify_discord",

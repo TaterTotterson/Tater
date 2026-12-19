@@ -47,6 +47,7 @@ _INTEGRATION_SOURCE_LABELS: Dict[str, str] = {
     "hue": "Philips Hue",
     "ecobee_homekit": "Ecobee HomeKit",
     "weather_api": "WeatherAPI.com",
+    "wunderground": "Weather Underground",
 }
 _ENVIRONMENT_PROVIDER_LATEST_KEYS: Dict[str, str] = {
     "ecowitt": "environment:latest:ecowitt",
@@ -55,6 +56,7 @@ _ENVIRONMENT_PROVIDER_LATEST_KEYS: Dict[str, str] = {
     "hue": "environment:latest:hue",
     "homeassistant": "environment:latest:homeassistant",
     "weather_api": "environment:latest:weather_api",
+    "wunderground": "environment:latest:wunderground",
 }
 _ENVIRONMENT_SETTINGS_KEY = "environment_core_settings"
 _DEFAULT_TEMPERATURE_UNIT = "F"
@@ -482,7 +484,7 @@ def _json_from_redis_key(client: Any, key: str, default: Any) -> Any:
         return default
 
 
-def _environment_provider_snapshots(client: Any) -> Dict[str, Dict[str, Any]]:
+def environment_provider_snapshots(client: Any) -> Dict[str, Dict[str, Any]]:
     snapshots: Dict[str, Dict[str, Any]] = {}
     for provider, key in _ENVIRONMENT_PROVIDER_LATEST_KEYS.items():
         snapshot = _json_from_redis_key(client, key, {})
@@ -505,7 +507,7 @@ def _environment_reading_state_id(row: Dict[str, Any]) -> str:
 def _environment_runtime_states(client: Any) -> Dict[str, Dict[str, Any]]:
     out: Dict[str, Dict[str, Any]] = {}
     preferred_temperature_unit = _environment_temperature_unit(client)
-    for provider, snapshot in _environment_provider_snapshots(client).items():
+    for provider, snapshot in environment_provider_snapshots(client).items():
         if not isinstance(snapshot, dict):
             continue
         provider_token = _lower(snapshot.get("provider")) or _lower(provider)
@@ -886,7 +888,7 @@ def build_weather_summary(
         return {**result, "available": False}
 
     redis_obj = client or redis_client
-    snapshots = _environment_provider_snapshots(redis_obj)
+    snapshots = environment_provider_snapshots(redis_obj)
     if not snapshots:
         return {**result, "available": False}
 

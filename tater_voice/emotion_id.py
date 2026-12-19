@@ -510,7 +510,12 @@ def _prompt_phrase(label: str, score: float) -> str:
     confidence = float(score or 0.0)
     if tone == "neutral":
         return f"Voice tone cue: neutral ({confidence:.2f}, uncertain). Keep the reply steady and natural; do not mention the tone."
-    return f"Voice tone cue: {tone} ({confidence:.2f}, uncertain). Treat this as a weak cue about vocal delivery. Respond naturally and considerately; do not label the user’s feelings or mention the classification."
+    return (
+        f"Voice tone cue: {tone} ({confidence:.2f}, uncertain). "
+        "Use this as a weak cue about how the user sounds. You may briefly acknowledge the tone "
+        "when it fits the conversation. Keep the acknowledgment tentative and natural. Skip it "
+        "if it would repeat a recent acknowledgment. Answer the request normally. Keep the classification and score internal."
+    )
 
 
 def _save_last_result(result: Dict[str, Any]) -> None:
@@ -565,6 +570,9 @@ def classify_emotion_for_audio(
                 or result.get("model_revision") != identity_models.EMOTION_REVISION
             ):
                 raise RuntimeError("Update the paired Spud Hub to Emotion2vec+ Base.")
+            tone = result.get("emotion")
+            if result.get("prompt_hint_enabled") and tone in identity_models.EMOTION_LABELS:
+                result["prompt_hint"] = _prompt_phrase(tone, result.get("score", 0.0))
             result["routed_via"] = "spud_link"
             result["loaded_on"] = "Spud Hub"
             return result

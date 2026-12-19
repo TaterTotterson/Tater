@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from tater.extensions.base import ToolVerba
+from tater.extensions.media_tools import TOOL_IDS as BUILTIN_MEDIA_IDS
 
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_\-]+$")
 
@@ -55,7 +56,7 @@ def load_verbas_from_directory(
         # Stable order: deterministic loads help debugging.
         for path in sorted(base.glob("*.py")):
             name = path.stem
-            if name.startswith("_"):
+            if name.startswith("_") or name in BUILTIN_MEDIA_IDS:
                 continue
             if not _SAFE_ID_RE.fullmatch(name):
                 print(f"WARNING: Skipping verba with unsafe filename: {path.name}")
@@ -90,6 +91,9 @@ def load_verbas_from_directory(
                         f"using filename id '{name}'."
                     )
             vid = str(vid).strip() or name
+
+            if vid in BUILTIN_MEDIA_IDS:
+                continue
 
             # Normalize verba.name to registry id.
             verba.name = vid

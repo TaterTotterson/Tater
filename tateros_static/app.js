@@ -47,7 +47,7 @@ function normalizeSpudLinkTab(value) {
 
 function normalizeModelsTab(value) {
   const token = String(value || "").trim().toLowerCase();
-  return ["huggingface", "routing", "speech", "wake", "vision", "audio-understanding", "speakerid", "emotionid", "faceid"].includes(token)
+  return ["huggingface", "routing", "speech", "wake", "vision", "audio-understanding", "music-generation", "image-generation", "video-generation", "speakerid", "emotionid", "faceid"].includes(token)
     ? token
     : "huggingface";
 }
@@ -998,9 +998,12 @@ function createSettingsVueDescriptor(settings, redisStatus, redisEncryptionStatu
       modelsHfWarmupCancel: withBasePath("/api/settings/hf-llm/warmup/cancel"),
       modelsRemoteLlm: withBasePath("/api/settings/llama-cpp/remote-models"),
       modelsContextEstimate: withBasePath("/api/runtime/context-estimate"),
-      modelsDecisionBenchmark: withBasePath("/api/settings/decision-router/benchmark"),
-      modelsDecisionResults: withBasePath("/api/settings/decision-router/results"),
+      modelsDecisionStatus: withBasePath("/api/settings/decision-router/status"),
+      modelsDecisionEnabled: withBasePath("/api/settings/decision-router/enabled"),
       modelsFaceStatus: withBasePath("/api/settings/face-id/status"),
+      modelsMusicGeneration: withBasePath("/api/settings/music-generation"),
+      modelsImageGeneration: withBasePath("/api/settings/image-generation"),
+      modelsVideoGeneration: withBasePath("/api/settings/video-generation"),
       modelsSpeechPreview: withBasePath("/api/settings/speech/tts-preview"),
       modelsWyomingVoices: withBasePath("/api/settings/speech/wyoming-tts-voices"),
       modelsOpenAiVoices: withBasePath("/api/settings/speech/openai-compatible-tts-voices"),
@@ -1212,7 +1215,8 @@ async function mountVueAppShell() {
     initialAuthState: appShellAuthState(state.auth),
     authenticate: authenticateWebui,
     runtimeOptions: createRuntimeVueOptions(),
-    modelWarmupEndpoint: withBasePath("/api/settings/hf-llm/warmup"),
+    modelWarmupEndpoint: withBasePath("/api/settings/hf-llm/warmup") + "?startup=true",
+    updatesEndpoint: withBasePath("/api/dashboard") + "?updates_only=true",
     loadView: (view, options) => loadVueShellView(view, options),
     onViewChange: (view) => handleVueShellViewChange(view),
     onSidebarChange: (collapsed) => {
@@ -1274,11 +1278,11 @@ async function openDashboardUpdateTarget(rawTarget) {
   }
   if (target === "integrations") {
     setPreferredIntegrationTab("manager");
-    await shell.selectViewTab("integrations", "manager");
+    await shell.selectViewTab("integrations", "manager", "manage");
     return;
   }
   if (["cores", "portals", "verbas"].includes(target)) {
-    await shell.selectViewTab(target, "manage");
+    await shell.selectViewTab(target, target === "cores" ? "updates" : "manage");
   }
 }
 

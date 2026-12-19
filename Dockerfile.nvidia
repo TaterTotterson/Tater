@@ -36,12 +36,18 @@ RUN git clone --depth 1 --filter=blob:none --no-checkout https://github.com/ggml
  && cmake --build /opt/llama.cpp/build --config Release --target llama-server -j 4 \
  && test -x "$TATER_LLAMA_CPP_SERVER_BIN"
 
+COPY scripts/build_sd_cuda.sh /tmp/build_sd_cuda.sh
+RUN TATER_CUDA_STUB_DIR=/usr/local/cuda/lib64/stubs sh /tmp/build_sd_cuda.sh /opt/tater-sd-cuda
+
 FROM ${PYTHON_BASE_IMAGE}
 
 ENV PIP_NO_CACHE_DIR=1 \
     PYTHONUNBUFFERED=1 \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+    TATER_LLAMA_CPP_GPU_BACKEND=cuda \
+    TATER_MEDIA_BACKEND=cuda \
+    TATER_SD_CUDA_BIN=/opt/tater-sd-cuda/sd-cli \
     TATER_LLAMA_CPP_SERVER_BIN=/opt/llama.cpp/build/bin/llama-server \
     TATER_NATIVE_SATELLITE_CREDENTIALS_PATH=/app/.runtime/native_satellite_credentials.json \
     TATER_RUNTIME_DIR=/app/.runtime \
@@ -136,8 +142,11 @@ RUN python -m pip install --upgrade pip \
  && python -c "from google.protobuf import runtime_version; import onnx_asr, onnxruntime as ort, torch, torchaudio, transformers, webrtcvad; providers=ort.get_available_providers(); assert 'CUDAExecutionProvider' in providers, providers; assert torch.version.cuda == '12.6', torch.version.cuda; assert torchaudio.functional.resample(torch.zeros(160), 16000, 8000).numel() == 80; print('protobuf_runtime', runtime_version.__name__, 'torch', torch.__version__, 'cuda', torch.version.cuda, 'torchaudio', torchaudio.__version__, 'transformers', transformers.__version__, 'webrtcvad', webrtcvad.__name__, 'onnx_providers', ','.join(providers))"
 
 COPY --from=llama_cpp_builder /opt/llama.cpp /opt/llama.cpp
+COPY --from=llama_cpp_builder /opt/tater-sd-cuda /opt/tater-sd-cuda
 
 RUN test -x "$TATER_LLAMA_CPP_SERVER_BIN" \
+ && test -x "$TATER_SD_CUDA_BIN" \
+ && test -x /opt/tater-sd-cuda/sd-server \
  && ldd "$TATER_LLAMA_CPP_SERVER_BIN" | grep -E 'libnccl\.so\.2 => /usr/local/lib/python3\.11/site-packages/nvidia/nccl/lib/'
 
 COPY . .

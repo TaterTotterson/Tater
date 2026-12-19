@@ -6,10 +6,12 @@ import type { JsonRow, ModelsSettingsPayload, PeopleSettingsPayload, SettingsMou
 import HuggingFaceModels from "./models/HuggingFaceModels.vue";
 import FaceModels from "./models/FaceModels.vue";
 import IdentityModels from "./models/IdentityModels.vue";
+import VisualGeneration from "./models/VisualGeneration.vue";
 import ListeningModels from "./models/ListeningModels.vue";
 import LlmModels from "./models/LlmModels.vue";
 import LocalModelApplyProgress from "./models/LocalModelApplyProgress.vue";
 import MediaModelCard from "./models/MediaModelCard.vue";
+import MusicGeneration from "./models/MusicGeneration.vue";
 import SpeechModels from "./models/SpeechModels.vue";
 import WakeWordModels from "./models/WakeWordModels.vue";
 import WakeVerifierSettings from "./models/WakeVerifierSettings.vue";
@@ -39,6 +41,9 @@ const tabs = [
   { id: "speech", label: "Speech", short: "Reply voices, announcements, and playback." },
   { id: "vision", label: "Vision", short: "Still-image understanding and multimodal runtime." },
   { id: "audio-understanding", label: "Audio & Video", short: "Media understanding for clips and recordings." },
+  { id: "music-generation", label: "Music generation", short: "Manage Tater's local music generation model." },
+  { id: "image-generation", label: "Images", short: "Choose local models for creating and editing images, and browse the gallery." },
+  { id: "video-generation", label: "Video generation", short: "Create short videos locally and watch your saved clips." },
   { id: "speakerid", label: "Speaker ID", short: "Live voice identity runtime and enrollment." },
   { id: "emotionid", label: "Emotion ID", short: "Live voice-tone classification and prompt hints." },
   { id: "faceid", label: "Face ID", short: "Local face recognition model and processing status." },
@@ -77,9 +82,11 @@ let modelWarmupTimer: number | null = null;
 
 const activeSpec = computed(() => tabs.find((tab) => tab.id === activeTab.value) || tabs[0]);
 const localModels = computed<JsonRow>(() => draft.local_llm_models && typeof draft.local_llm_models === "object" ? draft.local_llm_models as JsonRow : {});
+const decisionView = ref(false);
 const actionSpec = computed(() => {
+  if (activeTab.value === "routing" && decisionView.value) return null;
   switch (activeTab.value) {
-    case "routing": return { label: "Save & Apply LLM Settings", note: "Saves Base, Decision Router, Tater Open WebUI, Terminal, and Beast routes, then loads selected local models." };
+    case "routing": return { label: "Save & Apply LLM Settings", note: "Saves Base, Tater Open WebUI, Terminal, and Beast routes, then loads selected local models." };
     case "listening": return { label: "Save Listening Settings", note: "Saves speech recognition, processing hardware, VAD, and listening runtime settings." };
     case "speech": return { label: "Save Speech Settings", note: "Saves reply voice, announcement, and playback settings." };
     case "wake": return { label: "Apply to satellites", note: "Applies the shared wake model, sound, and trainer settings." };
@@ -124,9 +131,6 @@ function sync(settings: ModelsSettingsPayload, preserveDirty = false) {
   if (!Object.prototype.hasOwnProperty.call(draft, "hydra_llm_thinking_enabled")) {
     draft.hydra_llm_thinking_enabled = false;
   }
-  if (!Object.prototype.hasOwnProperty.call(draft, "hydra_decision_router_mode")) draft.hydra_decision_router_mode = "off";
-  if (!Object.prototype.hasOwnProperty.call(draft, "hydra_decision_router_model")) draft.hydra_decision_router_model = "";
-  if (!Object.prototype.hasOwnProperty.call(draft, "hydra_decision_router_confidence")) draft.hydra_decision_router_confidence = 0.90;
   if (!Array.isArray(draft.hydra_base_servers) || !draft.hydra_base_servers.length) {
     draft.hydra_base_servers = [{
       provider: draft.hydra_llm_provider || "openai_compatible",
@@ -216,7 +220,6 @@ function llmPayload(): JsonRow {
     "hydra_llama_cpp_context_tokens", "hydra_llama_cpp_mtp_enabled", "hydra_llama_cpp_speculative_method", "hydra_llama_cpp_mtp_draft_tokens", "hydra_llama_cpp_mtp_draft_model", "hydra_llama_cpp_n_batch", "hydra_llama_cpp_n_ubatch", "hydra_llama_cpp_flash_attn", "hydra_llama_cpp_offload_kqv", "hydra_llama_cpp_slot_count",
     "spudex_llm_provider", "spudex_llm_host", "spudex_llm_model",
     "tater_open_webui_llm_provider", "tater_open_webui_llm_host", "tater_open_webui_llm_port", "tater_open_webui_llm_model", "tater_open_webui_llm_api_key", "tater_open_webui_llm_llama_cpp_slot",
-    "hydra_decision_router_mode", "hydra_decision_router_model", "hydra_decision_router_confidence",
     "hydra_beast_mode_enabled",
   ];
   const payload: JsonRow = Object.fromEntries(keys.map((key) => [key, draft[key]]));
@@ -227,9 +230,6 @@ function llmPayload(): JsonRow {
   const targets: Array<JsonRow | null> = servers.map((row) => loadTarget(row.provider, row.model, { roles: ["Base"] }));
   if (draft.tater_open_webui_llm_provider) targets.push(loadTarget(draft.tater_open_webui_llm_provider, draft.tater_open_webui_llm_model, { roles: ["Tater Open WebUI"] }));
   if (draft.spudex_llm_provider) targets.push(loadTarget(draft.spudex_llm_provider, draft.spudex_llm_model));
-  if (["observe", "active"].includes(String(draft.hydra_decision_router_mode || "off"))) {
-    targets.push(loadTarget("llama_cpp", draft.hydra_decision_router_model, { roles: ["Decision Router"] }));
-  }
   ["astraeus", "thanatos", "hermes"].forEach((role) => {
     ["provider", "host", "port", "model", "api_key", "llama_cpp_slot"].forEach((suffix) => {
       const value = draft[`hydra_llm_${role}_${suffix}`] ?? "";
@@ -247,7 +247,6 @@ function validateLlm(): string {
   if (missingServer >= 0) return servers.length === 1 ? "Choose a downloaded Base model." : `Choose a downloaded model for Base route ${missingServer + 1}.`;
   if (draft.tater_open_webui_llm_provider && !String(draft.tater_open_webui_llm_model || "").trim()) return "Choose a model for Tater Open WebUI.";
   if (draft.spudex_llm_provider && isLocalProvider(draft.spudex_llm_provider) && !String(draft.spudex_llm_model || "").trim()) return "Choose a downloaded model for Terminal.";
-  if (["observe", "active"].includes(String(draft.hydra_decision_router_mode || "off")) && !String(draft.hydra_decision_router_model || "").trim()) return "Choose a downloaded model for the Decision Router.";
   if (draft.hydra_beast_mode_enabled) {
     for (const role of ["astraeus", "thanatos", "hermes"]) {
       if (isLocalProvider(draft[`hydra_llm_${role}_provider`]) && !String(draft[`hydra_llm_${role}_model`] || "").trim()) return `Choose a downloaded model for ${role.charAt(0).toUpperCase() + role.slice(1)}.`;
@@ -526,7 +525,7 @@ defineExpose({ hasUnsavedChanges: () => Object.values(dirty).some(Boolean) || Bo
     <div v-if="notice" class="tv-notice" aria-live="polite">{{ notice }}</div>
 
     <HuggingFaceModels v-if="activeTab === 'huggingface'" :local-models="localModels" :endpoints="endpoints" @local-models="updateLocalModels" @notify="(message, tone) => emit('notify', message, tone)" />
-    <LlmModels v-else-if="activeTab === 'routing'" :draft="draft" :local-models="localModels" :remote-models-endpoint="endpoints.modelsRemoteLlm" :context-estimate-endpoint="endpoints.modelsContextEstimate" :decision-benchmark-endpoint="endpoints.modelsDecisionBenchmark" :decision-results-endpoint="endpoints.modelsDecisionResults" @dirty="markDirty" />
+    <LlmModels v-else-if="activeTab === 'routing'" :draft="draft" :local-models="localModels" :remote-models-endpoint="endpoints.modelsRemoteLlm" :context-estimate-endpoint="endpoints.modelsContextEstimate" :decision-status-endpoint="endpoints.modelsDecisionStatus" :decision-enabled-endpoint="endpoints.modelsDecisionEnabled" @decision-view="decisionView = $event" @dirty="markDirty" />
     <ListeningModels v-else-if="activeTab === 'listening'" ref="listeningPanel" :compact="embedded" :draft="draft" :speech-ui="draft.speech_ui || {}" :voice-model-ui="draft.voice_model_ui || {}" :warmup-endpoint="endpoints.modelsSpeechWarmup" @dirty="markDirty" />
     <SpeechModels v-else-if="activeTab === 'speech'" ref="speechPanel" :draft="draft" :speech-ui="draft.speech_ui || {}" :announcement-ui="draft.announcement_speech_ui || {}" :endpoints="endpoints" @dirty="markDirty" @notify="(message, tone) => emit('notify', message, tone)" />
     <WakeWordModels v-else-if="activeTab === 'wake'" ref="wakePanel" :runtime-endpoint="endpoints.modelsVoiceRuntime" :action-endpoint="endpoints.modelsVoiceAction" @dirty="markDirty" @save="runPrimaryAction" @notify="(message, tone) => emit('notify', message, tone)" />
@@ -539,6 +538,9 @@ defineExpose({ hasUnsavedChanges: () => Object.values(dirty).some(Boolean) || Bo
           :editing="mediaEditor === kind" @edit="mediaEditor = kind" @back="mediaEditor = null" @dirty="markDirty" />
       </template>
     </section>
+    <MusicGeneration v-else-if="activeTab === 'music-generation'" :endpoint="endpoints.modelsMusicGeneration" />
+    <VisualGeneration v-else-if="activeTab === 'image-generation'" key="images" :endpoint="endpoints.modelsImageGeneration" />
+    <VisualGeneration v-else-if="activeTab === 'video-generation'" key="video" :endpoint="endpoints.modelsVideoGeneration" video />
     <IdentityModels v-else-if="activeTab === 'speakerid'" ref="speakerPanel" kind="speakerid" :runtime-endpoint="endpoints.modelsVoiceRuntime"
       :action-endpoint="endpoints.modelsVoiceAction" :people-action-endpoint="endpoints.peopleAction" :people="people"
       @dirty="markDirty" @subtab="setSpeakerSubtab" @people-changed="emit('peopleChanged', $event)" @notify="(message, tone) => emit('notify', message, tone)" />

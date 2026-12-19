@@ -16,6 +16,42 @@
 
 ---
 
+## Decision routing
+
+Tater automatically downloads [Tater Dual v1](https://huggingface.co/TaterTotterson/Tater-Dual-v1) on first startup and verifies the files before use. The download is about 108 MB and the installed model uses about 144 MB of disk space. Tater reuses the local copy until an app update requires a new revision or a file needs repair. A GPU is optional.
+
+Tater Dual is on by default and supports English only. When its two classifiers agree, Tater can answer directly or select a single tool. Hydra uses full planning for uncertain requests and while the model is unavailable.
+
+If you usually speak another language, turn off **Use Tater Dual** under **Models & intelligence → Chat models & routing → Decision Router**. Tater will use full planning for every request and skip loading and downloading the router at startup. Turning it back on reuses any verified files on disk.
+
+## Music generation
+
+Enable [ACE Music](https://acemusic.ai) V1 Flash in **Models & intelligence → Music generation**. Tater downloads the models when you enable it and shows progress in Settings. New setups load the models on the first song request and release them after 15 idle minutes. **Keep loaded** loads the models at startup and keeps them in memory between songs. This stays on if you had already enabled ACE Music. See the [ACE Music model license](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE).
+
+Once setup finishes, ask Tater to create a song. It plays on the requesting satellite or arrives as an MP3 in chat. You can play, download, and delete tracks in **Music generation → Generated songs**, even when the model is off.
+
+Any Verba can call `await tater.audio.music_generation.generate_music(prompt, lyrics=..., duration_seconds=...)`. The call waits for an installed model to load. It raises `MusicGenerationUnavailable` if the model is disabled, downloading, or unavailable. Every finished MP3 is saved in the shared library. The result includes the saved track ID, MP3 bytes, a filename, the title, duration, and attribution. An optional `on_progress` callback receives generation stage changes.
+
+## Images
+
+In **Models & intelligence → Audio & video → Images**, choose a model under **Generate** to create images from text or **Edit** to change an attached or recent chat image. Each selection enables its own built-in tool. You can use either one independently.
+
+Images and videos load on demand by default. Turn on **Keep loaded** on a selected model to load it at startup and reuse it between requests. This uses additional memory even when idle. Generate and Edit share one copy when they use the same model. If preloading fails, Tater shows the reason in Settings and falls back to loading on demand.
+
+Music, image, and video tools are built in. Enabling a model makes its tool available automatically. If you already use a Verba for the same task, choose one provider and disable the other under **Verba → Installed** or in model settings. You can limit individual media tools to administrators in **Privacy & access**.
+
+## Video generation
+
+Open **Models & intelligence → Audio & video → Video generation**. Choose [FastWan 2.2 5B](https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers) for silent clips (9.7 GB) or [LTX-2.3 Distilled 1.1](https://huggingface.co/Lightricks/LTX-2.3) for clips with sound (28 GB). Video starts disabled. Selecting a model downloads its files and shows progress. Interrupted downloads can resume.
+
+Tater automatically pairs [FastWan Q6_K](https://huggingface.co/PatiPix/FastWan2.2-TI2V-5B-GGUF) with the [Q5_K_M text encoder](https://huggingface.co/city96/umt5-xxl-encoder-gguf). On Apple Silicon, Tater checks available memory before each job and uses MLX to decode full frames when there’s room. If memory is tight or MLX is unavailable, Tater uses the standard tiled decoder. Both use the same model files.
+
+Describe a scene or attach a photo and say “Animate this photo so the waves roll onto the beach.” The default clip is three seconds. You can request two to five seconds. Chat receives an MP4. Satellite requests render in the background. Every finished clip is saved to **Gallery**. If the requesting satellite supports video and its player is free, Tater also plays the clip once on that screen. Administrators can track progress, cancel a render, and play, download, or delete completed videos in Settings.
+
+Images and video share a local engine and render one job at a time. Other Verba can call `await tater.video.generation.render_video(prompt, source=image_bytes, duration_seconds=3)`. Omit `source` for text-only generation. The result contains `video_bytes` and the saved gallery `item`.
+
+---
+
 ## Little Spud Companion App
 
 Little Spud connects to your Tater Spud Hub for chat, TTS, STT, and notifications from your iOS or Android device.
@@ -242,6 +278,29 @@ docker pull ghcr.io/tatertotterson/tater:nvidia
 
 Use the Docker command above, add `--gpus all`, and replace the final image name with `ghcr.io/tatertotterson/tater:nvidia`.
 
+### AMD Docker
+
+For supported Radeon and Ryzen AI systems on x86-64 Linux, check that the host has an AMD GPU driver and that `ls /dev/kfd /dev/dri/renderD*` lists both device types. Use the same Docker command above with these changes.
+
+- Add `--device=/dev/kfd --device=/dev/dri` before the image name.
+- Use `ghcr.io/tatertotterson/tater:amd` as the image name. The AMD image includes the Vulkan driver and ROCm libraries.
+
+To build and run the AMD version from a local checkout, use the Compose override.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.amd.yml up -d --build
+```
+
+For a smaller local build, set `TATER_ROCM_GFX_TARGET` to your GPU architecture before building. For example, use `export TATER_ROCM_GFX_TARGET=gfx1151` on a Strix Halo. The default includes all supported architectures.
+
+| Docker image | Local language models | Supported speech engines | Image and video generation |
+| --- | --- | --- | --- |
+| `:latest` | CPU | CPU | CPU on x86-64 |
+| `:nvidia` | CUDA | CUDA | CUDA |
+| `:amd` | Vulkan | ROCm for PyTorch, Vulkan for llama.cpp | Vulkan |
+
+Speech engines without support for the selected GPU use the CPU. Image and video generation checks for a usable GPU when a model is enabled. If the GPU is unavailable, Tater shows **CPU** in Settings and generation can take much longer. Set `TATER_MEDIA_BACKEND=cpu` to use CPU rendering without changing speech or chat.
+
 ## Local Installation
 
 Use this method on Linux or macOS when you want Tater to run directly on the host.
@@ -276,6 +335,10 @@ To skip the menu, pass the profile name directly—for example:
 ```bash
 sh setup_tater.sh cpu
 ```
+
+Use `sh setup_tater.sh amd` (also accepted as `rocm`) for AMD or `sh setup_tater.sh nvidia` for NVIDIA. On AMD, setup prefers HIP for llama.cpp when the ROCm SDK is available and otherwise builds Vulkan. Images and video use Vulkan in either case. If setup adds your account to GPU access groups, restart the machine and rerun setup.
+
+On NVIDIA, setup uses the CUDA toolkit to compile the image and video engine once per engine revision. Set `TATER_SETUP_SD_CUDA=0` to skip that build. The prebuilt Linux Vulkan and CPU renderers require x86-64 and glibc 2.38 or later.
 
 Setup installs Tater's pinned Redis runtime for every profile, including Edge.
 If macOS setup reports missing build tools, install `ffmpeg` and `cmake` with

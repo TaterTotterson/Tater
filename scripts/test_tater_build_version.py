@@ -105,13 +105,16 @@ class TaterBuildVersionTests(unittest.TestCase):
         workflow = (REPO_ROOT / ".github" / "workflows" / "docker-publish.yml").read_text(
             encoding="utf-8"
         )
-        cpu_job, nvidia_job = workflow.split("\n  nvidia:\n", maxsplit=1)
+        cpu_job, gpu_job = workflow.split("\n  gpu:\n", maxsplit=1)
 
         self.assertEqual(workflow.count("latest=false"), 2)
         self.assertIn("type=raw,value=latest", cpu_job)
-        self.assertNotIn("type=raw,value=latest", nvidia_job)
-        self.assertIn("type=raw,value=nvidia", nvidia_job)
-        self.assertIn("type=ref,event=tag,suffix=-nvidia", nvidia_job)
+        self.assertNotIn("type=raw,value=latest", gpu_job)
+        self.assertIn('["amd","nvidia"]', gpu_job)
+        self.assertIn("type=raw,value=${{ matrix.gpu }}", gpu_job)
+        self.assertIn("type=ref,event=tag,suffix=-${{ matrix.gpu }}", gpu_job)
+        self.assertIn("matrix.gpu == 'amd' && 'TATER_ACCELERATOR=amd'", gpu_job)
+        self.assertIn("matrix.gpu == 'amd' && 'Dockerfile' || 'Dockerfile.nvidia'", gpu_job)
 
     def test_docker_publish_can_pin_llama_cpp_for_recovery_builds(self) -> None:
         workflow = (REPO_ROOT / ".github" / "workflows" / "docker-publish.yml").read_text(

@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from "vue";
 import { getJson, postJson } from "../shared/api";
+import { useShopRefresh } from "../shared/shopUpdates";
 import CatalogToolbar from "../shared/CatalogToolbar.vue";
+import ToolOverlapNotice from "../shared/ToolOverlapNotice.vue";
 import UiIcon from "../shared/UiIcon.vue";
 import { catalogMatches } from "../shared/catalogSearch";
 import ManifestField from "../shared/ManifestField.vue";
@@ -34,6 +36,7 @@ const fieldValues = ref<JsonRow>({});
 
 const runtime = computed(() => props.state.payload?.runtime || {});
 const shop = computed(() => props.state.payload?.shop || {});
+const updateWarning = useShopRefresh("verbas", props.options.endpoints.shop, shop, busy, () => activeTab.value);
 const runtimeItems = computed(() => Array.isArray(runtime.value.items) ? runtime.value.items : []);
 const installed = computed(() => Array.isArray(shop.value.installed) ? shop.value.installed : []);
 const catalog = computed(() => Array.isArray(shop.value.catalog) ? shop.value.catalog : []);
@@ -222,6 +225,22 @@ async function saveRepos() {
 }
 function handleEscape(event: KeyboardEvent) { if (event.key === "Escape") settingsVerba.value = null; }
 
+// The shell keeps Verba mounted when users visit Cores or model settings. Refresh the
+// runtime flags on return without reloading the Shop or resetting repository edits.
+let returning = false;
+onDeactivated(() => { returning = true; });
+onActivated(async () => {
+  if (!returning) return;
+  returning = false;
+  const payload = props.state.payload;
+  try {
+    const next = await getJson<JsonRow>(props.options.endpoints.runtime);
+    if (props.state.payload === payload && !busy.value) payload.runtime = next;
+  } catch {
+    error.value = "Couldn’t refresh enabled tools. Select Refresh to try again.";
+  }
+});
+
 watch(() => props.state.payload, syncDraftRepos, { deep: false });
 syncDraftRepos();
 window.addEventListener("keydown", handleEscape);
@@ -244,6 +263,7 @@ defineExpose({ select: selectTab });
     </div>
     <div v-if="status || error" class="tv-notice" :class="{ error: Boolean(error) }">{{ error || status }}</div>
     <div v-if="shop.errors?.length" class="tv-notice error">{{ shop.errors.join(' • ') }}</div>
+    <div v-if="updateWarning" class="tv-notice" role="status">{{ updateWarning }}</div>
 
     <nav class="tv-tabs tvb-tabs" aria-label="Verba sections">
       <button v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: activeTab === tab.id }" @click="selectTab(tab.id)">{{ tab.label }}<span v-if="tab.id === 'manage' && updates.length">{{ updates.length }}</span></button>
@@ -255,6 +275,7 @@ defineExpose({ select: selectTab });
       <article v-for="row in filteredInstalledRows" :key="row.id" class="tv-panel tvb-verba-card"><span class="workspace-item-icon"><UiIcon name="verbas" /></span>
         <header><div><span class="tv-eyebrow">{{ row.id }}</span><h2>{{ rowName(row) }}</h2></div><span class="tv-state" :class="{ good: row.runtime?.enabled }">{{ row.runtime?.enabled ? 'Enabled' : 'Disabled' }}</span></header>
         <p>{{ rowDescription(row) }}</p>
+        <ToolOverlapNotice :verba="row.runtime" />
         <details class="workspace-item-details"><summary>Version & details</summary><code class="workspace-item-id">{{ row.id }}</code><div class="tvb-version"><span>Installed {{ row.shop?.installed_ver || '0.0.0' }}</span><span>Store {{ row.shop?.store_ver || '-' }}</span><span>{{ row.shop?.source_label || 'local' }}</span></div>
         <div v-if="rowPlatforms(row).length" class="ti-tags"><span v-for="platform in rowPlatforms(row).slice(0, 12)" :key="platform">{{ platform }}</span></div></details>
         <footer><button v-if="row.runtime?.settings?.length" class="tv-button" type="button" @click="openSettings(row.runtime)">Settings</button><span v-else>{{ row.runtime ? 'No configurable settings' : 'Runtime unavailable' }}</span><button v-if="row.runtime" class="tv-button" :class="{ primary: !row.runtime.enabled }" type="button" @click="toggleVerba(row.id, !row.runtime.enabled)">{{ row.runtime.enabled ? 'Disable' : 'Enable' }}</button></footer>
@@ -281,6 +302,7 @@ defineExpose({ select: selectTab });
         <div class="tv-manage-identity"><span class="tv-manage-monogram">{{ text(row.name || row.id).charAt(0).toUpperCase() }}</span><div><span class="tv-eyebrow">{{ row.id }}</span><h3>{{ row.name || row.id }}</h3><small>{{ row.source_label || 'Local Verba' }}</small></div></div>
         <div class="tv-manage-version"><div><span>Installed</span><strong>{{ row.installed_ver || '0.0.0' }}</strong></div><i>→</i><div><span>Latest</span><strong>{{ row.store_ver || '-' }}</strong></div><span class="tv-state" :class="row.update_available ? 'pending' : 'good'">{{ row.update_available ? 'Update ready' : 'Current' }}</span></div>
         <div class="tv-manage-actions"><span v-if="runtimeById.has(canonicalId(row.id))" class="tv-manage-runtime" :class="{ online: runtimeById.get(canonicalId(row.id))?.enabled }"><i />{{ runtimeById.get(canonicalId(row.id))?.enabled ? 'Enabled' : 'Disabled' }}</span><button class="tv-button" :class="{ primary: row.update_available }" type="button" :disabled="!row.update_available" @click="shopAction('update', row.id)">{{ row.update_available ? 'Update' : 'Current' }}</button><button v-if="runtimeById.has(canonicalId(row.id))" class="tv-button" type="button" @click="toggleVerba(row.id, !runtimeById.get(canonicalId(row.id))?.enabled)">{{ runtimeById.get(canonicalId(row.id))?.enabled ? 'Disable' : 'Enable' }}</button><label v-if="!row.required" class="ti-purge"><input v-model="purgeIds[row.id]" type="checkbox" /> Delete data</label><button v-if="!row.required" class="tv-button danger" type="button" @click="shopAction('remove', row.id)">Remove</button><span v-else class="tv-state good">Required</span></div>
+        <ToolOverlapNotice :verba="runtimeById.get(canonicalId(row.id))" />
       </article>
       <div v-if="!installed.length" class="tv-empty">{{ searchQuery ? 'No matching Verba.' : 'No installed Verba found.' }}</div>
     </section>

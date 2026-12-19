@@ -233,13 +233,12 @@ class MobileSettingsEndpointTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         payload = result.json()
         self.assertNotIn("not-for-phones", result.text)
-        self.assertEqual([role["id"] for role in payload["roles"]], ["chat", "vision", "decision", "audio", "video"])
+        self.assertEqual([role["id"] for role in payload["roles"]], ["chat", "vision", "audio", "video"])
         self.assertEqual({row["title"]: row["roles"] for row in payload["models"]}, {
             self.models[0]["model"]: ["chat"], self.models[1]["model"]: ["chat", "vision", "audio"],
-            self.models[2]["model"]: ["decision"],
         })
 
-    def test_auto_and_decision_change_only_their_own_role(self):
+    def test_auto_vision_works_and_old_clients_cannot_select_decision_models(self):
         self.grant()
         path = "/api/spudlink/v1/settings/action"
         decision = self.models[2]["model"]
@@ -247,13 +246,10 @@ class MobileSettingsEndpointTests(unittest.TestCase):
             self.assertEqual(self.client.post(path, json={"action": "use", "role": role, "target": decision}).status_code, 400)
         self.assertEqual(self.client.post(path, json={"action": "use", "role": "vision", "target": "auto"}).status_code, 200)
         self.assertEqual(self.update.call_args.args[0].model_dump(exclude_unset=True), {"vision_mode": "auto"})
-        for starting_mode, expected in (("off", "observe"), ("active", "active")):
-            self.decision_mode = starting_mode
-            self.assertEqual(self.client.post(path, json={"action": "use", "role": "decision", "target": decision}).status_code, 200)
-            settings = self.update.call_args.args[0]
-            self.assertEqual(settings.hydra_decision_router_mode, expected)
-            self.assertEqual(settings.hydra_decision_router_model, decision)
-            self.assertEqual(settings.hydra_local_model_load_targets[0]["roles"], ["Decision Router"])
+        self.update.reset_mock()
+        for target in (decision, self.models[0]["model"]):
+            self.assertEqual(self.client.post(path, json={"action": "use", "role": "decision", "target": target}).status_code, 400)
+        self.update.assert_not_called()
         gemma = self.models[1]["model"]
         self.assertEqual(self.client.post(path, json={"action": "use", "role": "vision", "target": gemma}).status_code, 200)
         self.assertEqual(self.update.call_args.args[0].hydra_local_model_load_targets[0]["media_kinds"], ["vision"])

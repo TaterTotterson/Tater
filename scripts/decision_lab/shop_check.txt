@@ -1,0 +1,124 @@
+automatic_plugin|Use my Automatic1111 server to draw a pirate ship
+battery_status|Any batteries below ten percent in my house
+ble_device_enrollment|Can we link my fitness band as a BLE device
+broadcast|Let every satellite know that we have guests
+cast_media|Cast my vacation video to the den Chromecast
+comfyui_audio_ace|Write a short country song in ComfyUI
+comfyui_image_edit|Erase the background of my photo using ComfyUI
+comfyui_image_plugin|Use ComfyUI to illustrate a mountain trail
+comfyui_image_video|Use ComfyUI to animate the picture above
+comfyui_music_video|Make an AI music video for a song about frogs
+comfyui_video_plugin|Render a ten second clip of a whale diving with ComfyUI
+device_compare|What are the differences between a Galaxy S24 and an iPhone 15
+device_control|Please switch off the accent lighting in the foyer
+discord_admin_response_mode|Have Tater answer every message in this Discord channel
+discord_admin_roles|What roles does this Discord server have
+discord_admin_setup|Can you walk me through Tater setup for this Discord
+discord_chat_summary|Catch me up on the last hour of chatter in this Discord channel
+discord_user_profile|Give me a Discord profile of @casey
+do_not_disturb|Check do not disturb mode on the kitchen speaker
+energy_status|What's the wattage of the dishwasher right now
+entry_sensor_status|Is the sliding patio door still open
+find_my_phone|I can't see my phone anywhere could you ring it
+ftp_browser|What directories can I access on the FTP host
+ha_camera_area|Look at the backyard via my Home Assistant camera
+humidity_status|Give me the relative humidity of my music room
+illuminance_status|How many lux are in the greenhouse right now
+irc_admin_op|Grant me operator status in IRC
+irc_admin_slap|Give max a playful slap in IRC
+irc_admin_topic|Make the topic for this IRC channel Spring Picnic
+jackett_recent_uploads|What's been posted lately to my Jackett sources
+jackett_search_torrents|Can you locate a Debian torrent in Jackett
+joke_api|Do you have a silly joke for us
+leak_status|Did the water sensor behind the fridge detect a leak
+lowfi_video|Create a lofi video loop for a rainy evening
+microwakeword|I want to change my satellite wake word to Hey Pepper
+mister_remote|Is there a game running on my MiSTer right now
+moltbook_account_summary|Check the number of people following me on Moltbook
+moltbook_home_overview|What's the latest on my Moltbook dashboard
+motion_status|Is the driveway picking up any motion
+music_assistant|Play some classic soul on Music Assistant
+network_device_status|Can you see my game console on the wireless network
+obsidian_note|Put a reminder about paint colors in my Obsidian project note
+obsidian_search|Look in Obsidian for my recipe for lemon bars
+overseerr_details|Find information about Blade Runner in Overseerr
+overseerr_request|Can you put in an Overseerr request for Little Women
+overseerr_trending|Get the trending movies from my Overseerr instance
+premiumize_add_transfer|Add the attached magnet to my Premiumize downloads
+premiumize_check_transfer|Is transfer 716 done on Premiumize yet
+premiumize_get_links|Give me direct links for the new folder on Premiumize
+premiumize_list_files|What files are under Music in my Premiumize account
+premiumize_list_transfers|Show queued Premiumize transfers
+presence_status|Is anyone home at the moment
+reachy_sleep|Tell Reachy Mini to go to bed now
+reachy_vision|Can you show me what Reachy can see right now
+roon_music|Ask Roon to start a classical playlist
+sensor_status|Read the garage air quality sensor
+sftpgo_account|What is my remaining upload quota for SFTPGo
+sftpgo_activity|Has anyone logged into SFTPGo recently
+tater_assistant_support|Need help getting Tater Assistant working on Linux
+tater_gits_add_feed|Add the demo/sample repo to Tater Gits release feeds
+tater_tube_support|How do I configure playback in Tater Tube
+tater_vision|Can you see what I'm holding up to you
+temperature_status|Read the temperature sensor in the fish tank
+unifi_network_health|Check whether my UniFi network is healthy
+unifi_network_lookup|Find my laptop's MAC address in UniFi
+unifi_protect_area|How does the driveway look on UniFi Protect
+voicepe_remote_timer|Can you put on a nine minute timer for the rice
+wake_word_trainer_support|How can I get the Tater Wake Word Trainer installed
+weather_forecast|What's the forecast for Toronto this weekend
+webdav_browser|Which files are in my WebDAV photo folder
+youtube_summary|Give me a short version of https://youtu.be/xyza12345bc
+ai_tasks|Each morning at seven send me a short briefing about local news
+automation_status|Which automations are set up in Tater right now
+events_query|Pull the Awareness records for the garage between three and six last night
+environment_conditions|What are the outdoor conditions according to my home station
+environment_sensors|Show all the configured weather sources in Environment
+guardian_status|Give me counts of online and offline hardware in Guardian
+guardian_lookup_device|Look for my Samsung television in Guardian
+guardian_unknown_devices|Which clients are still marked unknown in Guardian
+guardian_events|Has Guardian noticed any IP changes recently
+guardian_ai_analysis|What was the result of the last Guardian AI security analysis
+memory_add|Save the fact that my nickname is Birdie
+memory_remove|Forget what I told you about my first job
+memory_recall|Can you recall what I said about my parents
+music_play|Put some smooth jazz on in the sunroom
+music_search|Search my local library for music by Johnny Cash
+music_control|Skip forward one song in the playroom
+music_now_playing|Who's the artist of the track on the kitchen speaker
+music_browse|Show the albums available on my music server
+personal_email_search|Dig up the message from my dentist about a crown
+personal_email_summarize|Give me a rundown of my most recent emails
+personal_spending|How much did I spend at coffee shops last month
+personal_plans|What trips are coming up based on my booking emails
+personal_calendar|Pull up Tuesday afternoon's calendar
+personal_subscriptions|When are my next subscription renewals due
+personal_deliveries|Are any of my packages arriving this weekend
+personal_actions|Do any of my emails still need a response from me
+personal_notes|Bring up useful notes extracted from my inbox
+personal_favorite_places|Where do I do most of my shopping
+tater_tube_play|I'd like to watch Jurassic Park on Tater Tube
+attach_file|Post the local file handout.pdf to this chat
+audio_analyze|What instruments can you hear in the attached sound clip
+delete_file|Get rid of the file named scratch.tmp
+download_file|Download the PDF at https://example.org/info.pdf
+extract_archive|Unpack the photos from my-trip.zip
+get_verba_help|Give me the usage example for the find my phone Verba
+image_describe|Tell me what's in the image I just attached
+inspect_webpage|Extract the main points of https://example.org/story
+intercom|Open an intercom connection with the guest room
+list_archive|Show me the filenames inside scripts.tar.gz
+list_directory|What files are in the pictures directory
+list_tools|Which Verbas can I run from here
+read_file|Show the first few lines in mytodo.txt
+rewrite_text|Rewrite the supplied paragraph in a more professional style
+search_files|Search the files in my project for the word compass
+send_message|Send Alex a message on Telegram saying lunch is ready
+video_analyze|What's going on in this uploaded video
+websearch|Check the web for the latest developments in astronomy
+write_file|Write the sentence Happy Holidays into greeting.md
+run_terminal_task|Run the uptime command in a terminal on this machine
+ace_music|Make me an instrumental theme using ACE Music
+tater_generate_image|Draw a watercolor of a panda with Tater's built in image model
+tater_edit_image|Using Tater's editor give the cat in this photo a crown
+tater_generate_video|Generate a short animation of falling snow with Tater's own video model

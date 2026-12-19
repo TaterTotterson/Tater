@@ -3416,6 +3416,7 @@ class SileroVadBackend(VadBackendBase):
     SegmenterState full control over speech-start / speech-end decisions.
     """
 
+    startup_status: str = ""
     _shared_ready: Optional[bool] = None
     _shared_error: str = ""
     _shared_torch: Any = None

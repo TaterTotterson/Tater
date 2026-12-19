@@ -18,13 +18,19 @@ from typing import Any, Dict, Optional
 import unittest
 from unittest import mock
 
-from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 import httpx
 
+from tater.audio import music_library
+from tater.images import library as image_library
+from scripts.test_image_generation import make_png
+from tater.video import generation as video_generation, library as video_library
 from tater.web.external_access import require_portal_access, scope_shared_portal_chat
 from tater.extensions.environment import store_environment_snapshot
-from tater.identity.accounts import current_identity
+from tater.identity.accounts import current_identity, digest
+from tater.web import accounts as account_web, generation_notices
+from tater.extensions import media_tools
 from tateros import integration_store
 from scripts.account_test_fixture import browser_auth_fixture
 
@@ -96,6 +102,164 @@ class ApiAccessTests(unittest.IsolatedAsyncioTestCase):
         self.client.cookies.set(COOKIE, "valid")
         for path in paths:
             self.assertEqual((await self.client.get(path)).status_code, 200, path)
+
+    async def test_music_library_lists_streams_downloads_and_deletes_saved_songs(self):
+        base = "/api/settings/music-generation/tracks"
+        routes = load({"list_generated_music", "get_generated_music", "delete_generated_music"}, dict(globals()))
+        self.app.add_api_route(base, routes["list_generated_music"], methods=["GET"])
+        self.app.add_api_route(base + "/{track_id}/audio", routes["get_generated_music"], methods=["GET"])
+        self.app.add_api_route(base + "/{track_id}/delete", routes["delete_generated_music"], methods=["POST"])
+        self.scope["account_web"] = account_web
+        sessions = {
+            "admin": {"is_admin": True, "session": {"csrf_hash": digest("csrf-token")}},
+            "member": {"is_admin": False, "session": {"csrf_hash": digest("csrf-token")}},
+        }
+        with (
+            TemporaryDirectory() as directory,
+            mock.patch.object(music_library, "_root", return_value=Path(directory)),
+            mock.patch.object(account_web, "service", return_value=SimpleNamespace(session=sessions.get)),
+        ):
+            older = music_library.save_track("a" * 32, "Quiet Piano", 14, b"ID3piano")
+            newer = music_library.save_track("b" * 32, "Warm Drums", 15, b"ID3drums")
+            audio = f"{base}/{newer.id}/audio"
+            delete = f"{base}/{newer.id}/delete"
+            self.assertEqual((await self.client.get(base)).status_code, 401)
+            self.assertEqual((await self.client.get(audio)).status_code, 401)
+            self.assertEqual((await self.client.post(delete)).status_code, 401)
+            self.client.cookies.set(COOKIE, "member")
+            self.assertEqual((await self.client.get(base)).status_code, 403)
+            self.assertEqual((await self.client.get(audio)).status_code, 403)
+            self.client.cookies.set(COOKIE, "admin")
+            page = (await self.client.get(base, params={"limit": 1})).json()
+            self.assertTrue(page["more"])
+            self.assertEqual([item["id"] for item in page["tracks"]], [newer.id])
+            second = (await self.client.get(base, params={"offset": 1, "limit": 1})).json()
+            self.assertFalse(second["more"])
+            self.assertEqual([item["id"] for item in second["tracks"]], [older.id])
+            stream = await self.client.get(audio, headers={"Range": "bytes=3-7"})
+            self.assertEqual(stream.status_code, 206)
+            self.assertEqual(stream.headers["content-type"], "audio/mpeg")
+            self.assertEqual(stream.content, b"drums")
+            self.assertEqual(stream.headers["cache-control"], "no-store")
+            downloaded = await self.client.get(audio, params={"download": True})
+            self.assertIn('attachment; filename="Warm-Drums.mp3"', downloaded.headers["content-disposition"])
+            self.assertEqual(downloaded.content, b"ID3drums")
+            self.assertEqual((await self.client.get(f"{base}/invalid/audio")).status_code, 404)
+            self.assertEqual((await self.client.post(delete)).status_code, 403)
+            csrf = {"X-Tater-CSRF": "csrf-token"}
+            self.assertEqual((await self.client.post(delete, headers=csrf)).status_code, 200)
+            self.assertEqual((await self.client.get(audio)).status_code, 404)
+            self.assertEqual((await self.client.post(delete, headers=csrf)).status_code, 404)
+            self.assertEqual((await self.client.get(f"{base}/{older.id}/audio")).content, b"ID3piano")
+
+    async def test_image_gallery_serves_only_signed_in_users_and_deletes_one_image(self):
+        base = "/api/settings/image-generation/gallery"
+        routes = load({"list_generated_images", "get_generated_image", "delete_generated_image"}, dict(globals()))
+        self.app.add_api_route(base, routes["list_generated_images"], methods=["GET"])
+        self.app.add_api_route(base + "/{image_id}/image", routes["get_generated_image"], methods=["GET"])
+        self.app.add_api_route(base + "/{image_id}/delete", routes["delete_generated_image"], methods=["POST"])
+        with TemporaryDirectory() as directory, mock.patch.object(image_library, "_root", return_value=Path(directory)):
+            binary = make_png()
+            item = image_library.save_image(binary, title="Image test", model="Z-Image-Turbo", mode="generate")
+            image = f"{base}/{item.id}/image"
+            remove = f"{base}/{item.id}/delete"
+            self.assertEqual((await self.client.get(base)).status_code, 401)
+            self.assertEqual((await self.client.get(image)).status_code, 401)
+            self.assertEqual((await self.client.post(remove)).status_code, 401)
+            self.client.cookies.set(COOKIE, "valid")
+            gallery = (await self.client.get(base)).json()
+            self.assertEqual([entry["id"] for entry in gallery["items"]], [item.id])
+            self.assertEqual((await self.client.get(image, params={"thumbnail": 1})).headers["content-type"], "image/jpeg")
+            downloaded = await self.client.get(image, params={"download": 1})
+            self.assertEqual(downloaded.content, binary)
+            self.assertIn('attachment; filename="Image-test.png"', downloaded.headers["content-disposition"])
+            self.assertEqual((await self.client.post(remove)).status_code, 200)
+            self.assertEqual((await self.client.get(image)).status_code, 404)
+
+    async def test_satellite_clip_link_is_scoped_seekable_and_temporary(self):
+        from tater_voice import shared_media_relay as relay
+
+        route = load({"get_shared_media_relay"}, dict(globals()))["get_shared_media_relay"]
+        self.app.add_api_route("/api/media/shared/{relay_id}/{filename:path}", route, methods=["GET", "HEAD"])
+        with TemporaryDirectory() as directory, mock.patch.object(relay, "_files", {}):
+            path = Path(directory) / "clip.mp4"
+            path.write_bytes(b"video-data")
+            share = relay.register_shared_media_file(lambda: path, filename="clip.mp4", media_type="video/mp4")
+            url = "/api/media/shared/" + share["relay_id"] + "/clip.mp4"
+            self.assertEqual((await self.client.get(url)).status_code, 404)
+            self.assertEqual((await self.client.get(url + "?token=invalid")).status_code, 404)
+            url += "?token=" + share["token"]
+            self.assertEqual((await self.client.head(url)).headers["content-type"], "video/mp4")
+            response = await self.client.get(url, headers={"Range": "bytes=1-4"})
+            self.assertEqual((response.status_code, response.content), (206, b"ideo"))
+            self.assertIn("no-store", response.headers["cache-control"])
+            with mock.patch.object(relay.time, "time", return_value=time.time() + 121):
+                self.assertEqual((await self.client.get(url)).status_code, 404)
+            self.assertEqual(path.read_bytes(), b"video-data")
+            path.unlink()
+            self.assertEqual((await self.client.get(url)).status_code, 404)
+
+    async def test_video_admin_settings_cancel_and_private_mp4_gallery(self):
+        base = "/api/settings/video-generation"
+        handlers = {
+            ("GET", ""): "get_video_generation_settings",
+            ("POST", ""): "save_video_generation_settings",
+            ("POST", "/jobs/{job_id}/cancel"): "cancel_video_generation",
+            ("GET", "/gallery"): "list_generated_videos",
+            ("GET", "/gallery/{video_id}/video"): "get_generated_video",
+            ("POST", "/gallery/{video_id}/delete"): "delete_generated_video",
+        }
+        routes = load(set(handlers.values()), {**globals(), "redis_client": self.redis})
+        for (method, path), handler in handlers.items():
+            self.app.add_api_route(base + path, routes[handler], methods=[method])
+        self.scope["account_web"] = account_web
+        sessions = {
+            role: {"is_admin": role == "admin", "session": {"csrf_hash": digest("csrf-token")}}
+            for role in ("member", "admin")
+        }
+        with (
+            TemporaryDirectory() as directory,
+            mock.patch.object(video_library, "agent_lab_path", return_value=Path(directory)),
+            mock.patch.object(account_web, "service", return_value=SimpleNamespace(session=sessions.get)),
+            mock.patch.object(generation_notices.verbas, "get_verba_registry_snapshot", return_value={}),
+            mock.patch.object(video_generation, "video_settings", return_value={"job": None}),
+            mock.patch.object(video_generation.runtime, "cancel", return_value=False) as cancel,
+        ):
+            item = video_library.save_video(b"example-mp4", b"poster", title="Beach sunset", model="FastWan",
+                                            mode="generate", width=832, height=480, duration_seconds=3, audio=False)
+            gallery = base + "/gallery"
+            clip = f"{gallery}/{item.id}/video"
+            delete = f"{gallery}/{item.id}/delete"
+            stop = base + "/jobs/old/cancel"
+            for role, status in [(None, 401), ("member", 403)]:
+                if role:
+                    self.client.cookies.set(COOKIE, role)
+                for url in (base, gallery, clip):
+                    self.assertEqual((await self.client.get(url)).status_code, status)
+                for url in (base, delete, stop):
+                    self.assertEqual((await self.client.post(url, json={})).status_code, status)
+            self.client.cookies.set(COOKIE, "admin")
+            for url in (base, stop, delete):
+                self.assertEqual((await self.client.post(url, json={})).status_code, 403)
+            cancel.assert_not_called()
+            csrf = {"X-Tater-CSRF": "csrf-token"}
+            self.assertEqual((await self.client.post(base, json={"model_id": {}}, headers=csrf)).status_code, 400)
+            self.assertEqual((await self.client.post(stop, headers=csrf)).status_code, 409)
+            cancel.assert_called_once_with("old")
+            cancel.return_value = True
+            self.assertEqual((await self.client.post(stop, headers=csrf)).status_code, 200)
+            self.assertEqual((await self.client.get(gallery)).json()["items"][0]["id"], item.id)
+            self.assertEqual((await self.client.get(clip + "?thumbnail=1")).content, b"poster")
+            stream = await self.client.get(clip, headers={"Range": "bytes=2-5"})
+            self.assertEqual(stream.status_code, 206)
+            self.assertEqual(stream.headers["content-type"], "video/mp4")
+            self.assertEqual(stream.headers["cache-control"], "no-store")
+            self.assertEqual(stream.content, b"ampl")
+            mp4 = await self.client.get(clip + "?download=1")
+            self.assertIn('attachment; filename="Beach-sunset.mp4"', mp4.headers["content-disposition"])
+            self.assertEqual(mp4.content, b"example-mp4")
+            self.assertEqual((await self.client.post(delete, headers=csrf)).status_code, 200)
+            self.assertEqual((await self.client.get(clip)).status_code, 404)
 
     async def test_setup_and_independently_authenticated_integrations_keep_their_own_boundary(self):
         self.password_set.side_effect = RuntimeError("must not consult WebUI auth")
@@ -289,6 +453,45 @@ class WebuiSetupTests(unittest.TestCase):
         transaction.execute.assert_called_once()
 
 
+class VerbaNoticeTests(unittest.TestCase):
+    def test_weather_forecast_notice_follows_available_environment_tool(self):
+        from tater.extensions import hydra as core_tools
+
+        registry = mock.Mock()
+        registry.get_verba_registry_snapshot.return_value = {
+            "weather_forecast": SimpleNamespace(), "comfyui_video_plugin": SimpleNamespace(),
+        }
+        client = mock.Mock()
+        client.get.return_value = "false"
+        scope = load({"list_verbas"}, {
+            **globals(), "redis_client": client, "verba_registry_module": registry,
+            "_verba_display_name": lambda plugin: "", "_verba_setting_fields": lambda *args: [],
+            "get_verba_enabled": lambda key: key == "weather_forecast",
+            "has_hydra_kernel_tool": core_tools.has_hydra_kernel_tool,
+        })
+        core = {"key": "environment_core", "hydra_tools_require_running": False}
+        environment = SimpleNamespace(get_hydra_kernel_tools=lambda: [{"id": "environment_conditions"}])
+        with (mock.patch.object(media_tools, "enabled_ids", return_value={media_tools.VIDEO}),
+              mock.patch.object(core_tools, "get_core_registry", return_value=[core]) as cores,
+              mock.patch.dict("sys.modules", {"cores.environment_core": environment})):
+            def items():
+                return {row["id"]: row for row in scope["list_verbas"]()["items"]}
+
+            rows = items()
+            self.assertEqual(rows["weather_forecast"]["core_alternative"], "environment_core")
+            self.assertEqual(rows["weather_forecast"]["built_in_alternatives"], [])
+            self.assertEqual(rows["comfyui_video_plugin"]["core_alternative"], "")
+            self.assertEqual(rows["comfyui_video_plugin"]["built_in_alternatives"], ["video generation"])
+            core["hydra_tools_require_running"] = True
+            self.assertEqual(items()["weather_forecast"]["core_alternative"], "")
+            client.get.return_value = "true"
+            self.assertEqual(items()["weather_forecast"]["core_alternative"], "environment_core")
+            cores.return_value = []
+            self.assertEqual(items()["weather_forecast"]["core_alternative"], "")
+        client.set.assert_not_called()
+        client.hset.assert_not_called()
+
+
 class AdministratorToolOptionsTests(unittest.TestCase):
     def test_only_registered_tools_with_installed_source_are_options(self):
         from tater.extensions import verbas
@@ -318,9 +521,34 @@ class AdministratorToolOptionsTests(unittest.TestCase):
                 payload = scope["_advanced_settings_payload"]()
             self.assertEqual(payload["admin_plugin_options"], ["custom_tool"])
             self.assertEqual(payload["admin_only_plugins"], ["custom_tool", "old_tool"])
+            with (mock.patch.object(verbas, "get_verba_registry_snapshot", return_value=registered),
+                  mock.patch.object(media_tools, "enabled_ids", return_value={media_tools.EDIT})):
+                payload = scope["_advanced_settings_payload"]()
+            self.assertEqual(payload["admin_plugin_options"], ["custom_tool", media_tools.EDIT])
 
 
 class OpenAiApiCompatibilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_api_tools_off_disables_media_even_with_no_shop_registry(self):
+        run_turn = mock.AsyncMock(return_value={"text": "OK"})
+        client = mock.AsyncMock()
+        client.__aenter__.return_value = object()
+        scope = load({"_run_tater_api_hydra_completion"}, {
+            **globals(),
+            "_openai_user_text_and_history": lambda messages: ("Hello", []),
+            "verba_registry_module": mock.Mock(),
+            "redis_client": mock.Mock(),
+            "get_llm_client_from_env": mock.Mock(return_value=client),
+            "_save_last_llm_stats": mock.Mock(),
+            "run_hydra_turn": run_turn,
+            "_openai_usage_from_perf": lambda perf: {},
+            "_openai_chat_completion_response": lambda **response: response,
+        })
+        await scope["_run_tater_api_hydra_completion"](
+            SimpleNamespace(user="tester"), [], request=SimpleNamespace(headers={}), tools_enabled=False,
+        )
+        self.assertFalse(run_turn.await_args.kwargs["origin"]["kernel_tools_enabled"])
+        self.assertEqual(run_turn.await_args.kwargs["registry"], {})
+
     async def test_openai_clients_keep_their_key_and_paired_link_authentication(self):
         settings = {"enabled": True, "api_key": "openai-secret"}
         scope = load({"_extract_tater_api_token", "_require_tater_api_request"}, {
