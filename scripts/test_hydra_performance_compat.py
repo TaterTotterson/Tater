@@ -75,6 +75,64 @@ class StructuredChatCompatibilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["_structured_output_mode"], "native_tool")
         self.assertEqual(len(client.calls), 1)
         self.assertIn("Native structured-output mode", client.calls[0][0][0]["content"])
+        self.assertEqual(client.calls[0][1]["tool_choice"], "required")
+
+    async def test_invalid_call_is_corrected_once_without_echoing_model_data(self):
+        def reply(count):
+            return {"message": {"tool_calls": [{"function": {
+                "name": "submit_count", "arguments": {"count": count},
+            }}]}}
+
+        client = mock.AsyncMock()
+        client.chat.side_effect = [reply("private-value"), reply(7)]
+        messages = [{"role": "system", "content": "Count items."}, {"role": "user", "content": "private-input"}]
+        schema = {"type": "object", "properties": {"count": {"type": "integer"}}, "required": ["count"]}
+        with self.assertLogs(helpers.logger, level="WARNING") as logs:
+            result = await helpers.llm_structured_chat(
+                client, messages=messages, schema=schema, function_name="submit_count", timeout=10,
+                tool_choice="none", tools=[{"type": "other"}], parallel_tool_calls=True,
+            )
+        self.assertEqual(json.loads(result["message"]["content"]), {"count": 7})
+        first, second = [item.kwargs for item in client.chat.await_args_list]
+        for call in (first, second):
+            self.assertEqual(call["tool_choice"], "required")
+            self.assertEqual(call["tools"][0]["function"]["parameters"], schema)
+            self.assertEqual(len(call["tools"]), 1)
+            self.assertNotIn("parallel_tool_calls", call)
+            self.assertEqual(call["messages"][-1], messages[-1])
+        self.assertLessEqual(second["timeout"], first["timeout"])
+        self.assertNotIn("invalid field", first["messages"][0]["content"])
+        self.assertIn("invalid field count", second["messages"][0]["content"])
+        self.assertNotIn("private-value", str(second))
+        self.assertEqual(messages[0]["content"], "Count items.")
+        self.assertIn("invalid field count", str(logs.output))
+        self.assertNotIn("private", str(logs.output))
+
+    async def test_unsupported_required_choice_keeps_tools_and_validation(self):
+        client = mock.AsyncMock()
+        client.chat.side_effect = [
+            ValueError("tool_choice required is not supported"),
+            {"message": {"content": '{"value": "untrusted"}'}},
+            {"message": {"tool_calls": [{"function": {"name": "submit_test", "arguments": {"value": 4}}}]}},
+        ]
+        result = await helpers.llm_structured_chat(client, messages=[], function_name="submit_test")
+        self.assertEqual(json.loads(result["message"]["content"]), {"value": 4})
+        initial, fallback, correction = [call.kwargs for call in client.chat.await_args_list]
+        self.assertEqual(initial["tool_choice"], "required")
+        for call in (fallback, correction):
+            self.assertNotIn("tool_choice", call)
+            self.assertEqual(call["tools"], initial["tools"])
+        self.assertIn("missing native tool call", correction["messages"][0]["content"])
+
+    async def test_explicit_opt_out_and_transport_failure_do_not_trigger_prompt_fallback(self):
+        client = mock.AsyncMock()
+        client.supports_required_tool_choice = False
+        client.chat.side_effect = TimeoutError("provider timeout")
+        with self.assertRaises(TimeoutError):
+            await helpers.llm_structured_chat(client, messages=[])
+        client.chat.assert_awaited_once()
+        self.assertNotIn("tool_choice", client.chat.await_args.kwargs)
+        self.assertIn("tools", client.chat.await_args.kwargs)
 
     async def test_provider_tool_rejection_fails_without_prompt_retry(self):
         class Client:
@@ -116,16 +174,17 @@ class StructuredChatCompatibilityTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "did not match the supplied schema"):
             await helpers.llm_structured_chat(client, messages=[])
 
-        self.assertEqual(client.call_count, 1)
+        self.assertEqual(client.call_count, 2)
 
-    async def test_schema_mismatch_fails_without_prompt_retry(self):
+    async def test_schema_mismatch_fails_after_one_native_correction(self):
         class Client:
             def __init__(self):
                 self.call_count = 0
 
             async def chat(self, **kwargs):
                 self.call_count += 1
-                return {"message": {"role": "assistant", "content": '{"count":"wrong"}'}}
+                function = {"name": "submit_structured_output", "arguments": {"count": "wrong"}}
+                return {"message": {"tool_calls": [{"function": function}]}}
 
         client = Client()
         with self.assertRaisesRegex(ValueError, "did not match the supplied schema"):
@@ -139,7 +198,7 @@ class StructuredChatCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
-        self.assertEqual(client.call_count, 1)
+        self.assertEqual(client.call_count, 2)
 
     async def test_schema_diagnostics_only_identify_declared_fields(self):
         schema = {
@@ -165,7 +224,33 @@ class StructuredChatCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertEqual(caught.exception.schema_issue, issue)
                 self.assertNotIn("private", str(caught.exception))
-                client.chat.assert_awaited_once()
+                self.assertEqual(client.chat.await_count, 2)
+                self.assertNotIn("private", str(client.chat.await_args.kwargs))
+
+    async def test_ambiguous_or_nonfinite_results_are_rejected(self):
+        schema = {"type": "object", "properties": {"score": {"type": "number"}}, "required": ["score"]}
+        for values, reason in (([1, 2], "multiple tool calls"), ([float("nan")], "invalid field score")):
+            calls = [{"function": {"name": "score", "arguments": {"score": value}}} for value in values]
+            client = mock.AsyncMock()
+            client.chat.return_value = {"message": {"tool_calls": calls}}
+            with self.assertRaises(helpers.StructuredOutputError) as caught:
+                await helpers.llm_structured_chat(client, messages=[], schema=schema, function_name="score")
+            self.assertEqual(caught.exception.schema_issue, reason)
+            self.assertEqual(client.chat.await_count, 2)
+
+    async def test_malformed_arguments_cannot_pass_as_an_empty_object(self):
+        def response(arguments):
+            return {"message": {"tool_calls": [{"function": {"name": "plan", "arguments": arguments}}]}}
+
+        for invalid in ('{"private":', '["private"]', 'null'):
+            with self.subTest(invalid=invalid), self.assertLogs(helpers.logger, "WARNING") as logs:
+                client = mock.AsyncMock()
+                client.chat.side_effect = [response(invalid), response('{}')]
+                result = await helpers.llm_structured_chat(client, messages=[], function_name="plan")
+                self.assertEqual(client.chat.await_count, 2)
+                self.assertEqual(json.loads(result["message"]["content"]), {})
+                self.assertNotIn("private", str(logs.output))
+                self.assertNotIn("private", str(client.chat.await_args.kwargs))
 
     def test_schema_validator_supports_nullable_and_any_of_types(self):
         schema = {

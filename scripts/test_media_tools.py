@@ -12,12 +12,12 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import hydra
 from scripts.test_image_generation import _Settings
-from tater.audio import music_generation as music, music_tool
+from tater.audio import external, music_generation as music, music_tool, playback, speech
 from tater.extensions import media_tools as tools, runtime
 from tater.extensions.loader import load_verbas_from_directory
 from tater.images import generation as images
 from tater.video import generation as video, library as videos
-from tater_voice import display_video, native_satellite, shared_media_relay
+from tater_voice import display_video, native_satellite, sendspin_playback, shared_media_relay, voice_pipeline
 from tater.web import generation_notices as notices
 
 
@@ -230,6 +230,78 @@ class MediaToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(play.call_args.kwargs["respect_reply_playback"])
             self.assertEqual(play.call_args.kwargs["audio_bytes"], b"ID3demo")
             background.__aexit__.assert_awaited_once()
+
+    async def test_voice_song_uses_real_sendspin_routing_and_reports_late_errors(self):
+        self.music_stubs()
+        selector = "native:echo"
+        target = {"logical_selector": selector, "selector": selector, "volume_percent": 100}
+        with (
+            patch.object(music_tool, "get_primary_llm_client_from_env", return_value=AsyncMock()),
+            patch.object(playback, "_runtime_media_source_url", return_value="http://localhost/song.mp3"),
+            patch.object(playback, "_voice_core_handoff_media_sync", return_value={}),
+            patch.object(external, "release_external_audio_selectors"),
+            patch.object(native_satellite, "run_on_runtime_loop", side_effect=lambda coro, **kw: asyncio.run(coro)),
+            patch.object(native_satellite, "sendspin_targets_for_selectors", return_value=[target]) as targets,
+            patch.object(sendspin_playback, "start_media_url_stream",
+                         return_value={"ok": True, "members": [selector]}) as stream,
+            patch.object(speech, "speak_announcement_targets", return_value={"ok": True}) as speak,
+        ):
+            await self.call(tools.MUSIC, "voice_core", context={"satellite_selector": selector}, request="A song")
+            await asyncio.gather(*tools.get_tool(tools.MUSIC)._satellite_jobs)
+            targets.assert_awaited_once_with([selector])
+            stream.assert_awaited_once()
+            stream_id, members, url = stream.await_args.args
+            self.assertEqual(members[0]["volume_percent"], 100)
+            self.assertEqual(url, "http://localhost/song.mp3")
+            finished = stream.await_args.kwargs["on_finished"]
+            self.assertIsNone(finished(stream_id, ""))
+            speak.assert_not_awaited()
+            await finished(stream_id, "source failed")
+            speak.assert_awaited_once()
+            self.assertEqual(speak.await_args.kwargs["targets"], ["voice_core:native:echo"])
+            self.assertIn("saved", speak.await_args.kwargs["text"])
+
+    async def test_voice_song_announces_failure_only_on_originating_satellite(self):
+        _, generate = self.music_stubs()
+        for stage in ("generation", "playback", "exception"):
+            with (
+                self.subTest(stage=stage),
+                patch.object(music_tool, "get_primary_llm_client_from_env", return_value=AsyncMock()),
+                patch.object(playback, "play_media_url_targets", return_value={"ok": False}) as play,
+                patch.object(speech, "speak_announcement_targets", return_value={"ok": True}) as speak,
+                self.assertLogs(music_tool.logger, "WARNING") as logs,
+            ):
+                generate.side_effect = ValueError("private lyrics") if stage == "generation" else None
+                if stage == "exception":
+                    play.side_effect = RuntimeError("private url")
+                await self.call(tools.MUSIC, "voice_core", context={"satellite_selector": "native:echo"},
+                                request="private song")
+                await asyncio.gather(*tools.get_tool(tools.MUSIC)._satellite_jobs)
+                self.assertEqual(play.call_count, int(stage != "generation"))
+                speak.assert_awaited_once()
+                self.assertEqual(speak.await_args.kwargs["targets"], ["voice_core:native:echo"])
+                self.assertEqual("saved" in speak.await_args.kwargs["text"], stage != "generation")
+                self.assertNotIn("private", str(speak.await_args))
+                self.assertNotIn("private", str(logs.output))
+
+    async def test_song_notice_waits_for_original_reply_and_handles_disconnected_speaker(self):
+        selector = "native:echo"
+        state = {"processing_session_id": "reply"}
+        async def advance(_delay):
+            if state.pop("processing_session_id", None):
+                state["awaiting_announcement"] = True
+            else:
+                state.clear()
+
+        with (
+            patch.dict(voice_pipeline._voice_selector_runtime, {selector: state}),
+            patch.object(asyncio, "sleep", side_effect=advance) as sleep,
+            patch.object(speech, "speak_announcement_targets", side_effect=RuntimeError("offline")) as speak,
+            self.assertLogs(music_tool.logger, "WARNING"),
+        ):
+            await music_tool._announce_song_failure(selector, saved=True)
+        self.assertEqual(sleep.await_count, 2)
+        speak.assert_awaited_once()
 
     async def test_preparing_does_not_start_a_song_or_plan(self):
         with (patch.object(music, "require_music_ready", side_effect=music.MusicGenerationUnavailable(

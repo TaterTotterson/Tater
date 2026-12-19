@@ -6353,6 +6353,17 @@ async def _process_voice_turn(session: VoiceSessionRuntime) -> Dict[str, Any]:
     }
 
 
+async def wait_for_voice_idle(selector: str, *, timeout_s: float = 60.0) -> None:
+    """Keep background audio from interrupting a command or its spoken reply."""
+    async with asyncio.timeout(timeout_s):
+        while True:
+            runtime = _voice_selector_runtime.get(selector, {})
+            if not (runtime.get("session") or runtime.get("processing_session_id")
+                    or runtime.get("awaiting_announcement")):
+                return
+            await asyncio.sleep(0.2)
+
+
 async def _finalize_session(
     selector: str,
     client: Any,
@@ -6525,6 +6536,9 @@ async def _finalize_session(
                     )
                 return
 
+    # Capture has already released runtime["session"]. Keep the reply visible
+    # until playback takes ownership or this turn finishes without a reply.
+    runtime["processing_session_id"] = session_id
     try:
         turn_timeout_s = _get_float_setting(
             "VOICE_NATIVE_TURN_TIMEOUT_S",
@@ -6935,6 +6949,8 @@ async def _finalize_session(
                 reason="pipeline_error",
             )
     finally:
+        if runtime.get("processing_session_id") == session_id:
+            runtime.pop("processing_session_id", None)
         if session.spud_link_stt_stream is not None:
             with contextlib.suppress(Exception):
                 await session.spud_link_stt_stream.close()

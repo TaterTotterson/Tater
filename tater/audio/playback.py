@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Awaitable, Callable, Dict, Iterable, List
 from urllib.parse import quote, urlencode
 
 import requests
@@ -348,6 +348,7 @@ def _voice_core_play_sendspin_media_sync(
     target_sync_offset_ms: Dict[str, Any] | None,
     start_position_seconds: float,
     start_lead_ms: int,
+    on_sendspin_error: Callable[[], Awaitable[None]] | None = None,
 ) -> Dict[str, Any]:
     """Start one Music Core timeline for native and bridged AirPlay players."""
     stream_id = f"music-{uuid.uuid4().hex}"
@@ -460,10 +461,19 @@ def _voice_core_play_sendspin_media_sync(
             ),
             default=min(airplay_offsets.values(), default=0),
         )
-        return await sendspin_playback.start_media_url_stream(
+        # Start failures already propagate to the caller. Only report errors
+        # after a successful handoff, never a normal stop or replacement.
+        started = False
+
+        def finished(_stream_id: str, error: str):
+            if started and error and on_sendspin_error is not None:
+                return on_sendspin_error()
+
+        result = await sendspin_playback.start_media_url_stream(
             stream_id,
             targets,
             source_url,
+            on_finished=finished if on_sendspin_error is not None else None,
             start_position_seconds=max(0.0, float(start_position_seconds or 0.0)),
             group_name=_text(title) or _text(text) or "Tater Music",
             start_lead_ms=max(250, min(5000, int(start_lead_ms or 1000))),
@@ -482,6 +492,8 @@ def _voice_core_play_sendspin_media_sync(
             artwork_content_type=_text(artwork_content_type),
             duration_seconds=max(0.0, float(duration_seconds or 0.0)),
         )
+        started = bool(result.get("ok"))
+        return result
 
     try:
         from tater_voice import native_satellite
@@ -550,7 +562,7 @@ def _voice_core_play_media_sync(
     artwork_bytes: bytes | None = None,
     artwork_content_type: str = "",
     duration_seconds: float = 0.0,
-    volume_percent: int = 100,
+    volume_percent: int | None = 100,
     target_volume_percent: Dict[str, Any] | None = None,
     target_sync_offset_ms: Dict[str, Any] | None = None,
     start_position_seconds: float = 0.0,
@@ -558,6 +570,7 @@ def _voice_core_play_media_sync(
     timeout_s: float = DEFAULT_MEDIA_PLAY_TIMEOUT_SECONDS,
     respect_reply_playback: bool = False,
     source_owner: str = "media_playback",
+    on_sendspin_error: Callable[[], Awaitable[None]] | None = None,
 ) -> Dict[str, Any]:
     clean_selectors = [_text(item) for item in list(selectors or []) if _text(item)]
     clean_airplay_players = [
@@ -571,6 +584,11 @@ def _voice_core_play_media_sync(
     }
     if not clean_selectors and not (sendspin_owner and clean_airplay_players):
         return {"ok": False, "sent_count": 0, "error": "No Voice Core satellites selected."}
+
+    # The native stream controls PCM gain. Unity leaves the speaker's own
+    # volume unchanged. An explicit zero still means silence.
+    if volume_percent is None:
+        volume_percent = 100
 
     handoff = (
         _voice_core_handoff_media_sync(
@@ -687,6 +705,7 @@ def _voice_core_play_media_sync(
             target_sync_offset_ms=target_sync_offset_ms,
             start_position_seconds=start_position_seconds,
             start_lead_ms=start_lead_ms,
+            on_sendspin_error=on_sendspin_error,
         )
         if replaced_members and result.get("ok"):
             result["playback_handoff"] = {
@@ -1168,6 +1187,7 @@ def play_media_url_targets(
     respect_reply_playback: bool = False,
     source_owner: str = "media_playback",
     shared_group_source: bool = False,
+    on_sendspin_error: Callable[[], Awaitable[None]] | None = None,
     _resume_fallback_attempted: bool = False,
 ) -> Dict[str, Any]:
     """Play media, optionally sharing one HTTP source across a synchronized group.
@@ -1409,6 +1429,7 @@ def play_media_url_targets(
             timeout_s=timeout_s,
             respect_reply_playback=respect_reply_playback,
             source_owner=source_owner,
+            on_sendspin_error=on_sendspin_error,
         )
         result["voice_core_sent_count"] = int(
             voice_result.get("native_sent_count")
@@ -1487,6 +1508,7 @@ def play_media_url_targets(
                 respect_reply_playback=respect_reply_playback,
                 source_owner=source_owner,
                 shared_group_source=shared_group_source,
+                on_sendspin_error=on_sendspin_error,
                 _resume_fallback_attempted=True,
             )
             retry_result["resume_fallback_used"] = True

@@ -8,6 +8,7 @@ import asyncio
 import threading
 import inspect
 import logging
+import math
 import contextlib
 import gc
 import io
@@ -1435,19 +1436,16 @@ def _reasoning_content_from_message(message: Any) -> str:
     return ""
 
 
-def _native_tool_arguments(value: Any) -> Dict[str, Any]:
+def _native_tool_arguments(value: Any) -> Optional[Dict[str, Any]]:
     if isinstance(value, dict):
         return dict(value)
     if value is None:
         return {}
-    text = str(value).strip()
-    if not text:
-        return {}
     try:
-        parsed = json.loads(text)
-    except Exception:
-        return {}
-    return dict(parsed) if isinstance(parsed, dict) else {}
+        parsed = json.loads(value)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _normalize_native_tool_call(value: Any, *, index: int = 0) -> Optional[Dict[str, Any]]:
@@ -1477,6 +1475,11 @@ def _normalize_native_tool_call(value: Any, *, index: int = 0) -> Optional[Dict[
         if "arguments" in function_map
         else call.get("arguments", call.get("parameters", call.get("input")))
     )
+    if arguments is None:
+        # A broken arguments string must never become a valid empty call
+        # when the schema has only optional fields.
+        logger.warning("Ignoring native tool call with malformed arguments (expected a JSON object)")
+        return None
     call_id = str(call.get("id") or call.get("call_id") or f"call_{index + 1}").strip()
     return {
         "id": call_id or f"call_{index + 1}",
@@ -1694,10 +1697,14 @@ def _structured_output_matches_schema(value: Any, schema: Any) -> bool:
             return False
         if isinstance(schema.get("maxItems"), int) and len(value) > schema["maxItems"]:
             return False
-    if isinstance(value, str) and isinstance(schema.get("maxLength"), int):
-        if len(value) > schema["maxLength"]:
+    if isinstance(value, str):
+        if isinstance(schema.get("minLength"), int) and len(value) < schema["minLength"]:
+            return False
+        if isinstance(schema.get("maxLength"), int) and len(value) > schema["maxLength"]:
             return False
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, float) and not math.isfinite(value):
+            return False
         if isinstance(schema.get("minimum"), (int, float)) and value < schema["minimum"]:
             return False
         if isinstance(schema.get("maximum"), (int, float)) and value > schema["maximum"]:
@@ -1736,16 +1743,33 @@ def _structured_output_from_response(
     response_map = _mapping_from_object(response)
     message = _mapping_from_object(response_map.get("message"))
     calls = _normalize_native_tool_calls(message.get("tool_calls"))
-    issue = "unexpected function" if calls else "missing native tool call"
-    for call in calls:
-        function = _mapping_from_object(call.get("function"))
-        if str(function.get("name") or "") != function_name:
-            continue
-        arguments = _native_tool_arguments(function.get("arguments"))
-        if _structured_output_matches_schema(arguments, schema):
-            return arguments
-        issue = _structured_output_issue(arguments, schema)
-    raise StructuredOutputError(function_name, issue)
+    if not calls:
+        issue = "malformed native tool call" if message.get("tool_calls") else "missing native tool call"
+        raise StructuredOutputError(function_name, issue)
+    if len(calls) != 1:
+        raise StructuredOutputError(function_name, "multiple tool calls")
+    function = calls[0]["function"]
+    if function["name"] != function_name:
+        raise StructuredOutputError(function_name, "unexpected function")
+    arguments = function["arguments"]
+    if not _structured_output_matches_schema(arguments, schema):
+        raise StructuredOutputError(function_name, _structured_output_issue(arguments, schema))
+    return arguments
+
+
+def _required_tool_choice_rejected(exc: Exception) -> bool:
+    """Only negotiate an unsupported option. Transport and tool errors must propagate."""
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    if status is not None and status not in (400, 422):
+        return False
+    message = str(exc).lower().replace("tool choice", "tool_choice")
+    if "tool_choice" not in message:
+        return False
+    return any(marker in message for marker in (
+        "unsupported", "not supported", "does not support", "not implemented",
+        "unexpected keyword", "unknown parameter", "unrecognized", "only supports",
+        "invalid value", "not allowed", "extra inputs are not permitted",
+    ))
 
 
 def _structured_chat_response(response: Any, value: Dict[str, Any], mode: str) -> Dict[str, Any]:
@@ -1780,8 +1804,8 @@ async def llm_structured_chat(
     Verbas can therefore keep their current JSON parsing and validation logic.
     ``native_messages`` or ``native_system_prompt`` may replace prompt-level JSON
     formatting instructions with a semantic prompt for the native request.
-    Providers must support the supplied function contract; native failures are
-    propagated without a prompt-only retry.
+    Request a required call where supported. One validation correction is
+    allowed, always with the same native function and schema.
     """
     output_schema: Dict[str, Any] = dict(
         schema
@@ -1837,6 +1861,7 @@ async def llm_structured_chat(
         None,
     )
     if system_index is None:
+        system_index = 0
         native_request_messages.insert(0, {"role": "system", "content": native_instruction})
     else:
         prior = _coerce_content_to_text(native_request_messages[system_index].get("content"))
@@ -1846,13 +1871,43 @@ async def llm_structured_chat(
     for key in ("tools", "tool_choice", "parallel_tool_calls"):
         native_kwargs.pop(key, None)
     native_kwargs["tools"] = [tool]
-    native_response = await llm_client.chat(messages=native_request_messages, **native_kwargs)
-    native_value = _structured_output_from_response(
-        native_response,
-        function_name=safe_name,
-        schema=output_schema,
-    )
-    return _structured_chat_response(native_response, native_value, "native_tool")
+    if getattr(llm_client, "supports_required_tool_choice", True) is not False:
+        native_kwargs["tool_choice"] = "required"
+    timeout = native_kwargs.get("timeout")
+    deadline = time.monotonic() + timeout if isinstance(timeout, (int, float)) and timeout > 0 else None
+    corrected = False
+    while True:
+        try:
+            response = await llm_client.chat(messages=native_request_messages, **native_kwargs)
+        except Exception as exc:
+            if "tool_choice" not in native_kwargs or not _required_tool_choice_rejected(exc):
+                raise
+            # Older servers may accept tools but reject mandatory selection.
+            native_kwargs.pop("tool_choice")
+            logger.debug("Provider rejected required tool choice for %s", safe_name)
+        else:
+            try:
+                value = _structured_output_from_response(response, function_name=safe_name, schema=output_schema)
+            except StructuredOutputError as exc:
+                # Only the caller's schema names and fixed diagnostics can appear here.
+                logger.warning("Structured call %s failed validation (%s), attempt %d/2",
+                               safe_name, exc.schema_issue, 2 if corrected else 1)
+                if corrected:
+                    raise
+                corrected = True
+                native_request_messages = [dict(item) for item in native_request_messages]
+                native_request_messages[system_index]["content"] += (
+                    f"\n\nCorrect your previous response ({exc.schema_issue}). "
+                    f"Call {safe_name} exactly once with all required fields and correct types. "
+                    "Omit unused optional fields and return only the native call."
+                )
+            else:
+                return _structured_chat_response(response, value, "native_tool")
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Structured request timed out before retry")
+            native_kwargs["timeout"] = remaining
 
 
 def _image_data_url(image_bytes: bytes, filename: str = "") -> str:

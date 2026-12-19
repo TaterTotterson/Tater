@@ -67,6 +67,27 @@ class _PartialGroupResponse:
 
 
 class MediaPlaybackSessionTests(unittest.TestCase):
+    def test_sendspin_preserves_default_balance_mute_and_target_overrides(self):
+        from tater_voice import native_satellite, sendspin_playback
+
+        for gain, overrides, expected in ((None, {}, 80), (0, {}, 0), (None, {"native:echo": 50}, 40)):
+            target = {"selector": "native:echo", "logical_selector": "native:echo", "volume_percent": 80}
+            with (
+                self.subTest(gain=gain, overrides=overrides),
+                mock.patch.object(media_playback, "_voice_core_handoff_media_sync", return_value={}),
+                mock.patch("tater.audio.external.release_external_audio_selectors"),
+                mock.patch.object(native_satellite, "sendspin_targets_for_selectors", return_value=[target]),
+                mock.patch.object(sendspin_playback, "start_media_url_stream", return_value={"ok": True}) as stream,
+                mock.patch.object(native_satellite, "run_on_runtime_loop",
+                                  side_effect=lambda coro, **kw: asyncio.run(coro)),
+            ):
+                result = media_playback._voice_core_play_media_sync(
+                    selectors=["native:echo"], source_url="http://localhost/song.mp3", source_owner="music_core",
+                    volume_percent=gain, target_volume_percent=overrides,
+                )
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(stream.await_args.args[1][0]["volume_percent"], expected)
+
     def test_music_core_native_route_uses_one_sendspin_media_timeline(self) -> None:
         from tater_voice import native_satellite, sendspin_playback
 

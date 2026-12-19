@@ -21,13 +21,33 @@ SONG_PLAN = (
 SONG_PLAN_SCHEMA = {
     "type": "object",
     "properties": {
-        "caption": {"type": "string"},
+        "caption": {"type": "string", "minLength": 1},
         "lyrics": {"type": "string"},
         "duration_seconds": {"type": ["number", "null"], "minimum": 0.08, "maximum": 600},
     },
     "required": ["caption", "lyrics"],
     "additionalProperties": False,
 }
+
+
+async def _announce_song_failure(selector: str, *, saved: bool) -> None:
+    from tater.audio import speech
+    from tater_voice.voice_pipeline import wait_for_voice_idle
+
+    text = (
+        "I saved your song in the music gallery, but I couldn't play it here."
+        if saved else "I couldn't finish creating your song. Please try again."
+    )
+    try:
+        await wait_for_voice_idle(selector)
+        result = await speech.speak_announcement_targets(
+            targets=[f"voice_core:{selector}"], text=text, backend=speech.ANNOUNCEMENT_TTS_DIRECT_BACKEND,
+            ha_base="", token="", tts_kind="announcement",
+        )
+        if not result.get("ok"):
+            logger.warning("Could not deliver the song failure announcement")
+    except Exception as exc:
+        logger.warning("Song failure announcement failed (%s)", type(exc).__name__)
 
 
 class AceMusicVerba(ToolVerba):
@@ -102,8 +122,8 @@ class AceMusicVerba(ToolVerba):
             track = await self._generate(query, llm_client)
         except music_generation.MusicGenerationUnavailable as exc:
             return action_failure(code=exc.code, message=str(exc))
-        except Exception:
-            logger.exception("ACE Music generation failed")
+        except Exception as exc:
+            logger.warning("ACE Music generation failed (%s)", type(exc).__name__)
             return action_failure(
                 code="song_generation_failed",
                 message="Tater couldn’t finish creating the song. Check Music generation settings or try again.",
@@ -139,17 +159,31 @@ class AceMusicVerba(ToolVerba):
 
     async def _generate_and_play(self, query, selector):
         try:
-            from tater.audio.playback import play_media_url_targets
-
             async with get_primary_llm_client_from_env() as llm_client:
                 track = await self._generate(query, llm_client)
+        except Exception as exc:
+            logger.warning("ACE Music satellite generation failed (%s)", type(exc).__name__)
+            await _announce_song_failure(selector, saved=False)
+            return
+
+        async def playback_failed():
+            await _announce_song_failure(selector, saved=True)
+
+        try:
+            from tater.audio.playback import play_media_url_targets
+            from tater_voice.voice_pipeline import wait_for_voice_idle
+
+            await wait_for_voice_idle(selector)
             result = await asyncio.to_thread(
                 play_media_url_targets, [f"voice_core:{selector}"], "", audio_bytes=track.audio_bytes,
                 media_type=track.content_type, filename=track.filename, title=track.title,
                 artist="ACE Music (acemusic.ai)", duration_seconds=track.duration_seconds,
                 volume_percent=None, respect_reply_playback=False, source_owner="music_core",
+                on_sendspin_error=playback_failed,
             )
-            if not result.get("ok"):
-                logger.warning("Could not play ACE Music track %s on the requesting satellite: %s", track.track_id, result.get("error"))
-        except Exception:
-            logger.exception("ACE Music satellite request failed")
+            if result.get("ok"):
+                return
+            logger.warning("Could not start ACE Music playback for saved track %s", track.track_id)
+        except Exception as exc:
+            logger.warning("ACE Music satellite playback failed (%s)", type(exc).__name__)
+        await playback_failed()
